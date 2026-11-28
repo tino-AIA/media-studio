@@ -194,12 +194,21 @@ TMDB_MOVIE_GENRE_MAP = {
 
 
 def extract_sequel_numbers(text):
-    """Izvlači brojeve nastavaka (npr. Episode IV -> {4}, Episode V -> {5}, Part 2 -> {2})."""
+    """Izvlači isključivo stvarne brojeve nastavaka iz naslova (prije godine i tehničkih tagova)."""
     if not text:
         return set()
     cleaned = urllib.parse.unquote(str(text))
-    cleaned = re.sub(r"\b(?:19\d{2}|20\d{2})\b", " ", cleaned)
-    cleaned = re.sub(r"(?i)\b(?:1080p|2160p|720p|480p|360p|4k|x264|x265|h264|h265|ddp5|5\.1|2\.0|16x9|4x3|1cd|2cd|4k77|4k80|4k83)\b", " ", cleaned)
+    # Ukloni vodeći redni broj datoteke u mapi (npr. '1957-2. Wild Strawberries' ili '02 The Punisher')
+    cleaned = re.sub(r"^\s*(?:19\d{2}|20\d{2})\s*[-_.]\s*\d{1,2}\.\s*", " ", cleaned)
+    cleaned = re.sub(r"^\s*\d{1,2}\s+(?=[A-ZČĆŽŠĐ])", " ", cleaned)
+    # Odreži sve nakon godine izdanja ili prvog tehničkog taga (1080p, BluRay, DTS, 5.1, 7.1, 4K80...)
+    cleaned = re.split(
+        r"(?i)(?:\b(?:19\d{2}|20\d{2})\b|\b(?:1080p|2160p|720p|480p|360p|4k\d*|bluray|blu-ray|bdrip|brrip|webrip|web-dl|dvdrip|hdtv|x264|x265|h264|h265|hevc|dts|ddp?|aac|ac3|truehd|atmos|10bit|8bit|remastered|restored|extended|unrated|redux|criterion)\b)",
+        cleaned,
+        maxsplit=1
+    )[0]
+    cleaned = re.sub(r"(?i)\b(?:5|7|2)[\s._-]*1\b|\b2[\s._-]*0\b", " ", cleaned)
+
     nums = set()
     for m in SEQUEL_TOKEN_RE.finditer(cleaned):
         tok = m.group(1).lower()
@@ -210,7 +219,7 @@ def extract_sequel_numbers(text):
 
 
 def has_sequel_number_mismatch(expected_titles, *candidate_texts):
-    """Vraća True ako se brojevi nastavaka (npr. Episode IV vs Episode V) međusobno sukobljavaju."""
+    """Vraća True samo kad se stvarni brojevi nastavaka sukobljavaju (npr. Episode IV vs Episode V, ili Superman vs Superman 2)."""
     expected_nums = set()
     for t in (expected_titles or []):
         expected_nums |= extract_sequel_numbers(t)
