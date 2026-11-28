@@ -91,15 +91,15 @@ MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
 MIN_ITEM_SIZE_BYTES = 500_000_000
-CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_state_v1"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_state_v2"
 
-# Kvartali od najnovijih (2026) prema starijima (2015) za sustavno skeniranje od 1. do zadnje stranice
+
 def build_quarter_windows():
     quarters = [
-        ("Q4", "10-01", "12-31"),
-        ("Q3", "07-01", "09-30"),
-        ("Q2", "04-01", "06-30"),
-        ("Q1", "01-01", "03-31"),
+        ("Q4", "10-01T00:00:00Z", "12-31T23:59:59Z"),
+        ("Q3", "07-01T00:00:00Z", "09-30T23:59:59Z"),
+        ("Q2", "04-01T00:00:00Z", "06-30T23:59:59Z"),
+        ("Q1", "01-01T00:00:00Z", "03-31T23:59:59Z"),
     ]
     windows = []
     for yr in range(2026, 2014, -1):
@@ -108,7 +108,6 @@ def build_quarter_windows():
     return windows
 
 
-# Glavne filmske i opće video grane (isključeni TV news, sport, predavanja, igre)
 ALLOWED_COLLECTION_FILTER = (
     '(collection:opensource_movies OR collection:additional_collections_video '
     'OR collection:community_media OR collection:moviesandfilms '
@@ -121,13 +120,7 @@ HD_SIGNAL_FILTER = (
     '(1080p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip OR WEB-DL OR WEBRip '
     'OR HDRip OR x265 OR HEVC OR REMUX OR x264 OR H264 OR Criterion OR Arrow '
     'OR Eureka OR "Kino Lorber" OR Imprint OR Radiance OR "Disk Kino" OR BFI '
-    'OR "Vinegar Syndrome" OR "Shout Factory" OR Indicator OR Carlotta OR "Second Sight" '
-    'OR 1970 OR 1971 OR 1972 OR 1973 OR 1974 OR 1975 OR 1976 OR 1977 OR 1978 OR 1979 '
-    'OR 1980 OR 1981 OR 1982 OR 1983 OR 1984 OR 1985 OR 1986 OR 1987 OR 1988 OR 1989 '
-    'OR 1990 OR 1991 OR 1992 OR 1993 OR 1994 OR 1995 OR 1996 OR 1997 OR 1998 OR 1999 '
-    'OR 2000 OR 2001 OR 2002 OR 2003 OR 2004 OR 2005 OR 2006 OR 2007 OR 2008 OR 2009 '
-    'OR 2010 OR 2011 OR 2012 OR 2013 OR 2014 OR 2015 OR 2016 OR 2017 OR 2018 OR 2019 '
-    'OR 2020 OR 2021 OR 2022 OR 2023 OR 2024 OR 2025 OR 2026)'
+    'OR "Vinegar Syndrome" OR "Shout Factory" OR Indicator OR Carlotta OR "Second Sight" OR DVD)'
 )
 
 IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
@@ -201,7 +194,7 @@ def save_miner_checkpoint(state):
             [{
                 "archive_id": CHECKPOINT_ARCHIVE_ID,
                 "tmdb_id": 0,
-                "title": "HD Miner State Checkpoint",
+                "title": "HD Miner State Checkpoint v2",
                 "media_type": "movie",
                 "genres": [],
                 "release_year": 0,
@@ -421,6 +414,7 @@ def mine_hidden_hd_movies():
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     existing_archive_ids.add(CHECKPOINT_ARCHIVE_ID)
+    existing_archive_ids.add("checkpoint:hd_miner_state_v1")
 
     tmdb_counts = {}
     tmdb_has_mp4 = {}
@@ -472,10 +466,16 @@ def mine_hidden_hd_movies():
             f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
         before_cnt = len(candidate_docs)
-        num_found = collect_candidates_from_query(q, max_pages=15, existing_archive_ids=existing_archive_ids, candidate_docs=candidate_docs, deadline_ts=deadline_ts)
+        num_found = collect_candidates_from_query(
+            q,
+            max_pages=18,
+            existing_archive_ids=existing_archive_ids,
+            candidate_docs=candidate_docs,
+            deadline_ts=deadline_ts,
+        )
         newly_completed_quarters.append(q_label)
         print(
-            f"  · Kvartal {q_label} ({d_from} .. {d_to}): indeksirano {num_found} stavki -> "
+            f"  · Kvartal {q_label}: indeksirano {num_found} stavki -> "
             f"+{len(candidate_docs) - before_cnt} novih neobrađenih kandidata.",
             flush=True,
         )
@@ -485,7 +485,7 @@ def mine_hidden_hd_movies():
         candidate_docs.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:1800]
+    )[:2000]
 
     print(f"2/3 Dubinska inspekcija {len(cand_list)} kandidata iz odabranih kvartala...", flush=True)
 
@@ -622,7 +622,6 @@ def mine_hidden_hd_movies():
             if norm_t:
                 seen_title_years.add(ty_key)
 
-            # Zapamti uploadera ako je dodao kvalitetan HD/BluRay rip (>= 1.2 GB)
             upl = doc.get("uploader") or arch_md.get("uploader") or ""
             if isinstance(upl, list):
                 upl = upl[0]
@@ -723,7 +722,6 @@ def mine_hidden_hd_movies():
 
     run_candidate_pool(cand_list)
 
-    # 3/3 Dubinsko praćenje profila (uploadera) koji su objavili BluRay/HD filmove >= 1.2 GB
     if discovered_gold_uploaders and time.monotonic() < deadline_ts - 120:
         target_upls = list(discovered_gold_uploaders)[:6]
         print(f"3/3 Praćenje profila {len(target_upls)} otkrivenih BluRay/HD uploadera...", flush=True)
@@ -735,14 +733,19 @@ def mine_hidden_hd_movies():
                 f'AND format:("MPEG4" OR "Matroska") '
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *]'
             )
-            collect_candidates_from_query(uq, max_pages=5, existing_archive_ids=existing_archive_ids, candidate_docs=uploader_docs, deadline_ts=deadline_ts)
+            collect_candidates_from_query(
+                uq,
+                max_pages=5,
+                existing_archive_ids=existing_archive_ids,
+                candidate_docs=uploader_docs,
+                deadline_ts=deadline_ts,
+            )
         if uploader_docs:
             print(f"  Pronađeno {len(uploader_docs)} dodatnih stavki na profilima tih uploadera...", flush=True)
             run_candidate_pool(list(uploader_docs.values())[:400])
 
     flush_rejected(force=True)
 
-    # Spremi napredak kvartala i uploadera za sljedeći run
     completed_quarters.update(newly_completed_quarters)
     save_miner_checkpoint({
         "completed_quarters": sorted(completed_quarters),
