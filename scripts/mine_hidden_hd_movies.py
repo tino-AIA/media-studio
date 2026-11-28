@@ -84,37 +84,31 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_MINE_DURATION_SECONDS = 36 * 60
+MAX_MINE_DURATION_SECONDS = 30 * 60
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
-MIN_ITEM_SIZE_BYTES = 500_000_000  # 500 MB u Archive.org indeksu
+MIN_ITEM_SIZE_BYTES = 500_000_000
 
-# (kolekcija, max_stranica_za_pretragu) prilagođeno stvarnoj veličini svake grane
 DEEP_HD_TARGET_COLLECTIONS = [
-    ("opensource_movies", 65),
-    ("additional_collections_video", 65),
-    ("community_media", 65),
-    ("moviesandfilms", 40),
-    ("feature_films", 30),
-    ("feature_films_unsorted", 25),
-    ("dvdtray", 20),
-    ("dvdtray_inbox", 15),
-    ("vhsvault", 30),
-    ("vhsmovies", 15),
-    ("anime_miscellaneous", 25),
-    ("colorized-movies", 10),
-    ("SciFi_Horror", 10),
-    ("Comedy_Films", 12),
-    ("film_scifi", 8),
-    ("TheVideoCellarCollection", 5),
-    ("feature_films_picfixer", 6),
-    ("laserdiscs", 8),
+    ("opensource_movies", 18),
+    ("additional_collections_video", 18),
+    ("community_media", 18),
+    ("moviesandfilms", 14),
+    ("feature_films", 12),
+    ("feature_films_unsorted", 10),
+    ("dvdtray", 8),
+    ("dvdtray_inbox", 8),
+    ("vhsvault", 10),
+    ("vhsmovies", 6),
+    ("anime_miscellaneous", 10),
+    ("colorized-movies", 5),
+    ("SciFi_Horror", 5),
+    ("Comedy_Films", 6),
+    ("film_scifi", 4),
 ]
 
-# Tehnički upiti + čisti upiti bez ključnih riječi (samo po veličini datoteke >= 650 MB i MP4/MKV formatu)
 HD_TECHNICAL_CLAUSES = [
-    "",  # Bez ikakve ključne riječi: hvata filmove gdje je naslov skriven isključivo u imenu .mp4/.mkv datoteke!
     '(1080p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip)',
     '(WEB-DL OR WEBRip OR HDRip OR x265 OR HEVC OR REMUX)',
     '(x264 OR H264 OR AAC5.1 OR DTS OR TrueHD OR Atmos)',
@@ -342,24 +336,20 @@ def mine_hidden_hd_movies():
     print(f"  Trenutno u katalogu: {len(seen_tmdb_ids)} filmova ({sum(tmdb_counts.values())} verzija).", flush=True)
 
     tasks = []
-    sort_modes = ["downloads desc", "addeddate desc", "reviewdate desc", "title asc", "title desc"]
     for col, max_pages in DEEP_HD_TARGET_COLLECTIONS:
         for clause in HD_TECHNICAL_CLAUSES:
-            size_floor = 650_000_000 if not clause else MIN_ITEM_SIZE_BYTES
-            clause_part = f"AND {clause} " if clause else ""
             q = (
                 f'mediatype:movies AND collection:{col} '
                 f'AND format:("MPEG4" OR "Matroska") '
-                f'AND item_size:[{size_floor} TO *] '
-                f'{clause_part}'
+                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+                f'AND {clause} '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-            for s_mode in random.sample(sort_modes, k=3):
-                p_lim = max_pages if s_mode == "downloads desc" else max(4, max_pages // 2)
-                tasks.append((q, s_mode, random.randint(1, p_lim), 100))
+            tasks.append((q, "downloads desc", random.randint(1, max_pages), 100))
+            tasks.append((q, "addeddate desc", random.randint(1, max(3, max_pages // 2)), 100))
 
     random.shuffle(tasks)
-    tasks = tasks[:420]
+    tasks = tasks[:240]
 
     candidate_docs = {}
 
@@ -403,7 +393,7 @@ def mine_hidden_hd_movies():
         candidate_docs.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:4500]
+    )[:2400]
 
     print(f"2/2 Dubinska inspekcija metapodataka i datoteka za {len(cand_list)} HD/4K kandidata (paketi po 12)...", flush=True)
 
