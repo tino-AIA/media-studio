@@ -91,7 +91,7 @@ MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
 MIN_ITEM_SIZE_BYTES = 500_000_000
-CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_state_v2"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_state_v3"
 
 
 def build_quarter_windows():
@@ -194,7 +194,7 @@ def save_miner_checkpoint(state):
             [{
                 "archive_id": CHECKPOINT_ARCHIVE_ID,
                 "tmdb_id": 0,
-                "title": "HD Miner State Checkpoint v2",
+                "title": "HD Miner State Checkpoint v3",
                 "media_type": "movie",
                 "genres": [],
                 "release_year": 0,
@@ -376,7 +376,7 @@ def collect_candidates_from_query(q, max_pages, existing_archive_ids, candidate_
             params={
                 "q": q,
                 "fl[]": ["identifier", "title", "year", "downloads", "description", "subject", "uploader"],
-                "sort[]": "addeddate asc",
+                "sort[]": "publicdate asc",
                 "rows": 100,
                 "page": page,
                 "output": "json",
@@ -413,8 +413,11 @@ def mine_hidden_hd_movies():
     print("=== [STRUCTURED HD MINER] Determinističko rudarenje po kvartalima i uploaderima (> 500 MB) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
-    existing_archive_ids.add(CHECKPOINT_ARCHIVE_ID)
-    existing_archive_ids.add("checkpoint:hd_miner_state_v1")
+    existing_archive_ids.update({
+        CHECKPOINT_ARCHIVE_ID,
+        "checkpoint:hd_miner_state_v1",
+        "checkpoint:hd_miner_state_v2",
+    })
 
     tmdb_counts = {}
     tmdb_has_mp4 = {}
@@ -461,7 +464,7 @@ def mine_hidden_hd_movies():
             f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
             f'AND format:("MPEG4" OR "Matroska") '
             f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
-            f'AND addeddate:[{d_from} TO {d_to}] '
+            f'AND publicdate:[{d_from} TO {d_to}] '
             f'AND {HD_SIGNAL_FILTER} '
             f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
