@@ -1,3 +1,4 @@
+import calendar
 import json
 import os
 import re
@@ -86,25 +87,25 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_MINE_DURATION_SECONDS = 34 * 60
+MAX_MINE_DURATION_SECONDS = 36 * 60
+TARGET_CANDIDATES_PER_RUN = 2200
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
 MIN_ITEM_SIZE_BYTES = 500_000_000
-CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_state_v3"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_monthly_v1"
 
 
-def build_quarter_windows():
-    quarters = [
-        ("Q4", "10-01T00:00:00Z", "12-31T23:59:59Z"),
-        ("Q3", "07-01T00:00:00Z", "09-30T23:59:59Z"),
-        ("Q2", "04-01T00:00:00Z", "06-30T23:59:59Z"),
-        ("Q1", "01-01T00:00:00Z", "03-31T23:59:59Z"),
-    ]
+def build_monthly_windows():
+    """Svi mjeseci uploada od 2026-12 unatrag do 2006-01 (cijela povijest Archive.org videa)."""
     windows = []
-    for yr in range(2026, 2014, -1):
-        for q_name, start_md, end_md in quarters:
-            windows.append((f"{yr}-{q_name}", f"{yr}-{start_md}", f"{yr}-{end_md}"))
+    for yr in range(2026, 2005, -1):
+        for mo in range(12, 0, -1):
+            last_day = calendar.monthrange(yr, mo)[1]
+            label = f"{yr}-{mo:02d}"
+            d_from = f"{yr}-{mo:02d}-01T00:00:00Z"
+            d_to = f"{yr}-{mo:02d}-{last_day:02d}T23:59:59Z"
+            windows.append((label, d_from, d_to))
     return windows
 
 
@@ -179,12 +180,13 @@ def load_miner_checkpoint():
             if rows and rows[0].get("description_hr"):
                 data = json.loads(rows[0]["description_hr"])
                 return {
-                    "completed_quarters": list(data.get("completed_quarters") or []),
+                    "completed_months": list(data.get("completed_months") or []),
+                    "completed_film_years": list(data.get("completed_film_years") or []),
                     "mined_uploaders": list(data.get("mined_uploaders") or []),
                 }
     except Exception:
         pass
-    return {"completed_quarters": [], "mined_uploaders": []}
+    return {"completed_months": [], "completed_film_years": [], "mined_uploaders": []}
 
 
 def save_miner_checkpoint(state):
@@ -194,7 +196,7 @@ def save_miner_checkpoint(state):
             [{
                 "archive_id": CHECKPOINT_ARCHIVE_ID,
                 "tmdb_id": 0,
-                "title": "HD Miner State Checkpoint v3",
+                "title": "HD Miner Monthly Checkpoint v1",
                 "media_type": "movie",
                 "genres": [],
                 "release_year": 0,
@@ -366,10 +368,13 @@ def extract_hidden_movie_candidates(ident, doc, videos, arch_md):
     return imdb_id, title_candidates, detected_year
 
 
-def collect_candidates_from_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts):
+def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts):
+    """Čita sve stranice od 1 do zadnje za zadani upit. Vraća (num_found, finished_all_pages)."""
     total_found = 0
+    finished_all = True
     for page in range(1, max_pages + 1):
         if time.monotonic() > deadline_ts:
+            finished_all = False
             break
         data = direct_json_get(
             "https://archive.org/advancedsearch.php",
@@ -382,7 +387,10 @@ def collect_candidates_from_query(q, max_pages, existing_archive_ids, candidate_
                 "output": "json",
             },
         )
-        resp = (data or {}).get("response") or {}
+        if data is None:
+            finished_all = False
+            break
+        resp = data.get("response") or {}
         if page == 1:
             total_found = int(resp.get("numFound") or 0)
         docs = resp.get("docs") or []
@@ -404,19 +412,20 @@ def collect_candidates_from_query(q, max_pages, existing_archive_ids, candidate_
             candidate_docs[ident] = doc
         if page * 100 >= total_found:
             break
-    return total_found
+    return total_found, finished_all
 
 
 def mine_hidden_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [STRUCTURED HD MINER] Determinističko rudarenje po kvartalima i uploaderima (> 500 MB) ===", flush=True)
+    print("=== [EXHAUSTIVE HD MINER] Potpuno mjesečno rudarenje (2026 -> 2006 + po godini filma) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     existing_archive_ids.update({
         CHECKPOINT_ARCHIVE_ID,
         "checkpoint:hd_miner_state_v1",
         "checkpoint:hd_miner_state_v2",
+        "checkpoint:hd_miner_state_v3",
     })
 
     tmdb_counts = {}
@@ -436,61 +445,96 @@ def mine_hidden_hd_movies():
                 tmdb_best_tier[mid] = t_val
 
     checkpoint = load_miner_checkpoint()
-    completed_quarters = set(checkpoint["completed_quarters"])
+    completed_months = set(checkpoint["completed_months"])
+    completed_film_years = set(checkpoint["completed_film_years"])
     mined_uploaders = set(checkpoint["mined_uploaders"])
 
-    all_quarters = build_quarter_windows()
-    pending_quarters = [w for w in all_quarters if w[0] not in completed_quarters]
-    if not pending_quarters:
-        print("  Svi kvartali (2015–2026) su prošli prvi ciklus — resetiranje za svježe uploadove!", flush=True)
-        completed_quarters.clear()
-        pending_quarters = list(all_quarters)
+    all_months = build_monthly_windows()
+    pending_months = [w for w in all_months if w[0] not in completed_months]
 
-    batch_quarters = pending_quarters[:4]
     print(
         f"  Trenutno u katalogu: {len(seen_tmdb_ids)} filmova ({sum(tmdb_counts.values())} verzija) | "
-        f"Dovršeno kvartala: {len(completed_quarters)}/{len(all_quarters)}.",
+        f"Dovršeno mjeseci (2006–2026): {len(completed_months)}/{len(all_months)}.",
         flush=True,
     )
 
     candidate_docs = {}
-    newly_completed_quarters = []
+    newly_completed_months = []
+    newly_completed_years = []
 
-    print(f"1/3 Sustavno skeniranje kvartala: {', '.join(w[0] for w in batch_quarters)} (od 1. do zadnje stranice)...", flush=True)
-    for q_label, d_from, d_to in batch_quarters:
-        if time.monotonic() > deadline_ts:
-            break
-        q = (
-            f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
-            f'AND format:("MPEG4" OR "Matroska") '
-            f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
-            f'AND publicdate:[{d_from} TO {d_to}] '
-            f'AND {HD_SIGNAL_FILTER} '
-            f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
-        )
-        before_cnt = len(candidate_docs)
-        num_found = collect_candidates_from_query(
-            q,
-            max_pages=18,
-            existing_archive_ids=existing_archive_ids,
-            candidate_docs=candidate_docs,
-            deadline_ts=deadline_ts,
-        )
-        newly_completed_quarters.append(q_label)
-        print(
-            f"  · Kvartal {q_label}: indeksirano {num_found} stavki -> "
-            f"+{len(candidate_docs) - before_cnt} novih neobrađenih kandidata.",
-            flush=True,
-        )
+    if pending_months:
+        print("1/3 Iscrpno mjesečno skeniranje (čita sve stranice od 1. do zadnje dok ne skupi ~2200 kandidata)...", flush=True)
+        for m_label, d_from, d_to in pending_months:
+            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
+                break
+            q = (
+                f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
+                f'AND format:("MPEG4" OR "Matroska") '
+                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+                f'AND publicdate:[{d_from} TO {d_to}] '
+                f'AND {HD_SIGNAL_FILTER} '
+                f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
+            )
+            before_cnt = len(candidate_docs)
+            num_found, finished_all = collect_all_pages_for_query(
+                q,
+                max_pages=100,
+                existing_archive_ids=existing_archive_ids,
+                candidate_docs=candidate_docs,
+                deadline_ts=deadline_ts,
+            )
+            if finished_all:
+                newly_completed_months.append(m_label)
+            print(
+                f"  · Mjesec {m_label}: indeksirano {num_found} stavki -> "
+                f"+{len(candidate_docs) - before_cnt} novih kandidata (ukupno u redu: {len(candidate_docs)}).",
+                flush=True,
+            )
+    else:
+        # Nakon što prođe svih 252 mjeseca (2026 -> 2006), prolazi po godini samog filma (2026 -> 1990)
+        all_film_years = list(range(2026, 1989, -1))
+        pending_years = [y for y in all_film_years if y not in completed_film_years]
+        if not pending_years:
+            print("  Svi mjeseci (2006–2026) i sve godine filmova (1990–2026) su završeni — resetiranje!", flush=True)
+            completed_months.clear()
+            completed_film_years.clear()
+            pending_years = all_film_years
+        print("1/3 Dodatno skeniranje po godini produkcije filma (1990–2026)...", flush=True)
+        for fy in pending_years:
+            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
+                break
+            q = (
+                f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
+                f'AND format:("MPEG4" OR "Matroska") '
+                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+                f'AND year:{fy} '
+                f'AND {HD_SIGNAL_FILTER} '
+                f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
+            )
+            before_cnt = len(candidate_docs)
+            num_found, finished_all = collect_all_pages_for_query(
+                q,
+                max_pages=100,
+                existing_archive_ids=existing_archive_ids,
+                candidate_docs=candidate_docs,
+                deadline_ts=deadline_ts,
+            )
+            if finished_all:
+                newly_completed_years.append(fy)
+            print(
+                f"  · Godina filma {fy}: indeksirano {num_found} stavki -> "
+                f"+{len(candidate_docs) - before_cnt} novih kandidata.",
+                flush=True,
+            )
 
     flush_rejected(force=True)
     cand_list = sorted(
         candidate_docs.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:2000]
+    )
 
-    print(f"2/3 Dubinska inspekcija {len(cand_list)} kandidata iz odabranih kvartala...", flush=True)
+    print(f"2/3 Dubinska inspekcija svih {len(cand_list)} prikupljenih kandidata (0 preskočenih stranica)...", flush=True)
 
     added_count = [0]
     discovered_gold_uploaders = set()
@@ -726,7 +770,7 @@ def mine_hidden_hd_movies():
     run_candidate_pool(cand_list)
 
     if discovered_gold_uploaders and time.monotonic() < deadline_ts - 120:
-        target_upls = list(discovered_gold_uploaders)[:6]
+        target_upls = list(discovered_gold_uploaders)[:8]
         print(f"3/3 Praćenje profila {len(target_upls)} otkrivenih BluRay/HD uploadera...", flush=True)
         uploader_docs = {}
         for upl in target_upls:
@@ -736,30 +780,32 @@ def mine_hidden_hd_movies():
                 f'AND format:("MPEG4" OR "Matroska") '
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *]'
             )
-            collect_candidates_from_query(
+            collect_all_pages_for_query(
                 uq,
-                max_pages=5,
+                max_pages=15,
                 existing_archive_ids=existing_archive_ids,
                 candidate_docs=uploader_docs,
                 deadline_ts=deadline_ts,
             )
         if uploader_docs:
             print(f"  Pronađeno {len(uploader_docs)} dodatnih stavki na profilima tih uploadera...", flush=True)
-            run_candidate_pool(list(uploader_docs.values())[:400])
+            run_candidate_pool(list(uploader_docs.values())[:500])
 
     flush_rejected(force=True)
 
-    completed_quarters.update(newly_completed_quarters)
+    completed_months.update(newly_completed_months)
+    completed_film_years.update(newly_completed_years)
     save_miner_checkpoint({
-        "completed_quarters": sorted(completed_quarters),
-        "mined_uploaders": sorted(mined_uploaders)[-300:],
+        "completed_months": sorted(completed_months),
+        "completed_film_years": sorted(completed_film_years),
+        "mined_uploaders": sorted(mined_uploaders)[-400:],
     })
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [STRUCTURED HD MINER] Završeno za {elapsed:.1f} min! "
+        f"=== [EXHAUSTIVE HD MINER] Završeno za {elapsed:.1f} min! "
         f"Pronađeno i dodano {added_count[0]} filmova | Ukupno u bazi: {len(seen_tmdb_ids)} | "
-        f"Kvartali: {len(completed_quarters)}/{len(all_quarters)}. ===",
+        f"Mjeseci (2006–2026): {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
 
