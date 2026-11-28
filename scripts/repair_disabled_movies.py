@@ -1,0 +1,201 @@
+import os
+import sys
+import requests
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from sync_common import (
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
+    TMDB_IMG_BACKDROP,
+    TMDB_IMG_POSTER,
+    compute_aspect_tier,
+    determine_primary_genres,
+    extract_year_from_text,
+    fetch_existing_catalog_state,
+    get_archive_item_details,
+    get_tmdb_movie_details,
+    pick_best_mp4_alternative,
+    supabase_upsert,
+    validate_movie_match,
+    verify_stream_url_playable,
+)
+from mine_hidden_hd_movies import (
+    ALLOWED_COLLECTION_FILTER,
+    MAX_HD_FILE_SIZE_MB,
+    MIN_HD_FILE_SIZE_MB,
+    choose_streamable_video_file,
+    direct_json_get,
+    has_non_original_dub_audio,
+)
+
+
+def get_orphaned_tmdb_ids():
+    """Vraća sve tmdb_id filmove koji imaju is_valid=FALSE, a nemaju nijedan is_valid=TRUE redak."""
+    r = requests.get(
+        f"{SUPABASE_URL}/rest/v1/catalog_items",
+        params={
+            "select": "tmdb_id,is_valid",
+            "media_type": "eq.movie",
+            "tmdb_id": "gt.0",
+            "limit": 50000,
+        },
+        headers={
+            "apikey": SUPABASE_SERVICE_KEY,
+            "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        },
+        timeout=30,
+    )
+    rows = r.json() or []
+    valid_ids = {int(x["tmdb_id"]) for x in rows if x.get("is_valid") is True}
+    invalid_ids = {int(x["tmdb_id"]) for x in rows if x.get("is_valid") is False}
+    return sorted(invalid_ids - valid_ids)
+
+
+def repair_disabled_movies():
+    existing_archive_ids, _, _, _ = fetch_existing_catalog_state("movie")
+    missing_tmdb_ids = get_orphaned_tmdb_ids()
+    print(f"=== [REPAIR MINER] Pronađeno {len(missing_tmdb_ids)} deaktiviranih filmova bez aktivne kopije ===", flush=True)
+
+    restored = 0
+    for idx, mid in enumerate(missing_tmdb_ids, 1):
+        details = get_tmdb_movie_details(mid)
+        if not details or not details.get("poster_path"):
+            continue
+
+        orig_title = details["orig_title"]
+        hr_title = details["hr_title"]
+        rel_year = extract_year_from_text(details.get("release_date") or "")
+        imdb_id = details.get("imdb_id") or ""
+        orig_lang = details.get("original_language") or ""
+
+        queries = []
+        if imdb_id:
+            queries.append(f'mediatype:movies AND "{imdb_id}" AND format:("MPEG4" OR "Matroska")')
+        if orig_title and rel_year > 0:
+            safe_t = orig_title.replace('"', "")
+            queries.append(
+                f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
+                f'AND title:("{safe_t}") AND year:[{rel_year - 1} TO {rel_year + 1}] '
+                f'AND format:("MPEG4" OR "Matroska")'
+            )
+
+        found_replacement = False
+        for q in queries:
+            if found_replacement:
+                break
+            data = direct_json_get(
+                "https://archive.org/advancedsearch.php",
+                params={
+                    "q": q,
+                    "fl[]": ["identifier", "title", "year", "downloads"],
+                    "sort[]": "downloads desc",
+                    "rows": 25,
+                    "page": 1,
+                    "output": "json",
+                },
+                timeout=(4, 8),
+            )
+            docs = ((data or {}).get("response") or {}).get("docs") or []
+            for doc in docs:
+                ident = (doc.get("identifier") or "").strip()
+                if not ident or ident in existing_archive_ids:
+                    continue
+
+                videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
+                if not videos:
+                    continue
+
+                best = choose_streamable_video_file(videos)
+                if not best or float(best.get("size_mb") or 0) > MAX_HD_FILE_SIZE_MB:
+                    continue
+
+                if has_non_original_dub_audio(arch_md, ident, best["filename"], str(doc.get("title") or ""), orig_lang):
+                    continue
+
+                arch_rt = int(best.get("duration_mins") or 0)
+                tmdb_rt = int(details.get("runtime") or 0)
+                if tmdb_rt >= 65 and arch_rt > 0:
+                    if not (int(tmdb_rt * 0.72) <= arch_rt <= int(tmdb_rt * 1.30)):
+                        continue
+
+                ok, _ = validate_movie_match(
+                    ident,
+                    arch_md,
+                    arch_rt,
+                    details,
+                    [orig_title, hr_title],
+                    rel_year,
+                    require_credits=False,
+                    chosen_filename=best["filename"],
+                    chosen_size_mb=best["size_mb"],
+                )
+                if not ok:
+                    continue
+
+                if not verify_stream_url_playable(best["stream_url"]):
+                    continue
+
+                tier = max(best.get("aspect_tier", 1), compute_aspect_tier(f"{ident} {best['filename']}"))
+                genres = determine_primary_genres(
+                    details["genre_ids"], details["companies"], orig_title, hr_title, details["overview_hr"], None
+                )[:3]
+                pop_score = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (400.0 if tier == 2 else 0.0)
+
+                rows = [{
+                    "archive_id": ident,
+                    "tmdb_id": mid,
+                    "title": hr_title,
+                    "media_type": "movie",
+                    "genres": genres,
+                    "release_year": rel_year,
+                    "rating": round(details["vote_average"], 1),
+                    "popularity_score": pop_score,
+                    "description_hr": details["overview_hr"],
+                    "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+                    "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+                    "stream_url": best["stream_url"],
+                    "is_featured": details["vote_average"] >= 7.8 and 16 not in details["genre_ids"],
+                    "is_valid": True,
+                    "tmdb_runtime": tmdb_rt,
+                    "archive_runtime": arch_rt,
+                }]
+
+                if not best["filename"].lower().endswith((".mp4", ".m4v")):
+                    mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"])
+                    if mp4_alt and mp4_alt.get("stream_url"):
+                        rows.append({
+                            "archive_id": f"{ident},mp4",
+                            "tmdb_id": mid,
+                            "title": hr_title,
+                            "media_type": "movie",
+                            "genres": genres,
+                            "release_year": rel_year,
+                            "rating": round(details["vote_average"], 1),
+                            "popularity_score": pop_score - 150.0,
+                            "description_hr": details["overview_hr"],
+                            "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+                            "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+                            "stream_url": mp4_alt["stream_url"],
+                            "is_featured": False,
+                            "is_valid": True,
+                            "tmdb_runtime": tmdb_rt,
+                            "archive_runtime": mp4_alt.get("duration_mins") or arch_rt,
+                        })
+
+                supabase_upsert("catalog_items", rows, "archive_id")
+                existing_archive_ids.add(ident)
+                restored += 1
+                found_replacement = True
+                print(
+                    f"  + [{idx}/{len(missing_tmdb_ids)}] Vraćeno u originalu: {hr_title} ({rel_year}) "
+                    f"[{int(best['size_mb'])}MB | {os.path.basename(best['filename'])}]",
+                    flush=True,
+                )
+                break
+
+    print(f"=== [REPAIR MINER] Gotovo! Vraćeno {restored}/{len(missing_tmdb_ids)} filmova u čistoj originalnoj verziji. ===", flush=True)
+
+
+if __name__ == "__main__":
+    repair_disabled_movies()
