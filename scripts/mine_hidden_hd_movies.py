@@ -92,7 +92,7 @@ TARGET_CANDIDATES_PER_RUN = 3500
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
-MAX_HD_FILE_SIZE_MB = 8500  # 8.5 GB gornji limit za glatki streaming bez REMUX gušenja
+MAX_HD_FILE_SIZE_MB = 8500
 MIN_ITEM_SIZE_BYTES = 500_000_000
 CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_monthly_v1"
 
@@ -134,8 +134,9 @@ PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)
 JUNK_NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|olympic|championship|"
-    r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|concert|live\s+at)\b|"
-    r"making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
+    r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|concert|live\s+at|"
+    r"formula\s*1|grand\s+prix|motogp|nascar|super\s+bowl|world\s+cup|uefa|fifa|highlights|full\s+race|full\s+match)\b|"
+    r"tour\s+de\s+france|giro\s+d['\s]?italia|making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
 )
 GENERIC_STEM_RE = re.compile(
     r"(?i)^(?:img|vid|mov|dsc|dcim|title|dvd[\s._-]*video|video|screen[\s._-]*recording|"
@@ -143,7 +144,52 @@ GENERIC_STEM_RE = re.compile(
     r"[0-9a-f]{12,}|[a-z0-9]{10,}|movie|film|output|final|encode)$"
 )
 
+# Stroga detekcija stranih sinkronizacija (španjolski, francuski, talijanski, njemački, ruski, hindi, portugalski...)
+EXPLICIT_DUB_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:latino|castellano|doblado|espanol|español|audio[\s._-]*esp|"
+    r"dublado|vff|vfq|truefrench|italian[\s._-]*dub|german[\s._-]*dub|russian[\s._-]*dub|"
+    r"hindi[\s._-]*dub|dubbed)(?:$|[\s._)\]-])"
+)
+FOREIGN_TAG_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:esp|spa|spanish|french|fra|fre|italian|ita|german|ger|deu|deutsch|"
+    r"russian|rus|portuguese|por|pt[\s._-]*br|hindi|hin|tamil|telugu|turkish|tur|arabic|ara|"
+    r"polish|pol|dutch|nld|swedish|swe|korean|kor|japanese|jap|jpn|chinese|chi|mandarin|cantonese)(?:$|[\s._)\]-])"
+)
+ENGLISH_OR_DUAL_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:eng|english|dual|dual[\s._-]*audio|multi|multi[\s._-]*audio|vostfr|ensub|ensubbed|subbed|subs|subtitles|altyaz[ıi])(?:$|[\s._)\]-])"
+)
+
 _REJECTED_BUFFER = []
+
+
+def has_non_original_dub_audio(arch_md, ident, filename, raw_title, orig_lang):
+    """Vraća True ako je datoteka vjerojatno sinkronizirana na strani jezik umjesto originalnog audija."""
+    if is_foreign_dub_without_english(arch_md, ident, filename, orig_lang):
+        return True
+
+    fn_clean = unquote(str(filename or ""))
+    meta_lang = str(arch_md.get("language") or "").lower()
+    combined = f"{ident} {fn_clean} {raw_title}"
+
+    # 1. Eksplicitne riječi za sinkronizaciju (Latino, Castellano, Doblado, Dublado, VFF, Dubbed...)
+    if EXPLICIT_DUB_RE.search(combined):
+        if not re.search(r"(?i)\b(?:dual|multi)\b", combined):
+            return True
+
+    # 2. Ako je izvorni jezik filma engleski ('en'), svaka strana jezična oznaka bez ENG/DUAL/SUBS je sinkronizacija
+    if (orig_lang or "").lower() == "en":
+        if meta_lang and not any(k in meta_lang for k in ("eng", "en", "und", "mul")):
+            return True
+        if FOREIGN_TAG_RE.search(combined) and not ENGLISH_OR_DUAL_RE.search(combined):
+            return True
+
+    # 3. Ako izvorni jezik NIJE engleski (npr. japanski, francuski, korejski), odbaci engleski/španjolski DUB bez originala
+    elif orig_lang:
+        if re.search(r"(?i)\b(?:dub|dubbed|eng[\s._-]*dub|english[\s._-]*dub|latino|castellano|doblado|dublado)\b", combined):
+            if not re.search(r"(?i)\b(?:dual|multi)\b", combined):
+                return True
+
+    return False
 
 
 def direct_json_get(url, params=None, timeout=(2.5, 4)):
@@ -383,7 +429,6 @@ def choose_streamable_video_file(videos):
 
 
 def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts):
-    """Čita sve stranice od 1 do zadnje za zadani upit. Vraća (num_found, finished_all_pages)."""
     total_found = 0
     finished_all = True
     for page in range(1, max_pages + 1):
@@ -417,7 +462,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
             if ident.lower().startswith(("youtube-", "yt-")):
                 continue
             blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''}"
-            if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob):
+            if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob) or EXPLICIT_DUB_RE.search(blob):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
             if contains_hentai_or_adult(ident, blob) or contains_blocked_regional_or_arabic(ident, blob):
@@ -432,7 +477,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
 def mine_hidden_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [EXHAUSTIVE HD MINER] Potpuno mjesečno rudarenje (420 MB – 8.5 GB, prednost MP4) ===", flush=True)
+    print("=== [EXHAUSTIVE HD MINER] Potpuno mjesečno rudarenje (420 MB – 8.5 GB, MP4 + original audio) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     existing_archive_ids.update({
@@ -477,7 +522,7 @@ def mine_hidden_hd_movies():
     newly_completed_years = []
 
     if pending_months:
-        print("1/3 Iscrpno mjesečno skeniranje (čita sve stranice od 1. do zadnje dok ne skupi ~2200 kandidata)...", flush=True)
+        print("1/3 Iscrpno mjesečno skeniranje (čita sve stranice od 1. do zadnje dok ne skupi ~3500 kandidata)...", flush=True)
         for m_label, d_from, d_to in pending_months:
             if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
                 break
@@ -655,7 +700,7 @@ def mine_hidden_hd_movies():
                 mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
                 return
 
-        if is_foreign_dub_without_english(arch_md, ident, best["filename"], details.get("original_language", "")):
+        if has_non_original_dub_audio(arch_md, ident, best["filename"], str(raw_title), details.get("original_language", "")):
             mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
             return
 
