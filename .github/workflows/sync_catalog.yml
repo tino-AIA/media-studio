@@ -4,10 +4,11 @@ on:
   schedule:
     - cron: '0 3 */3 * *'
     - cron: '0 22,23,0,1,2,3,4,5,6,7,8,9,10,11 * * *'
+    - cron: '0 12 * * *'
   workflow_dispatch:
     inputs:
       target:
-        description: 'Što sinkronizirati (all, authors, movies, hidden_hd_movies, adult_movies, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers)'
+        description: 'Što sinkronizirati (all, authors, movies, hidden_hd_movies, adult_movies, repair_disabled, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers)'
         required: true
         default: 'all'
         type: choice
@@ -17,6 +18,7 @@ on:
           - movies
           - hidden_hd_movies
           - adult_movies
+          - repair_disabled
           - community_media_search
           - series_cartoons
           - concerts
@@ -93,7 +95,7 @@ jobs:
         run: python scripts/mine_hidden_hd_movies.py
 
   mine-adult-movies:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 22,23,0,1,2,3,4,5,6,7,8,9,10,11 * * *') || (github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'adult_movies')
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 22,23,0,1,2,3,4,5,6,7,8,9,10,11 * * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'adult_movies'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -111,6 +113,26 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python scripts/mine_adult_hd_movies.py
+
+  repair-disabled-movies:
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 12 * * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'repair_disabled'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Repair Disabled Movies with Original Audio
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python scripts/repair_disabled_movies.py
 
   sync-community-media:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'community_media_search'
@@ -254,7 +276,7 @@ jobs:
 
   keep-repo-alive:
     if: always()
-    needs: [sync-authors, sync-movies, mine-hidden-hd-movies, mine-adult-movies, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers]
+    needs: [sync-authors, sync-movies, mine-hidden-hd-movies, mine-adult-movies, repair-disabled-movies, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
