@@ -76,6 +76,9 @@ _HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 if hasattr(sc, "session"):
     sc.session = _HTTP_SESSION
 
+MIN_MOVIE_YEAR = 1970
+MAX_MOVIE_YEAR = 2026
+
 MAX_MOVIES_SYNC_SECONDS = 34 * 60
 PHASE1_AUDIT_MAX_SECONDS = 3 * 60
 PHASE2_DIRECT_MOVIES_MAX_SECONDS = 18 * 60
@@ -164,7 +167,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             if chosen:
                 return chosen, "TMDB"
 
-            # Pokušaj bez godine ako godina na Archive.org-u odstupa
             if parsed_y > 0 and not (res or {}).get("results"):
                 params.pop("year", None)
                 res_noyear = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
@@ -338,7 +340,7 @@ def queue_series_candidate_for_tv_sync(ident, raw_title):
 
 
 # ==============================================================================
-# HIJERARHIJSKO STABLO IZ archive_movies_layers_2.md (pročišćeno bez TV/glazbe/šuma)
+# HIJERARHIJSKO STABLO (fokus na 1970.–2026., bez nijemih i pre-1970 arhiva)
 # ==============================================================================
 APPROVED_HIERARCHY_NODES = [
     ("moviesandfilms", 4),
@@ -346,21 +348,17 @@ APPROVED_HIERARCHY_NODES = [
     ("feature_films_unsorted", 5),
     ("SciFi_Horror", 3),
     ("Comedy_Films", 3),
-    ("silent_films", 3),
-    ("Film_Noir", 3),
     ("TheVideoCellarCollection", 3),
     ("feature_films_picfixer", 3),
     ("colorized-movies", 3),
     ("german_cinema", 2),
     ("film_scifi", 3),
-    ("mid-century-german-film", 3),
     ("collectie_filmcollectief", 3),
     ("laserdiscs", 3),
     ("KINOfilm", 2),
     ("thecosmonaut", 2),
     ("subtitled_movies", 2),
     ("globiansfilmfestival", 2),
-    ("cliffhangers", 2),
     ("misfits-of-film-3am-films", 2),
     ("dvdtray", 4),
     ("dvdtray_inbox", 4),
@@ -372,7 +370,6 @@ APPROVED_HIERARCHY_NODES = [
     ("vhsvault_inbox", 2),
     ("animationandcartoons", 3),
     ("classic_cartoons", 2),
-    ("vintage_cartoons", 2),
     ("animation_unsorted", 3),
     ("russiananimationcartoons", 2),
     ("saturdaymorningcartoons", 2),
@@ -405,8 +402,6 @@ LARGE_FLAT_BUCKETS = [
 ]
 
 DECADE_RANGES = [
-    (1930, 1959),
-    (1960, 1969),
     (1970, 1979),
     (1980, 1989),
     (1990, 1999),
@@ -420,7 +415,7 @@ EXCLUDED_SUBLAYER_RE = re.compile(
     r"twitch|tiktok|vlog|podcast|sermon|church|prayer|university|lecture|course|"
     r"olympic|championship|tournament|sports|commercial|trailer|gameplay|speedrun|"
     r"foia|radars|military[\s._-]*data|visual[\s._-]*novel|stock[\s._-]*footage|home[\s._-]*movies|"
-    r"karaoke|soundtrack|audio|openings|instructional|elvisvideoclips)"
+    r"karaoke|soundtrack|audio|openings|instructional|elvisvideoclips|silent[\s._-]*film)"
 )
 
 PINNED_MULTI_FILE_BUNDLES = [
@@ -444,7 +439,8 @@ BAD_TITLE_MARKER_RE = re.compile(
     r"(?i)(?:dts\s*blu-ray|music\s*demo\s*disc|demo\s*disc\s*\d+|screen\s*snapshots|"
     r"observational\s*series|persian\s*series|barney'?s?\s+|my\s*little\s*pony\s*live|"
     r"bear\s*in\s*the\s*big\s*blue\s*house\s*live|asian\s*beauties|krotoplaxx|^untitled\b|"
-    r"mickey\s*mouse\s*club|hardy\s*boys|broncos\s*vs|seahawks?|soultrain|manlyphall)"
+    r"mickey\s*mouse\s*club|hardy\s*boys|broncos\s*vs|seahawks?|soultrain|manlyphall|"
+    r"friday\s*night\s*videos|video\s*jukebox|evening\s*magazine)"
 )
 
 NOISY_CANDIDATE_ID_RE = re.compile(
@@ -454,7 +450,7 @@ NOISY_CANDIDATE_ID_RE = re.compile(
 )
 
 TV_NEWS_OR_SPORTS_ID_RE = re.compile(
-    r"(?i)(?:^(?:tv-|cspan\d*_|foxnews|msnbc|cnn_|bbcnews|aljazeera)|"
+    r"(?i)(?:^(?:tv-|cspan\d*_|foxnews|msnbc|cnn_|bbcnews|aljazeera|wjz-)|"
     r"\b(?:broncos|seahawks|nfl|nba|mlb|nhl|ufc|wwe)\b)"
 )
 
@@ -748,7 +744,7 @@ def can_accept_movie_candidate(
 
 
 def retire_vhs_rows_for_tmdb(mid, new_arch_id, rel_year, all_movie_rows, tmdb_version_counts):
-    if mid <= 0 or (rel_year > 0 and rel_year < 1955):
+    if mid <= 0 or (rel_year > 0 and rel_year < MIN_MOVIE_YEAR):
         return 0
     rows_to_retire = []
     with state_lock:
@@ -874,30 +870,30 @@ def map_approved_movie_subtrees(deadline_ts):
 
 
 EX_YU_ARCHIVE_QUERIES = [
-    'mediatype:(movies OR web) AND language:(Croatian OR Serbian OR "Serbo-Croatian" OR Bosnian OR Slovenian OR Macedonian OR hrv OR srp OR scr OR bos OR slv OR mac) AND -subject:news AND -subject:trailer',
-    'mediatype:(movies OR web) AND (subject:(Yugoslavia OR Yugoslav OR "Yugoslav cinema" OR "Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film" OR "ex-yu" OR "domaci film" OR "domaći film") OR creator:("Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film")) AND -subject:news AND -subject:trailer',
+    f'mediatype:(movies OR web) AND year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}] AND language:(Croatian OR Serbian OR "Serbo-Croatian" OR Bosnian OR Slovenian OR Macedonian OR hrv OR srp OR scr OR bos OR slv OR mac) AND -subject:news AND -subject:trailer',
+    f'mediatype:(movies OR web) AND year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}] AND (subject:(Yugoslavia OR Yugoslav OR "Yugoslav cinema" OR "Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film" OR "ex-yu" OR "domaci film" OR "domaći film") OR creator:("Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film")) AND -subject:news AND -subject:trailer',
 ]
 
 EX_YU_MOVIE_SEEDS = [
     "Ko to tamo peva", "Maratonci trče počasni krug", "Balkanski špijun",
     "Dom za vešanje", "Otac na službenom putu", "Underground",
-    "Crna mačka, beli mačor", "Sjećaš li se Dolly Bell?", "Bitka na Neretvi",
-    "Valter brani Sarajevo", "Sutjeska", "Kozara", "Kapetan Leši", "Most",
-    "Otpisani", "Povratak otpisanih", "Tko pjeva zlo ne misli", "Rondo",
-    "Breza", "H-8", "Vlak u snijegu", "Družba Pere Kvržice", "Vuk samotnjak",
-    "Kapetan Mikula Mali", "Glembajevi", "Kiklop", "Samo jednom se ljubi",
-    "U raljama života", "Štefica Cvek u raljama života", "Kako je počeo rat na mom otoku",
-    "Maršal", "Karaula", "Metastaze", "Ljudožder vegetarijanac", "Ničija zemlja",
-    "Gori vatra", "Grbavica", "Lepota poroka", "Čudo neviđeno", "U ime naroda",
-    "Davitelj protiv davitelja", "Nacionalna klasa", "Specijalno vaspitanje",
-    "Varljivo leto '68", "Sabirni centar", "Mi nismo anđeli", "Lepa sela lepo gore",
-    "Rane", "Munje!", "Kad porastem biću Kengur", "Tesna koža", "Žikina dinastija",
-    "Lude godine", "Majstori, majstori", "Čovjek koga treba ubiti", "Izgubljeni zavičaj",
-    "Banović Strahinja", "Okupacija u 26 slika", "Pad Italije", "Večernja zvona",
-    "Kuduz", "Praznik u Sarajevu", "Gluvi barut", "Hajde da se volimo",
-    "Čudesna šuma", "Čarobnjakov šešir", "Čudnovate zgode šegrta Hlapića",
-    "Gosti iz galaksije", "Izbavitelj", "Ritam zločina", "Surogat",
-    "Gastarbajteri", "Lažni car", "Zelena čoha", "Profesionalac"
+    "Crna mačka, beli mačor", "Sjećaš li se Dolly Bell?", "Valter brani Sarajevo",
+    "Sutjeska", "Most", "Otpisani", "Povratak otpisanih",
+    "Tko pjeva zlo ne misli", "Vlak u snijegu", "Družba Pere Kvržice",
+    "Vuk samotnjak", "Kapetan Mikula Mali", "Glembajevi", "Kiklop",
+    "Samo jednom se ljubi", "U raljama života", "Štefica Cvek u raljama života",
+    "Kako je počeo rat na mom otoku", "Maršal", "Karaula", "Metastaze",
+    "Ljudožder vegetarijanac", "Ničija zemlja", "Gori vatra", "Grbavica",
+    "Lepota poroka", "Čudo neviđeno", "U ime naroda", "Davitelj protiv davitelja",
+    "Nacionalna klasa", "Specijalno vaspitanje", "Varljivo leto '68",
+    "Sabirni centar", "Mi nismo anđeli", "Lepa sela lepo gore", "Rane",
+    "Munje!", "Kad porastem biću Kengur", "Tesna koža", "Žikina dinastija",
+    "Lude godine", "Majstori, majstori", "Čovjek koga treba ubiti",
+    "Izgubljeni zavičaj", "Banović Strahinja", "Okupacija u 26 slika",
+    "Pad Italije", "Večernja zvona", "Kuduz", "Praznik u Sarajevu",
+    "Gluvi barut", "Hajde da se volimo", "Čudesna šuma", "Čarobnjakov šešir",
+    "Čudnovate zgode šegrta Hlapića", "Gosti iz galaksije", "Izbavitelj",
+    "Ritam zločina", "Gastarbajteri", "Lažni car", "Zelena čoha", "Profesionalac"
 ]
 
 TMDB_DISCOVER_GENRE_SEEDS = [
@@ -918,42 +914,36 @@ TMDB_DISCOVER_GENRE_SEEDS = [
 CULT_AND_ANIMATION_SEEDS = [
     "Dune: Part One", "Dune: Part Two", "Star Wars: Episode IV - A New Hope",
     "The Empire Strikes Back", "Return of the Jedi",
-    "2001: A Space Odyssey", "2010: The Year We Make Contact", "Hair", "Footloose",
+    "2010: The Year We Make Contact", "Hair", "Footloose",
     "Dirty Dancing", "Grease", "Saturday Night Fever", "Flashdance", "Fame",
-    "The Blues Brothers", "The Rocky Horror Picture Show", "West Side Story",
-    "Singin' in the Rain", "The Sound of Music", "Cabaret", "All That Jazz",
+    "The Blues Brothers", "The Rocky Horror Picture Show", "Cabaret", "All That Jazz",
     "Blade Runner", "Alien", "Aliens", "The Terminator", "Terminator 2: Judgment Day",
     "Back to the Future", "Back to the Future Part II", "Back to the Future Part III",
     "Raiders of the Lost Ark", "Indiana Jones and the Temple of Doom",
     "Indiana Jones and the Last Crusade", "The Matrix", "Jurassic Park",
     "E.T. the Extra-Terrestrial", "Close Encounters of the Third Kind",
-    "A Clockwork Orange", "The Shining", "Full Metal Jacket", "Dr. Strangelove",
+    "A Clockwork Orange", "The Shining", "Full Metal Jacket",
     "Barry Lyndon", "Eyes Wide Shut", "Apocalypse Now", "The Godfather",
     "The Godfather Part II", "Goodfellas", "Taxi Driver", "Raging Bull", "Casino",
     "Pulp Fiction", "Reservoir Dogs", "Jackie Brown", "Scarface", "Carlito's Way",
     "Heat", "The Shawshank Redemption", "Forrest Gump", "Schindler's List",
     "Fight Club", "Se7en", "The Silence of the Lambs", "Gladiator", "Braveheart",
     "Ghostbusters", "The Fifth Element", "Total Recall", "RoboCop", "Starship Troopers",
-    "Mad Max", "Mad Max 2", "Stalker", "Solaris", "Metropolis", "Brazil",
+    "Mad Max", "Mad Max 2", "Stalker", "Solaris", "Brazil",
     "Twelve Monkeys", "The Thing", "Escape from New York", "They Live",
     "Big Trouble in Little China", "The Abyss", "Predator", "Die Hard",
     "Lethal Weapon", "First Blood", "Rocky", "Rocky II", "Platoon", "The Deer Hunter",
     "One Flew Over the Cuckoo's Nest", "Amadeus", "Chinatown", "The French Connection",
-    "Lawrence of Arabia", "The Bridge on the River Kwai", "Doctor Zhivago",
-    "Ben-Hur", "Spartacus", "Once Upon a Time in the West", "The Good, the Bad and the Ugly",
-    "A Fistful of Dollars", "For a Few Dollars More", "Unforgiven", "True Grit",
+    "Unforgiven", "True Grit",
     "Spider-Man: Into the Spider-Verse", "Spider-Man: Across the Spider-Verse",
-    "Snow White and the Seven Dwarfs", "Pinocchio", "Fantasia", "Dumbo", "Bambi",
-    "Cinderella", "Alice in Wonderland", "Peter Pan", "Lady and the Tramp",
-    "Sleeping Beauty", "One Hundred and One Dalmatians", "The Sword in the Stone",
-    "The Jungle Book", "The Aristocats", "Robin Hood", "The Rescuers",
+    "The Aristocats", "Robin Hood", "The Rescuers",
     "The Fox and the Hound", "The Great Mouse Detective", "Oliver & Company",
     "The Little Mermaid", "Beauty and the Beast", "Aladdin", "The Lion King",
     "Pocahontas", "The Hunchback of Notre Dame", "Hercules", "Mulan", "Tarzan",
     "The Emperor's New Groove", "Atlantis: The Lost Empire", "Lilo & Stitch",
     "Treasure Planet", "Brother Bear", "Tangled", "Wreck-It Ralph", "Frozen",
     "Big Hero 6", "Zootopia", "Moana", "Encanto", "The Nightmare Before Christmas",
-    "Who Framed Roger Rabbit", "Mary Poppins", "Toy Story", "A Bug's Life",
+    "Who Framed Roger Rabbit", "Toy Story", "A Bug's Life",
     "Toy Story 2", "Monsters, Inc.", "Finding Nemo", "The Incredibles", "Cars",
     "Ratatouille", "WALL-E", "Up", "Toy Story 3", "Brave", "Inside Out",
     "Finding Dory", "Coco", "Incredibles 2", "Toy Story 4", "Soul", "Luca",
@@ -963,7 +953,7 @@ CULT_AND_ANIMATION_SEEDS = [
     "Ice Age", "Despicable Me", "The Iron Giant", "Coraline", "Corpse Bride",
     "Anastasia", "The Prince of Egypt", "The Land Before Time", "An American Tail",
     "All Dogs Go to Heaven", "The Secret of NIMH", "Akira", "Ghost in the Shell",
-    "Watership Down", "Animal Farm", "Heavy Metal"
+    "Watership Down", "Heavy Metal"
 ]
 
 CURATED_MOVIE_EXCEPTIONS = [
@@ -1217,6 +1207,8 @@ def is_episodic_or_multi_movie_container(videos):
 def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, min_aspect_tier=0):
     if deadline_ts is not None and time.monotonic() > deadline_ts:
         return None
+    if 0 < year < MIN_MOVIE_YEAR:
+        return None
 
     orig_title = details["orig_title"]
     hr_title = details["hr_title"]
@@ -1237,7 +1229,7 @@ def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, 
     is_anim = 16 in (details.get("genre_ids") or [])
     min_mb = 80 if is_anim else (130 if is_ex_yu else 180)
     require_credits = has_multiple_tmdb_versions(orig_title)
-    year_clause = f" AND year:[{year - 1} TO {year + 1}]" if year > 0 else ""
+    year_clause = f" AND year:[{max(MIN_MOVIE_YEAR, year - 1)} TO {year + 1}]" if year > 0 else f" AND year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}]"
 
     docs_by_id = {}
     for term in search_terms[:2]:
@@ -1318,17 +1310,13 @@ def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, 
         if ok and fast_verify_stream_playable(best["stream_url"]):
             downloads = float(doc.get("downloads") or 0)
             valid_candidates.append((aspect_tier, best["size_mb"], downloads, ident, best, arch_mins, mp4_alt))
-            if year < 1955 or aspect_tier == 2:
+            if aspect_tier == 2:
                 break
 
     if not valid_candidates:
         return None
 
-    if year >= 1955:
-        valid_candidates.sort(key=lambda x: (-x[0], -x[1], -x[2]))
-    else:
-        valid_candidates.sort(key=lambda x: (-x[2], -x[1]))
-
+    valid_candidates.sort(key=lambda x: (-x[0], -x[1], -x[2]))
     _, _, _, best_ident, best_file, best_mins, best_mp4_alt = valid_candidates[0]
     return best_ident, best_file, best_mins, best_mp4_alt
 
@@ -1592,7 +1580,7 @@ def audit_and_repair_existing_movies(
             continue
         mid = int(row.get("tmdb_id") or 0)
         rel_year = int(row.get("release_year") or 0)
-        if mid > 0 and rel_year >= 1955 and tmdb_best_tier.get(mid, 0) > 0:
+        if mid > 0 and rel_year >= MIN_MOVIE_YEAR and tmdb_best_tier.get(mid, 0) > 0:
             r_tier = estimate_source_quality_tier(row.get("archive_id") or "", row.get("stream_url") or "", row.get("title") or "")
             if r_tier == 0:
                 retire_vhs_rows_for_tmdb(mid, "", rel_year, all_movie_rows, tmdb_version_counts)
@@ -1601,7 +1589,7 @@ def audit_and_repair_existing_movies(
         r for r in sample_rows
         if r.get("is_valid", True)
         and int(r.get("tmdb_id") or 0) > 0
-        and int(r.get("release_year") or 0) >= 1955
+        and int(r.get("release_year") or 0) >= MIN_MOVIE_YEAR
         and tmdb_best_tier.get(int(r["tmdb_id"]), 1) == 0
     ][:MAX_VHS_UPGRADE_CHECKS_PER_RUN]
 
@@ -1686,6 +1674,8 @@ def save_verified_movie_row(
     is_mp4_fallback=False
 ):
     mid = int(details["tmdb_id"])
+    if 0 < rel_year < MIN_MOVIE_YEAR and arch_id not in CURATED_ARCHIVE_IDS:
+        return False
     if is_mismatched_modern_dune(mid, arch_id, stream_url, details["hr_title"]):
         return False
     if is_explicit_junk_item(arch_id, details["hr_title"], stream_url):
@@ -1790,7 +1780,7 @@ def mine_direct_movies_from_branches(
     deadline_ts,
     all_movie_rows=None
 ):
-    print("2/4 Prioritetno rudarenje pojedinačnih filmova iz hijerarhije stabla (paketi po 12)...", flush=True)
+    print(f"2/4 Prioritetno rudarenje pojedinačnih filmova ({MIN_MOVIE_YEAR}.–{MAX_MOVIE_YEAR}.) iz hijerarhije stabla (paketi po 12)...", flush=True)
     if time.monotonic() > deadline_ts:
         print("  ⏱ Preskočeno zbog dostignutog vremenskog limita.", flush=True)
         return
@@ -1803,7 +1793,17 @@ def mine_direct_movies_from_branches(
             extra_sub_cols.append((ident, 2))
 
     all_nodes = list(APPROVED_HIERARCHY_NODES) + extra_sub_cols
-    collections_to_scan = random.sample(all_nodes, k=min(18, len(all_nodes)))
+    noisy_vhs_tv_nodes = {
+        "vhsmovies", "vhsmisc", "vhsvault_inbox", "televisionmovies",
+        "the-vista-group-video", "video-home-system", "popcornproject"
+    }
+    clean_movie_nodes = [n for n in all_nodes if n[0] not in noisy_vhs_tv_nodes]
+    vhs_tv_nodes = [n for n in all_nodes if n[0] in noisy_vhs_tv_nodes]
+
+    collections_to_scan = (
+        random.sample(clean_movie_nodes, k=min(24, len(clean_movie_nodes)))
+        + random.sample(vhs_tv_nodes, k=min(3, len(vhs_tv_nodes)))
+    )
     archive_docs = {}
 
     def fetch_query_docs(task_item):
@@ -1824,29 +1824,39 @@ def mine_direct_movies_from_branches(
         )
         return (data or {}).get("response", {}).get("docs", [])
 
+    year_range_clause = f"year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}]"
     tasks = []
     for col, max_p in collections_to_scan:
         if col == "popcornmaker":
-            base_q = 'mediatype:(movies OR web) AND collection:popcornmaker AND title:(19* OR 20*) AND -subject:trailer AND -subject:news AND -subject:"video games"'
-        else:
-            base_q = f'mediatype:movies AND collection:{col} AND -subject:trailer AND -subject:news AND -subject:"video games"'
-        page_pick = random.randint(1, max_p + 4)
-        tasks.append((base_q, "downloads desc", page_pick, 100))
-        tasks.append((base_q, "addeddate desc", random.randint(1, 2), 100))
-
-    sampled_decades = random.sample(DECADE_RANGES, k=2)
-    for flat_col in random.sample(LARGE_FLAT_BUCKETS, k=4):
-        for y_from, y_to in sampled_decades:
-            dec_q = (
-                f'mediatype:movies AND collection:{flat_col} AND year:[{y_from} TO {y_to}] '
-                f'AND item_size:[350000000 TO 150000000000] '
+            base_q = (
+                f'mediatype:(movies OR web) AND collection:popcornmaker AND {year_range_clause} '
+                f'AND item_size:[450000000 TO 150000000000] '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games"'
             )
-            tasks.append((dec_q, "downloads desc", random.randint(1, 4), 100))
+        else:
+            base_q = (
+                f'mediatype:movies AND collection:{col} AND {year_range_clause} '
+                f'AND item_size:[400000000 TO 150000000000] '
+                f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
+            )
+        deep_page = random.randint(1, max_p + 25)
+        mid_page = random.randint(2, max_p + 12)
+        tasks.append((base_q, "downloads desc", deep_page, 100))
+        tasks.append((base_q, "downloads desc", mid_page, 100))
+        tasks.append((base_q, "addeddate desc", random.randint(1, 5), 100))
+
+    for flat_col in random.sample(LARGE_FLAT_BUCKETS, k=min(5, len(LARGE_FLAT_BUCKETS))):
+        for y_from, y_to in DECADE_RANGES:
+            dec_q = (
+                f'mediatype:movies AND collection:{flat_col} AND year:[{y_from} TO {y_to}] '
+                f'AND item_size:[500000000 TO 150000000000] '
+                f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
+            )
+            tasks.append((dec_q, "downloads desc", random.randint(1, 18), 100))
 
     random.shuffle(tasks)
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         for docs in pool.map(fetch_query_docs, tasks):
             for doc in docs:
                 ident = doc.get("identifier")
@@ -1876,21 +1886,33 @@ def mine_direct_movies_from_branches(
             record_rejected_archive_id(ident, raw_title, doc.get("year"), existing_archive_ids)
             skipped_pre += 1
             continue
+
+        doc_year = extract_year_from_text(str(doc.get("year") or ""))
+        effective_doc_year = parsed_y or doc_year
+        if 0 < effective_doc_year < MIN_MOVIE_YEAR:
+            record_rejected_archive_id(ident, raw_title, effective_doc_year, existing_archive_ids)
+            skipped_pre += 1
+            continue
+        if effective_doc_year == 0 and re.search(r"(?i)\b(?:tape|raw|footage|promo|jukebox|special|awards|magazine)\b", f"{ident} {raw_title}"):
+            record_rejected_archive_id(ident, raw_title, 0, existing_archive_ids)
+            skipped_pre += 1
+            continue
+
         primary_norm = normalize_for_exact_title_compare(title_candidates[0])
         cand_tier = estimate_source_quality_tier(ident, "", str(raw_title))
         special_flag = is_special_or_remastered_edition(ident, "", str(raw_title))
-        if primary_norm and parsed_y > 0 and (primary_norm, parsed_y) in seen_title_years:
+        if primary_norm and effective_doc_year > 0 and (primary_norm, effective_doc_year) in seen_title_years:
             if cand_tier < 1 and not special_flag:
                 skipped_pre += 1
                 continue
-        remaining_pool.append((doc, title_candidates, parsed_y))
+        remaining_pool.append((doc, title_candidates, effective_doc_year))
 
     flush_rejected_buffer(force=True)
 
     remaining_pool.sort(
         key=lambda e: (0 if e[2] > 0 else 1, -float(e[0].get("downloads") or 0))
     )
-    remaining_pool = remaining_pool[:240]
+    remaining_pool = remaining_pool[:600]
 
     print(
         f"  Ukupno {len(remaining_pool)} novih pojedinačnih kandidata u redu iz {len(collections_to_scan)} grana/podgrana "
@@ -1943,6 +1965,13 @@ def mine_direct_movies_from_branches(
             log_skip(ident, f"{title_candidates[0]} ({parsed_y})", "nema na TMDB/IMDb")
             return
 
+        hit_rel_year = extract_year_from_text(chosen_hit.get("release_date") or "")
+        if 0 < hit_rel_year < MIN_MOVIE_YEAR:
+            record_rejected_archive_id(ident, raw_title, hit_rel_year, existing_archive_ids)
+            inc_stat("validation_rejected")
+            log_skip(ident, f"{chosen_hit.get('title')} ({hit_rel_year})", f"stariji od {MIN_MOVIE_YEAR}.")
+            return
+
         mid = int(chosen_hit["id"])
         if is_mismatched_modern_dune(mid, ident, raw_title):
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
@@ -1963,6 +1992,13 @@ def mine_direct_movies_from_branches(
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             inc_stat("no_tmdb_match")
             log_skip(ident, raw_title, "TMDB bez postera")
+            return
+
+        rel_year = extract_year_from_text(details["release_date"]) or parsed_y
+        if 0 < rel_year < MIN_MOVIE_YEAR:
+            record_rejected_archive_id(ident, raw_title, rel_year, existing_archive_ids)
+            inc_stat("validation_rejected")
+            log_skip(ident, f"{details['hr_title']} ({rel_year})", f"stariji od {MIN_MOVIE_YEAR}.")
             return
 
         is_doc = 99 in (details.get("genre_ids") or [])
@@ -1997,7 +2033,6 @@ def mine_direct_movies_from_branches(
             log_skip(ident, f"{best['filename']} ({arch_mins}m vs {details.get('runtime', 0)}m)", "nesklad trajanja")
             return
 
-        rel_year = extract_year_from_text(details["release_date"]) or parsed_y
         expected_titles = [details["orig_title"], details["hr_title"], details.get("en_title", "")] + title_candidates
         if not verify_multilayer_title_and_file(best["filename"], ident, arch_md, expected_titles, rel_year, details=details):
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
@@ -2046,7 +2081,6 @@ def mine_direct_movies_from_branches(
             with state_lock:
                 total_added[0] += 1
 
-    # Koristimo 4 radnika kako ne bismo prekoračili TMDB/Archive ograničenja veza
     while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
         batch_num += 1
         batch_slice = remaining_pool[cursor:cursor + BATCH_SIZE_CANDIDATES]
@@ -2183,6 +2217,11 @@ def sync_ex_yu_and_cult_movies(
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             return
 
+        rel_year = extract_year_from_text(details["release_date"]) or parsed_y
+        if 0 < rel_year < MIN_MOVIE_YEAR:
+            record_rejected_archive_id(ident, raw_title, rel_year, existing_archive_ids)
+            return
+
         orig_lang = details.get("original_language", "")
         is_confirmed_ex_yu = (
             orig_lang in EX_YU_LANGS
@@ -2205,7 +2244,6 @@ def sync_ex_yu_and_cult_movies(
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             return
 
-        rel_year = extract_year_from_text(details["release_date"]) or parsed_y
         expected_titles = [details["orig_title"], details["hr_title"], details.get("en_title", "")] + title_candidates
         ok, _ = validate_movie_match(
             ident,
@@ -2261,6 +2299,9 @@ def sync_ex_yu_and_cult_movies(
         for res_list in pool.map(fetch_seed, sampled_seeds):
             for m in res_list:
                 mid = int(m["id"])
+                rel_y = extract_year_from_text(m.get("release_date") or "")
+                if 0 < rel_y < MIN_MOVIE_YEAR:
+                    continue
                 if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier) and mid not in candidates and not is_future_release(m.get("release_date") or ""):
                     candidates[mid] = (m, None)
 
@@ -2275,6 +2316,7 @@ def sync_ex_yu_and_cult_movies(
                 "language": "hr-HR",
                 "with_genres": tmdb_genre_id,
                 "without_genres": "16,99",
+                "primary_release_date.gte": f"{MIN_MOVIE_YEAR}-01-01",
                 "include_adult": "false",
                 "vote_count.gte": min_votes,
                 "sort_by": "vote_count.desc",
@@ -2303,6 +2345,8 @@ def sync_ex_yu_and_cult_movies(
 
         rel_date = m.get("release_date") or ""
         year = int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else 0
+        if 0 < year < MIN_MOVIE_YEAR:
+            return
         details = get_tmdb_movie_details(mid)
         if not details or not details["poster_path"]:
             return
@@ -2348,6 +2392,7 @@ def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadli
             break
         q = (
             f'mediatype:movies AND collection:{col_id} AND {bundle_kw_clause} '
+            f'AND year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}] '
             f'AND item_size:[4500000000 TO 150000000000] '
             f'AND -subject:"tv series" AND -subject:television AND -subject:news AND -subject:sports AND -subject:music'
         )
@@ -2470,7 +2515,9 @@ def sync_multi_file_movie_bundles(
                 if contains_hentai_or_adult(fname, clean_t) or contains_blocked_regional_or_arabic(fname, clean_t):
                     return
 
-                search_y = parsed_y if parsed_y > 0 else (bundle_year if 1900 <= bundle_year <= 2020 else 0)
+                search_y = parsed_y if parsed_y > 0 else (bundle_year if MIN_MOVIE_YEAR <= bundle_year <= MAX_MOVIE_YEAR else 0)
+                if 0 < search_y < MIN_MOVIE_YEAR:
+                    return
                 chosen_hit, _ = resolve_tmdb_hit_multi_source([clean_t], search_y)
                 if chosen_hit is None:
                     return
@@ -2501,6 +2548,10 @@ def sync_multi_file_movie_bundles(
             if BAD_TITLE_MARKER_RE.search(details["hr_title"]) or BAD_TITLE_MARKER_RE.search(details["orig_title"]):
                 return
 
+            rel_year = extract_year_from_text(details["release_date"]) or parsed_y
+            if 0 < rel_year < MIN_MOVIE_YEAR and explicit_mid <= 0:
+                return
+
             orig_lang = details.get("original_language", "")
             if explicit_mid <= 0:
                 if contains_blocked_regional_or_arabic(details["orig_title"], details["hr_title"], orig_lang=orig_lang):
@@ -2514,7 +2565,6 @@ def sync_multi_file_movie_bundles(
             if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=False, size_mb=v.get("size_mb", 0)):
                 return
 
-            rel_year = extract_year_from_text(details["release_date"]) or parsed_y
             if not fast_verify_stream_playable(stream_url):
                 return
 
@@ -2554,7 +2604,7 @@ def sync_multi_file_movie_bundles(
 def run_movies_sync():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MOVIES_SYNC_SECONDS
-    print("=== [FILMOVI] Pokretanje brze hijerarhijske sinkronizacije igranih, animiranih i Ex-Yu filmova ===", flush=True)
+    print(f"=== [FILMOVI] Pokretanje brze hijerarhijske sinkronizacije igranih, animiranih i Ex-Yu filmova ({MIN_MOVIE_YEAR}.–{MAX_MOVIE_YEAR}.) ===", flush=True)
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4 = build_movie_version_maps(all_movie_rows)
     print(f"  U bazi već postoji {len(seen_tmdb_ids)} potvrđenih filmova ({sum(tmdb_version_counts.values())} verzija).", flush=True)
