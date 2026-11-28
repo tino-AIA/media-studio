@@ -1,5 +1,5 @@
+import json
 import os
-import random
 import re
 import socket
 import sys
@@ -44,6 +44,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
     TMDB_API_KEY,
     TMDB_BASE,
     TMDB_IMG_BACKDROP,
@@ -84,45 +86,49 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_MINE_DURATION_SECONDS = 30 * 60
+MAX_MINE_DURATION_SECONDS = 34 * 60
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
 MIN_ITEM_SIZE_BYTES = 500_000_000
+CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_state_v1"
 
-DEEP_HD_TARGET_COLLECTIONS = [
-    ("opensource_movies", 18),
-    ("additional_collections_video", 18),
-    ("community_media", 18),
-    ("moviesandfilms", 14),
-    ("feature_films", 12),
-    ("feature_films_unsorted", 10),
-    ("dvdtray", 8),
-    ("dvdtray_inbox", 8),
-    ("vhsvault", 10),
-    ("vhsmovies", 6),
-    ("anime_miscellaneous", 10),
-    ("colorized-movies", 5),
-    ("SciFi_Horror", 5),
-    ("Comedy_Films", 6),
-    ("film_scifi", 4),
-]
+# Kvartali od najnovijih (2026) prema starijima (2015) za sustavno skeniranje od 1. do zadnje stranice
+def build_quarter_windows():
+    quarters = [
+        ("Q4", "10-01", "12-31"),
+        ("Q3", "07-01", "09-30"),
+        ("Q2", "04-01", "06-30"),
+        ("Q1", "01-01", "03-31"),
+    ]
+    windows = []
+    for yr in range(2026, 2014, -1):
+        for q_name, start_md, end_md in quarters:
+            windows.append((f"{yr}-{q_name}", f"{yr}-{start_md}", f"{yr}-{end_md}"))
+    return windows
 
-HD_TECHNICAL_CLAUSES = [
-    '(1080p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip)',
-    '(WEB-DL OR WEBRip OR HDRip OR x265 OR HEVC OR REMUX)',
-    '(x264 OR H264 OR AAC5.1 OR DTS OR TrueHD OR Atmos)',
-    '(Criterion OR Arrow OR Eureka OR "Kino Lorber" OR Imprint OR Radiance)',
-    '("Cinema Guild" OR "Disk Kino" OR BFI OR "Vinegar Syndrome" OR "Shout Factory" OR Indicator)',
-    '(Carlotta OR Capricci OR "Second Sight" OR "Twilight Time" OR "Film Movement" OR Koch)',
-    '(Umbrella OR Severin OR "Blue Underground" OR Mondo OR "88 Films" OR "101 Films")',
-    '(2020 OR 2021 OR 2022 OR 2023 OR 2024 OR 2025 OR 2026)',
-    '(2010 OR 2011 OR 2012 OR 2013 OR 2014 OR 2015 OR 2016 OR 2017 OR 2018 OR 2019)',
-    '(2000 OR 2001 OR 2002 OR 2003 OR 2004 OR 2005 OR 2006 OR 2007 OR 2008 OR 2009)',
-    '(1990 OR 1991 OR 1992 OR 1993 OR 1994 OR 1995 OR 1996 OR 1997 OR 1998 OR 1999)',
-    '(1980 OR 1981 OR 1982 OR 1983 OR 1984 OR 1985 OR 1986 OR 1987 OR 1988 OR 1989)',
-    '(1970 OR 1971 OR 1972 OR 1973 OR 1974 OR 1975 OR 1976 OR 1977 OR 1978 OR 1979)',
-]
+
+# Glavne filmske i opće video grane (isključeni TV news, sport, predavanja, igre)
+ALLOWED_COLLECTION_FILTER = (
+    '(collection:opensource_movies OR collection:additional_collections_video '
+    'OR collection:community_media OR collection:moviesandfilms '
+    'OR collection:feature_films OR collection:feature_films_unsorted '
+    'OR collection:dvdtray OR collection:dvdtray_inbox '
+    'OR collection:vhsvault OR collection:anime_miscellaneous)'
+)
+
+HD_SIGNAL_FILTER = (
+    '(1080p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip OR WEB-DL OR WEBRip '
+    'OR HDRip OR x265 OR HEVC OR REMUX OR x264 OR H264 OR Criterion OR Arrow '
+    'OR Eureka OR "Kino Lorber" OR Imprint OR Radiance OR "Disk Kino" OR BFI '
+    'OR "Vinegar Syndrome" OR "Shout Factory" OR Indicator OR Carlotta OR "Second Sight" '
+    'OR 1970 OR 1971 OR 1972 OR 1973 OR 1974 OR 1975 OR 1976 OR 1977 OR 1978 OR 1979 '
+    'OR 1980 OR 1981 OR 1982 OR 1983 OR 1984 OR 1985 OR 1986 OR 1987 OR 1988 OR 1989 '
+    'OR 1990 OR 1991 OR 1992 OR 1993 OR 1994 OR 1995 OR 1996 OR 1997 OR 1998 OR 1999 '
+    'OR 2000 OR 2001 OR 2002 OR 2003 OR 2004 OR 2005 OR 2006 OR 2007 OR 2008 OR 2009 '
+    'OR 2010 OR 2011 OR 2012 OR 2013 OR 2014 OR 2015 OR 2016 OR 2017 OR 2018 OR 2019 '
+    'OR 2020 OR 2021 OR 2022 OR 2023 OR 2024 OR 2025 OR 2026)'
+)
 
 IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
 EPISODE_MARKER_RE = re.compile(
@@ -158,6 +164,62 @@ def direct_json_get(url, params=None, timeout=(2.5, 4)):
     except Exception:
         pass
     return None
+
+
+def load_miner_checkpoint():
+    try:
+        r = _HTTP_SESSION.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}",
+                "limit": 1,
+            },
+            headers={
+                "apikey": SUPABASE_SERVICE_KEY,
+                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+            },
+            timeout=(5, 20),
+        )
+        if r.status_code == 200:
+            rows = r.json() or []
+            if rows and rows[0].get("description_hr"):
+                data = json.loads(rows[0]["description_hr"])
+                return {
+                    "completed_quarters": list(data.get("completed_quarters") or []),
+                    "mined_uploaders": list(data.get("mined_uploaders") or []),
+                }
+    except Exception:
+        pass
+    return {"completed_quarters": [], "mined_uploaders": []}
+
+
+def save_miner_checkpoint(state):
+    try:
+        supabase_upsert(
+            "catalog_items",
+            [{
+                "archive_id": CHECKPOINT_ARCHIVE_ID,
+                "tmdb_id": 0,
+                "title": "HD Miner State Checkpoint",
+                "media_type": "movie",
+                "genres": [],
+                "release_year": 0,
+                "rating": 0.0,
+                "popularity_score": -9999.0,
+                "description_hr": json.dumps(state, ensure_ascii=False),
+                "poster_url": "",
+                "backdrop_url": "",
+                "stream_url": "",
+                "is_featured": False,
+                "is_valid": False,
+                "tmdb_runtime": 0,
+                "archive_runtime": 0,
+            }],
+            "archive_id",
+        )
+    except Exception:
+        pass
 
 
 def flush_rejected(force=False):
@@ -311,12 +373,55 @@ def extract_hidden_movie_candidates(ident, doc, videos, arch_md):
     return imdb_id, title_candidates, detected_year
 
 
+def collect_candidates_from_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts):
+    total_found = 0
+    for page in range(1, max_pages + 1):
+        if time.monotonic() > deadline_ts:
+            break
+        data = direct_json_get(
+            "https://archive.org/advancedsearch.php",
+            params={
+                "q": q,
+                "fl[]": ["identifier", "title", "year", "downloads", "description", "subject", "uploader"],
+                "sort[]": "addeddate asc",
+                "rows": 100,
+                "page": page,
+                "output": "json",
+            },
+        )
+        resp = (data or {}).get("response") or {}
+        if page == 1:
+            total_found = int(resp.get("numFound") or 0)
+        docs = resp.get("docs") or []
+        if not docs:
+            break
+        for doc in docs:
+            ident = (doc.get("identifier") or "").strip()
+            if not ident or ident in existing_archive_ids or ident in candidate_docs:
+                continue
+            if ident.lower().startswith(("youtube-", "yt-")):
+                continue
+            blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''}"
+            if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob):
+                mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
+                continue
+            if contains_hentai_or_adult(ident, blob) or contains_blocked_regional_or_arabic(ident, blob):
+                mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
+                continue
+            candidate_docs[ident] = doc
+        if page * 100 >= total_found:
+            break
+    return total_found
+
+
 def mine_hidden_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [DEEP HD MINER] Rudarenje skrivenih 1080p/4K/BluRay filmova (> 500 MB) po tehničkim oznakama ===", flush=True)
+    print("=== [STRUCTURED HD MINER] Determinističko rudarenje po kvartalima i uploaderima (> 500 MB) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
+    existing_archive_ids.add(CHECKPOINT_ARCHIVE_ID)
+
     tmdb_counts = {}
     tmdb_has_mp4 = {}
     tmdb_best_tier = {}
@@ -333,71 +438,59 @@ def mine_hidden_hd_movies():
             if t_val > tmdb_best_tier.get(mid, -1):
                 tmdb_best_tier[mid] = t_val
 
-    print(f"  Trenutno u katalogu: {len(seen_tmdb_ids)} filmova ({sum(tmdb_counts.values())} verzija).", flush=True)
+    checkpoint = load_miner_checkpoint()
+    completed_quarters = set(checkpoint["completed_quarters"])
+    mined_uploaders = set(checkpoint["mined_uploaders"])
 
-    tasks = []
-    for col, max_pages in DEEP_HD_TARGET_COLLECTIONS:
-        for clause in HD_TECHNICAL_CLAUSES:
-            q = (
-                f'mediatype:movies AND collection:{col} '
-                f'AND format:("MPEG4" OR "Matroska") '
-                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
-                f'AND {clause} '
-                f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
-            )
-            tasks.append((q, "downloads desc", random.randint(1, max_pages), 100))
-            tasks.append((q, "addeddate desc", random.randint(1, max(3, max_pages // 2)), 100))
+    all_quarters = build_quarter_windows()
+    pending_quarters = [w for w in all_quarters if w[0] not in completed_quarters]
+    if not pending_quarters:
+        print("  Svi kvartali (2015–2026) su prošli prvi ciklus — resetiranje za svježe uploadove!", flush=True)
+        completed_quarters.clear()
+        pending_quarters = list(all_quarters)
 
-    random.shuffle(tasks)
-    tasks = tasks[:240]
+    batch_quarters = pending_quarters[:4]
+    print(
+        f"  Trenutno u katalogu: {len(seen_tmdb_ids)} filmova ({sum(tmdb_counts.values())} verzija) | "
+        f"Dovršeno kvartala: {len(completed_quarters)}/{len(all_quarters)}.",
+        flush=True,
+    )
 
     candidate_docs = {}
+    newly_completed_quarters = []
 
-    def fetch_hd_docs(t):
+    print(f"1/3 Sustavno skeniranje kvartala: {', '.join(w[0] for w in batch_quarters)} (od 1. do zadnje stranice)...", flush=True)
+    for q_label, d_from, d_to in batch_quarters:
         if time.monotonic() > deadline_ts:
-            return []
-        q, sort_by, page, rows = t
-        data = direct_json_get(
-            "https://archive.org/advancedsearch.php",
-            params={
-                "q": q,
-                "fl[]": ["identifier", "title", "year", "downloads", "description", "subject"],
-                "sort[]": sort_by,
-                "rows": rows,
-                "page": page,
-                "output": "json",
-            },
+            break
+        q = (
+            f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
+            f'AND format:("MPEG4" OR "Matroska") '
+            f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+            f'AND addeddate:[{d_from} TO {d_to}] '
+            f'AND {HD_SIGNAL_FILTER} '
+            f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
-        return (data or {}).get("response", {}).get("docs") or []
-
-    print(f"1/2 Skeniranje {len(tasks)} HD/4K/BluRay indeksnih upita (>= 500 MB)...", flush=True)
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        for docs in pool.map(fetch_hd_docs, tasks):
-            for doc in docs:
-                ident = (doc.get("identifier") or "").strip()
-                if not ident or ident in existing_archive_ids or ident in candidate_docs:
-                    continue
-                if ident.lower().startswith(("youtube-", "yt-")):
-                    continue
-                blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''}"
-                if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob):
-                    mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
-                    continue
-                if contains_hentai_or_adult(ident, blob) or contains_blocked_regional_or_arabic(ident, blob):
-                    mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
-                    continue
-                candidate_docs[ident] = doc
+        before_cnt = len(candidate_docs)
+        num_found = collect_candidates_from_query(q, max_pages=15, existing_archive_ids=existing_archive_ids, candidate_docs=candidate_docs, deadline_ts=deadline_ts)
+        newly_completed_quarters.append(q_label)
+        print(
+            f"  · Kvartal {q_label} ({d_from} .. {d_to}): indeksirano {num_found} stavki -> "
+            f"+{len(candidate_docs) - before_cnt} novih neobrađenih kandidata.",
+            flush=True,
+        )
 
     flush_rejected(force=True)
     cand_list = sorted(
         candidate_docs.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:2400]
+    )[:1800]
 
-    print(f"2/2 Dubinska inspekcija metapodataka i datoteka za {len(cand_list)} HD/4K kandidata (paketi po 12)...", flush=True)
+    print(f"2/3 Dubinska inspekcija {len(cand_list)} kandidata iz odabranih kvartala...", flush=True)
 
     added_count = [0]
+    discovered_gold_uploaders = set()
 
     def inspect_hd_candidate(doc):
         if time.monotonic() > deadline_ts:
@@ -529,6 +622,14 @@ def mine_hidden_hd_movies():
             if norm_t:
                 seen_title_years.add(ty_key)
 
+            # Zapamti uploadera ako je dodao kvalitetan HD/BluRay rip (>= 1.2 GB)
+            upl = doc.get("uploader") or arch_md.get("uploader") or ""
+            if isinstance(upl, list):
+                upl = upl[0]
+            upl = str(upl).strip()
+            if upl and float(best.get("size_mb") or 0) >= 1200 and upl not in mined_uploaders:
+                discovered_gold_uploaders.add(upl)
+
         genres = determine_primary_genres(
             details["genre_ids"],
             details["companies"],
@@ -593,37 +694,66 @@ def mine_hidden_hd_movies():
             flush=True,
         )
 
-    pool = ThreadPoolExecutor(max_workers=6)
-    try:
-        for start_i in range(0, len(cand_list), 12):
-            if time.monotonic() > deadline_ts:
-                break
-            chunk = cand_list[start_i:start_i + 12]
-            futs = [pool.submit(inspect_hd_candidate, d) for d in chunk]
-            try:
-                for fut in as_completed(futs, timeout=min(30, max(2.0, deadline_ts - time.monotonic()))):
-                    try:
-                        fut.result(timeout=1)
-                    except Exception:
-                        pass
-            except Exception:
-                for f in futs:
-                    f.cancel()
-            flush_rejected(force=True)
-            if (start_i // 12 + 1) % 10 == 0:
-                print(
-                    f"  ... Obrađeno {min(start_i + 12, len(cand_list))}/{len(cand_list)} kandidata "
-                    f"(pronađeno skrivenih HD filmova: {added_count[0]})...",
-                    flush=True,
-                )
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    def run_candidate_pool(items_to_inspect):
+        pool = ThreadPoolExecutor(max_workers=6)
+        try:
+            for start_i in range(0, len(items_to_inspect), 12):
+                if time.monotonic() > deadline_ts:
+                    break
+                chunk = items_to_inspect[start_i:start_i + 12]
+                futs = [pool.submit(inspect_hd_candidate, d) for d in chunk]
+                try:
+                    for fut in as_completed(futs, timeout=min(30, max(2.0, deadline_ts - time.monotonic()))):
+                        try:
+                            fut.result(timeout=1)
+                        except Exception:
+                            pass
+                except Exception:
+                    for f in futs:
+                        f.cancel()
+                flush_rejected(force=True)
+                if (start_i // 12 + 1) % 10 == 0:
+                    print(
+                        f"  ... Obrađeno {min(start_i + 12, len(items_to_inspect))}/{len(items_to_inspect)} kandidata "
+                        f"(pronađeno skrivenih HD filmova: {added_count[0]})...",
+                        flush=True,
+                    )
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    run_candidate_pool(cand_list)
+
+    # 3/3 Dubinsko praćenje profila (uploadera) koji su objavili BluRay/HD filmove >= 1.2 GB
+    if discovered_gold_uploaders and time.monotonic() < deadline_ts - 120:
+        target_upls = list(discovered_gold_uploaders)[:6]
+        print(f"3/3 Praćenje profila {len(target_upls)} otkrivenih BluRay/HD uploadera...", flush=True)
+        uploader_docs = {}
+        for upl in target_upls:
+            mined_uploaders.add(upl)
+            uq = (
+                f'mediatype:movies AND uploader:"{upl}" '
+                f'AND format:("MPEG4" OR "Matroska") '
+                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *]'
+            )
+            collect_candidates_from_query(uq, max_pages=5, existing_archive_ids=existing_archive_ids, candidate_docs=uploader_docs, deadline_ts=deadline_ts)
+        if uploader_docs:
+            print(f"  Pronađeno {len(uploader_docs)} dodatnih stavki na profilima tih uploadera...", flush=True)
+            run_candidate_pool(list(uploader_docs.values())[:400])
 
     flush_rejected(force=True)
+
+    # Spremi napredak kvartala i uploadera za sljedeći run
+    completed_quarters.update(newly_completed_quarters)
+    save_miner_checkpoint({
+        "completed_quarters": sorted(completed_quarters),
+        "mined_uploaders": sorted(mined_uploaders)[-300:],
+    })
+
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [DEEP HD MINER] Završeno za {elapsed:.1f} min! "
-        f"Pronađeno i dodano {added_count[0]} skrivenih HD/4K filmova (ukupno u bazi: {len(seen_tmdb_ids)}). ===",
+        f"=== [STRUCTURED HD MINER] Završeno za {elapsed:.1f} min! "
+        f"Pronađeno i dodano {added_count[0]} filmova | Ukupno u bazi: {len(seen_tmdb_ids)} | "
+        f"Kvartali: {len(completed_quarters)}/{len(all_quarters)}. ===",
         flush=True,
     )
 
