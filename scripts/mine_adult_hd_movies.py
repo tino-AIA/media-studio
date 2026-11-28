@@ -1,0 +1,677 @@
+import calendar
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import unquote
+
+import requests
+import requests.api
+
+socket.setdefaulttimeout(15)
+
+_ORIG_SESSION_REQUEST = requests.Session.request
+_ORIG_API_REQUEST = requests.api.request
+
+
+def _enforced_timeout_request(self, method, url, *args, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
+    return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+
+
+def _enforced_api_request(method, url, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
+    return _ORIG_API_REQUEST(method, url, **kwargs)
+
+
+requests.Session.request = _enforced_timeout_request
+requests.api.request = _enforced_api_request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import sync_common as sc
+from sync_common import (
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
+    TMDB_API_KEY,
+    TMDB_BASE,
+    TMDB_IMG_BACKDROP,
+    TMDB_IMG_POSTER,
+    clean_filename_to_title,
+    compute_aspect_tier,
+    extract_year_from_text,
+    fetch_existing_catalog_state,
+    get_archive_item_details,
+    get_tmdb_movie_details,
+    normalize_for_exact_title_compare,
+    pick_best_mp4_alternative,
+    pick_best_video_file,
+    supabase_upsert,
+    verify_stream_url_playable,
+)
+
+mem_lock = threading.RLock()
+
+
+def _create_fresh_http_session():
+    sess = requests.Session()
+    adp = requests.adapters.HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=0)
+    sess.mount("https://", adp)
+    sess.mount("http://", adp)
+    if hasattr(sc, "session"):
+        sc.session = sess
+    return sess
+
+
+_HTTP_SESSION = _create_fresh_http_session()
+
+MAX_MINE_DURATION_SECONDS = 48 * 60
+TARGET_CANDIDATES_PER_RUN = 3000
+MIN_MOVIE_YEAR = 1970
+MAX_MOVIE_YEAR = 2026
+MIN_HD_FILE_SIZE_MB = 420
+MAX_HD_FILE_SIZE_MB = 8500
+MIN_ITEM_SIZE_BYTES = 500_000_000
+TARGET_GENRE = "18+ / Erotski"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:adult_miner_monthly_v1"
+
+
+def build_monthly_windows():
+    """Svi mjeseci uploada od 2026-12 unatrag do 2006-01."""
+    windows = []
+    for yr in range(2026, 2005, -1):
+        for mo in range(12, 0, -1):
+            last_day = calendar.monthrange(yr, mo)[1]
+            label = f"{yr}-{mo:02d}"
+            d_from = f"{yr}-{mo:02d}-01T00:00:00Z"
+            d_to = f"{yr}-{mo:02d}-{last_day:02d}T23:59:59Z"
+            windows.append((label, d_from, d_to))
+    return windows
+
+
+ALLOWED_COLLECTION_FILTER = (
+    '(collection:opensource_movies OR collection:additional_collections_video '
+    'OR collection:community_media OR collection:moviesandfilms '
+    'OR collection:feature_films OR collection:feature_films_unsorted '
+    'OR collection:dvdtray OR collection:dvdtray_inbox '
+    'OR collection:vhsvault)'
+)
+
+ADULT_SIGNAL_FILTER = (
+    '(XXX OR Porn OR Porno OR Adult OR Erotica OR Vivid OR Private OR Brazzers '
+    'OR Penthouse OR Playboy OR Dorcel OR Wicked OR "Digital Playground" '
+    'OR "Naughty America" OR "Reality Kings" OR "Evil Angel" OR Hustler OR "Bluebird Films" OR "New Sensations")'
+)
+
+ADULT_VERIFY_RE = re.compile(
+    r"(?i)\b(?:xxx|porn|porno|erotica|adult|vivid|brazzers|penthouse|playboy|dorcel|"
+    r"wicked|hustler|evil\s*angel|naughty\s*america|reality\s*kings|digital\s*playground|"
+    r"private\s*gold|private\s*black|bangbros|x-art|met-art|joymii|vixen|blacked|tushy|deeper)\b"
+)
+
+IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
+PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
+PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*1\b")
+NOISE_RE = re.compile(
+    r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|telesync|compilation|pmv|"
+    r"hentai|anime|cartoon|3d\s*sfm|mmd|vr\s*180|oculus|gearvr|podcast|lecture|sermon)\b)"
+)
+GENERIC_STEM_RE = re.compile(
+    r"(?i)^(?:img|vid|mov|dsc|dcim|title|dvd[\s._-]*video|video|screen[\s._-]*recording|"
+    r"original|m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|"
+    r"[0-9a-f]{12,}|[a-z0-9]{10,}|movie|film|output|final|encode)$"
+)
+
+_REJECTED_BUFFER = []
+
+
+def direct_json_get(url, params=None, timeout=(2.5, 4)):
+    try:
+        r = _HTTP_SESSION.get(
+            url,
+            params=params,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=timeout,
+        )
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+
+def load_miner_checkpoint():
+    try:
+        r = _HTTP_SESSION.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}",
+                "limit": 1,
+            },
+            headers={
+                "apikey": SUPABASE_SERVICE_KEY,
+                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+            },
+            timeout=(5, 20),
+        )
+        if r.status_code == 200:
+            rows = r.json() or []
+            if rows and rows[0].get("description_hr"):
+                data = json.loads(rows[0]["description_hr"])
+                return {
+                    "completed_months": list(data.get("completed_months") or []),
+                    "mined_uploaders": list(data.get("mined_uploaders") or []),
+                }
+    except Exception:
+        pass
+    return {"completed_months": [], "mined_uploaders": []}
+
+
+def save_miner_checkpoint(state):
+    try:
+        supabase_upsert(
+            "catalog_items",
+            [{
+                "archive_id": CHECKPOINT_ARCHIVE_ID,
+                "tmdb_id": 0,
+                "title": "Adult Miner Monthly Checkpoint v1",
+                "media_type": "movie",
+                "genres": [],
+                "release_year": 0,
+                "rating": 0.0,
+                "popularity_score": -9999.0,
+                "description_hr": json.dumps(state, ensure_ascii=False),
+                "poster_url": "",
+                "backdrop_url": "",
+                "stream_url": "",
+                "is_featured": False,
+                "is_valid": False,
+                "tmdb_runtime": 0,
+                "archive_runtime": 0,
+            }],
+            "archive_id",
+        )
+    except Exception:
+        pass
+
+
+def flush_rejected(force=False):
+    batch = []
+    with mem_lock:
+        if len(_REJECTED_BUFFER) >= 80 or (force and _REJECTED_BUFFER):
+            batch = list(_REJECTED_BUFFER)
+            _REJECTED_BUFFER.clear()
+    if batch:
+        try:
+            supabase_upsert("catalog_items", batch, "archive_id")
+        except Exception:
+            pass
+
+
+def mark_rejected(ident, title, year, existing_archive_ids):
+    if not ident or ident.startswith("http"):
+        return
+    with mem_lock:
+        if ident in existing_archive_ids:
+            return
+        existing_archive_ids.add(ident)
+        _REJECTED_BUFFER.append({
+            "archive_id": ident,
+            "tmdb_id": 0,
+            "title": str(title or ident)[:180],
+            "media_type": "movie",
+            "genres": [],
+            "release_year": int(year or 0),
+            "rating": 0.0,
+            "popularity_score": -1000.0,
+            "description_hr": "",
+            "poster_url": "",
+            "backdrop_url": "",
+            "stream_url": "",
+            "is_featured": False,
+            "is_valid": False,
+            "tmdb_runtime": 0,
+            "archive_runtime": 0,
+        })
+    flush_rejected(force=False)
+
+
+def lookup_tmdb_adult_by_imdb(imdb_id):
+    if not imdb_id:
+        return None
+    res = direct_json_get(
+        f"{TMDB_BASE}/find/{imdb_id.lower()}",
+        params={"api_key": TMDB_API_KEY, "external_source": "imdb_id", "language": "en-US"},
+    )
+    hits = (res or {}).get("movie_results") or []
+    return hits[0] if hits else None
+
+
+def search_tmdb_adult_movie(title_candidates, parsed_y):
+    cand_norms = {normalize_for_exact_title_compare(c) for c in title_candidates if c}
+    cand_norms.discard("")
+
+    for q in title_candidates[:3]:
+        params = {
+            "api_key": TMDB_API_KEY,
+            "query": q,
+            "language": "en-US",
+            "include_adult": "true",
+        }
+        if parsed_y > 0:
+            params["year"] = parsed_y
+        data = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
+        results = (data or {}).get("results") or []
+        if not results and parsed_y > 0:
+            params.pop("year", None)
+            data = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
+            results = (data or {}).get("results") or []
+
+        for hit in results[:6]:
+            h_orig = hit.get("original_title") or ""
+            h_title = hit.get("title") or ""
+            hy = extract_year_from_text(hit.get("release_date") or "")
+            if parsed_y > 0 and hy > 0 and abs(hy - parsed_y) > 2:
+                continue
+            n1 = normalize_for_exact_title_compare(h_orig)
+            n2 = normalize_for_exact_title_compare(h_title)
+            if cand_norms and (n1 in cand_norms or n2 in cand_norms):
+                return hit
+    return None
+
+
+def extract_title_candidates(ident, doc, videos, arch_md):
+    meta_blob = " ".join(
+        str(x) for x in [
+            ident,
+            doc.get("title"),
+            doc.get("description"),
+            doc.get("subject"),
+            arch_md.get("title"),
+            arch_md.get("description"),
+            arch_md.get("external-identifier"),
+        ] if x
+    )
+    imdb_match = IMDB_ID_RE.search(meta_blob)
+    imdb_id = imdb_match.group(1).lower() if imdb_match else ""
+
+    title_candidates = []
+    detected_year = 0
+
+    sorted_vids = sorted(videos, key=lambda v: float(v.get("size_mb") or 0), reverse=True)
+    for v in sorted_vids[:3]:
+        fn = unquote(str(v.get("filename") or ""))
+        for part in reversed([p for p in fn.split("/") if p]):
+            stem = os.path.splitext(part)[0]
+            if GENERIC_STEM_RE.match(stem):
+                continue
+            cleaned, y = clean_filename_to_title(stem, fallback_to_stem=False)
+            if cleaned and len(cleaned) >= 2 and not GENERIC_STEM_RE.match(cleaned):
+                if cleaned.lower() not in {t.lower() for t in title_candidates}:
+                    title_candidates.append(cleaned)
+                if not detected_year and y:
+                    detected_year = y
+
+    raw_title = arch_md.get("title") or doc.get("title") or ""
+    if isinstance(raw_title, list):
+        raw_title = raw_title[0]
+    for fallback_src in (str(raw_title), ident.replace("-", " ").replace("_", " ")):
+        cleaned, y = clean_filename_to_title(fallback_src, fallback_to_stem=False)
+        if cleaned and len(cleaned) >= 3 and not GENERIC_STEM_RE.match(cleaned):
+            if cleaned.lower() not in {t.lower() for t in title_candidates}:
+                title_candidates.append(cleaned)
+            if not detected_year and y:
+                detected_year = y
+
+    if not detected_year:
+        detected_year = extract_year_from_text(str(arch_md.get("year") or doc.get("year") or ""))
+
+    return imdb_id, title_candidates, detected_year, meta_blob
+
+
+def choose_streamable_video_file(videos):
+    valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB]
+    if not valid_sized:
+        return None
+    mp4_vids = [v for v in valid_sized if str(v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
+    if mp4_vids:
+        best_mp4 = pick_best_video_file(mp4_vids)
+        if best_mp4:
+            return best_mp4
+    return pick_best_video_file(valid_sized)
+
+
+def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts):
+    total_found = 0
+    finished_all = True
+    for page in range(1, max_pages + 1):
+        if time.monotonic() > deadline_ts:
+            finished_all = False
+            break
+        data = direct_json_get(
+            "https://archive.org/advancedsearch.php",
+            params={
+                "q": q,
+                "fl[]": ["identifier", "title", "year", "downloads", "description", "subject", "uploader"],
+                "sort[]": "publicdate asc",
+                "rows": 100,
+                "page": page,
+                "output": "json",
+            },
+        )
+        if data is None:
+            finished_all = False
+            break
+        resp = data.get("response") or {}
+        if page == 1:
+            total_found = int(resp.get("numFound") or 0)
+        docs = resp.get("docs") or []
+        if not docs:
+            break
+        for doc in docs:
+            ident = (doc.get("identifier") or "").strip()
+            if not ident or ident in existing_archive_ids or ident in candidate_docs:
+                continue
+            blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''}"
+            if NOISE_RE.search(blob):
+                mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
+                continue
+            candidate_docs[ident] = doc
+        if page * 100 >= total_found:
+            break
+    return total_found, finished_all
+
+
+def mine_adult_hd_movies():
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
+    print(f"=== [ADULT 18+ MINER] Determinističko mjesečno rudarenje -> kategorija '{TARGET_GENRE}' ===", flush=True)
+
+    existing_archive_ids, _, seen_title_years, _ = fetch_existing_catalog_state("movie")
+    existing_archive_ids.add(CHECKPOINT_ARCHIVE_ID)
+
+    checkpoint = load_miner_checkpoint()
+    completed_months = set(checkpoint["completed_months"])
+    mined_uploaders = set(checkpoint["mined_uploaders"])
+
+    all_months = build_monthly_windows()
+    pending_months = [w for w in all_months if w[0] not in completed_months]
+
+    print(
+        f"  Dovršeno mjeseci (2006–2026): {len(completed_months)}/{len(all_months)}.",
+        flush=True,
+    )
+
+    candidate_docs = {}
+    newly_completed_months = []
+
+    if not pending_months:
+        print("  Svi mjeseci (2006–2026) su obrađeni — resetiranje ciklusa!", flush=True)
+        completed_months.clear()
+        pending_months = all_months
+
+    print("1/3 Iscrpno mjesečno skeniranje 18+ naslova...", flush=True)
+    for m_label, d_from, d_to in pending_months:
+        if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
+            break
+        q = (
+            f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
+            f'AND format:("MPEG4" OR "Matroska") '
+            f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+            f'AND publicdate:[{d_from} TO {d_to}] '
+            f'AND {ADULT_SIGNAL_FILTER}'
+        )
+        before_cnt = len(candidate_docs)
+        num_found, finished_all = collect_all_pages_for_query(
+            q,
+            max_pages=100,
+            existing_archive_ids=existing_archive_ids,
+            candidate_docs=candidate_docs,
+            deadline_ts=deadline_ts,
+        )
+        if finished_all:
+            newly_completed_months.append(m_label)
+        print(
+            f"  · Mjesec {m_label}: indeksirano {num_found} stavki -> "
+            f"+{len(candidate_docs) - before_cnt} novih kandidata (ukupno: {len(candidate_docs)}).",
+            flush=True,
+        )
+
+    flush_rejected(force=True)
+    cand_list = sorted(
+        candidate_docs.values(),
+        key=lambda d: float(d.get("downloads") or 0),
+        reverse=True,
+    )
+
+    print(f"2/3 Dubinska inspekcija {len(cand_list)} kandidata...", flush=True)
+    added_count = [0]
+    discovered_uploaders = set()
+
+    def inspect_adult_candidate(doc):
+        if time.monotonic() > deadline_ts:
+            return
+        ident = doc.get("identifier") or ""
+        raw_title = doc.get("title") or ident
+        if isinstance(raw_title, list):
+            raw_title = raw_title[0]
+
+        videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
+        if not videos:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
+        if part1_videos:
+            best = choose_streamable_video_file(part1_videos)
+        else:
+            non_part2 = [v for v in videos if not PART2_ONLY_RE.search(v.get("filename") or "")]
+            if not non_part2:
+                mark_rejected(ident, raw_title, 0, existing_archive_ids)
+                return
+            best = choose_streamable_video_file(non_part2)
+
+        if not best or float(best.get("size_mb") or 0) > MAX_HD_FILE_SIZE_MB:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        if NOISE_RE.search(best["filename"]):
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        arch_rt = int(best.get("duration_mins") or 0)
+        if 0 < arch_rt < 45:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        imdb_id, title_candidates, parsed_y, meta_blob = extract_title_candidates(ident, doc, videos, arch_md)
+        if not title_candidates:
+            mark_rejected(ident, raw_title, parsed_y, existing_archive_ids)
+            return
+
+        chosen_hit = lookup_tmdb_adult_by_imdb(imdb_id) if imdb_id else None
+        if chosen_hit is None:
+            chosen_hit = search_tmdb_adult_movie(title_candidates, parsed_y)
+
+        is_tmdb_adult = bool(chosen_hit and chosen_hit.get("adult"))
+        has_adult_keyword = bool(ADULT_VERIFY_RE.search(f"{meta_blob} {best['filename']}"))
+        if not is_tmdb_adult and not has_adult_keyword:
+            mark_rejected(ident, title_candidates[0], parsed_y, existing_archive_ids)
+            return
+
+        mid = int(chosen_hit["id"]) if chosen_hit else 0
+        details = get_tmdb_movie_details(mid) if mid > 0 else None
+
+        final_title = (details.get("orig_title") or details.get("hr_title")) if details else title_candidates[0]
+        rel_year = (extract_year_from_text(details.get("release_date") or "") if details else 0) or parsed_y
+        if 0 < rel_year < MIN_MOVIE_YEAR:
+            mark_rejected(ident, final_title, rel_year, existing_archive_ids)
+            return
+
+        if not verify_stream_url_playable(best["stream_url"]):
+            mark_rejected(ident, final_title, rel_year, existing_archive_ids)
+            return
+
+        norm_t = normalize_for_exact_title_compare(final_title)
+        ty_key = (norm_t, rel_year)
+        is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
+        tier = max(best.get("aspect_tier", 1), compute_aspect_tier(f"{ident} {best['filename']}"))
+
+        with mem_lock:
+            if ident in existing_archive_ids or (norm_t and ty_key in seen_title_years):
+                return
+            existing_archive_ids.add(ident)
+            if norm_t:
+                seen_title_years.add(ty_key)
+            upl = doc.get("uploader") or arch_md.get("uploader") or ""
+            if isinstance(upl, list):
+                upl = upl[0]
+            upl = str(upl).strip()
+            if upl and upl not in mined_uploaders:
+                discovered_uploaders.add(upl)
+
+        poster_url = (
+            f"{TMDB_IMG_POSTER}{details['poster_path']}"
+            if (details and details.get("poster_path"))
+            else f"https://archive.org/services/img/{ident}"
+        )
+        backdrop_url = (
+            f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}"
+            if (details and details.get("backdrop_path"))
+            else f"https://archive.org/services/img/{ident}"
+        )
+        desc = (details.get("overview_hr") if details else "") or str(arch_md.get("description") or "")[:400]
+        rating = round(float(details.get("vote_average") or 0.0), 1) if details else 0.0
+        pop_score = 1500.0 + (rel_year * 2) + (300.0 if tier == 2 else 0.0)
+
+        rows = [{
+            "archive_id": ident,
+            "tmdb_id": mid,
+            "title": final_title[:180],
+            "media_type": "movie",
+            "genres": [TARGET_GENRE],
+            "release_year": rel_year,
+            "rating": rating,
+            "popularity_score": pop_score,
+            "description_hr": desc,
+            "poster_url": poster_url,
+            "backdrop_url": backdrop_url,
+            "stream_url": best["stream_url"],
+            "is_featured": False,
+            "is_valid": True,
+            "tmdb_runtime": int(details.get("runtime") or 0) if details else 0,
+            "archive_runtime": arch_rt,
+        }]
+
+        if not is_mp4_only:
+            mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"])
+            if mp4_alt and mp4_alt.get("stream_url") and f"{ident},mp4" not in existing_archive_ids:
+                with mem_lock:
+                    existing_archive_ids.add(f"{ident},mp4")
+                rows.append({
+                    "archive_id": f"{ident},mp4",
+                    "tmdb_id": mid,
+                    "title": final_title[:180],
+                    "media_type": "movie",
+                    "genres": [TARGET_GENRE],
+                    "release_year": rel_year,
+                    "rating": rating,
+                    "popularity_score": pop_score - 150.0,
+                    "description_hr": desc,
+                    "poster_url": poster_url,
+                    "backdrop_url": backdrop_url,
+                    "stream_url": mp4_alt["stream_url"],
+                    "is_featured": False,
+                    "is_valid": True,
+                    "tmdb_runtime": int(details.get("runtime") or 0) if details else 0,
+                    "archive_runtime": mp4_alt.get("duration_mins") or arch_rt,
+                })
+
+        supabase_upsert("catalog_items", rows, "archive_id")
+        with mem_lock:
+            added_count[0] += 1
+        print(
+            f"  + [{TARGET_GENRE} | {int(best['size_mb'])}MB] {final_title} ({rel_year}) "
+            f"[{os.path.basename(best['filename'])}]",
+            flush=True,
+        )
+
+    def run_candidate_pool(items_to_inspect):
+        pool = ThreadPoolExecutor(max_workers=6)
+        try:
+            for start_i in range(0, len(items_to_inspect), 12):
+                if time.monotonic() > deadline_ts:
+                    break
+                chunk = items_to_inspect[start_i:start_i + 12]
+                futs = [pool.submit(inspect_adult_candidate, d) for d in chunk]
+                try:
+                    for fut in as_completed(futs, timeout=min(30, max(2.0, deadline_ts - time.monotonic()))):
+                        try:
+                            fut.result(timeout=1)
+                        except Exception:
+                            pass
+                except Exception:
+                    for f in futs:
+                        f.cancel()
+                flush_rejected(force=True)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    run_candidate_pool(cand_list)
+
+    if discovered_uploaders and time.monotonic() < deadline_ts - 120:
+        target_upls = list(discovered_uploaders)[:8]
+        print(f"3/3 Praćenje profila {len(target_upls)} otkrivenih 18+ uploadera...", flush=True)
+        uploader_docs = {}
+        for upl in target_upls:
+            mined_uploaders.add(upl)
+            uq = (
+                f'mediatype:movies AND uploader:"{upl}" '
+                f'AND format:("MPEG4" OR "Matroska") '
+                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *]'
+            )
+            collect_all_pages_for_query(
+                uq,
+                max_pages=15,
+                existing_archive_ids=existing_archive_ids,
+                candidate_docs=uploader_docs,
+                deadline_ts=deadline_ts,
+            )
+        if uploader_docs:
+            run_candidate_pool(list(uploader_docs.values())[:500])
+
+    flush_rejected(force=True)
+    completed_months.update(newly_completed_months)
+    save_miner_checkpoint({
+        "completed_months": sorted(completed_months),
+        "mined_uploaders": sorted(mined_uploaders)[-400:],
+    })
+
+    elapsed = (time.monotonic() - start_ts) / 60.0
+    print(
+        f"=== [ADULT 18+ MINER] Završeno za {elapsed:.1f} min! "
+        f"Dodano {added_count[0]} naslova u '{TARGET_GENRE}' | Mjeseci (2006–2026): {len(completed_months)}/{len(all_months)}. ===",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    mine_adult_hd_movies()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
