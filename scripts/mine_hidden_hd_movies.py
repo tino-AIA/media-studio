@@ -11,13 +11,16 @@ from urllib.parse import unquote
 import requests
 import requests.api
 
-socket.setdefaulttimeout(5)
+socket.setdefaulttimeout(15)
 
 _ORIG_SESSION_REQUEST = requests.Session.request
 _ORIG_API_REQUEST = requests.api.request
 
 
 def _enforced_timeout_request(self, method, url, *args, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
     t = kwargs.get("timeout")
     if t is None or (isinstance(t, (int, float)) and t > 5):
         kwargs["timeout"] = (2.5, 4)
@@ -25,6 +28,9 @@ def _enforced_timeout_request(self, method, url, *args, **kwargs):
 
 
 def _enforced_api_request(method, url, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
     t = kwargs.get("timeout")
     if t is None or (isinstance(t, (int, float)) and t > 5):
         kwargs["timeout"] = (2.5, 4)
@@ -414,7 +420,6 @@ def mine_hidden_hd_movies():
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
 
-        # Ako stavka ima Part 1 i Part 2, preferiraj Part 1; ako ima samo Part 2/Disc 2 bez Part 1, odbaci
         part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
         if part1_videos:
             best = pick_best_video_file(part1_videos)
