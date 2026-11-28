@@ -49,11 +49,13 @@ from sync_common import (
     contains_blocked_regional_or_arabic,
     contains_hentai_or_adult,
     determine_primary_genres,
+    extract_sequel_numbers,
     extract_year_from_text,
     fetch_existing_catalog_state,
     get_archive_item_details,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
+    has_sequel_number_mismatch,
     is_foreign_dub_without_english,
     is_future_release,
     normalize_for_exact_title_compare,
@@ -79,7 +81,7 @@ MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 
 MAX_MOVIES_SYNC_SECONDS = 34 * 60
-PHASE1_AUDIT_MAX_SECONDS = 3 * 60
+PHASE1_AUDIT_MAX_SECONDS = 4 * 60
 PHASE2_DIRECT_MOVIES_MAX_SECONDS = 18 * 60
 PHASE3_CURATED_AND_EXYU_MAX_SECONDS = 8 * 60
 
@@ -87,7 +89,7 @@ BATCH_SIZE_CANDIDATES = 12
 MIN_REMAINING_SECONDS_FOR_NEXT_BATCH = 45
 
 MAX_VERSIONS_PER_MOVIE = 2
-MAX_AUDIT_SAMPLE_PER_RUN = 300
+MAX_AUDIT_SAMPLE_PER_RUN = 350
 MAX_VHS_UPGRADE_CHECKS_PER_RUN = 10
 MAX_DYNAMIC_BUNDLES_PER_RUN = 25
 MAX_VIDEOS_PER_BUNDLE = 75
@@ -135,14 +137,22 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
         for hit in results[:6]:
             if is_future_release(hit.get("release_date") or ""):
                 continue
-            hit_orig_norm = normalize_for_exact_title_compare(hit.get("original_title") or "")
-            hit_hr_norm = normalize_for_exact_title_compare(hit.get("title") or "")
+            hit_orig = hit.get("original_title") or ""
+            hit_hr = hit.get("title") or ""
+            if has_sequel_number_mismatch([hit_orig, hit_hr], *expanded_queries):
+                continue
+            hit_orig_norm = normalize_for_exact_title_compare(hit_orig)
+            hit_hr_norm = normalize_for_exact_title_compare(hit_hr)
             hit_year = extract_year_from_text(hit.get("release_date") or "")
             if parsed_y > 0 and hit_year > 0 and abs(hit_year - parsed_y) > 1:
                 continue
             if cand_norms and (hit_orig_norm in cand_norms or hit_hr_norm in cand_norms):
                 return hit
         first_hit = results[0]
+        first_orig = first_hit.get("original_title") or ""
+        first_hr = first_hit.get("title") or ""
+        if has_sequel_number_mismatch([first_orig, first_hr], *expanded_queries):
+            return None
         first_year = extract_year_from_text(first_hit.get("release_date") or "")
         if not is_future_release(first_hit.get("release_date") or "") and (
             parsed_y == 0 or first_year == 0 or abs(first_year - parsed_y) <= 1
@@ -190,6 +200,8 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             iy = int(item.get("y") or 0)
             if parsed_y > 0 and iy > 0 and abs(iy - parsed_y) > 2:
                 continue
+            if has_sequel_number_mismatch([item.get("l") or ""], *expanded_queries):
+                continue
             item_norm = normalize_for_exact_title_compare(item.get("l") or "")
             if cand_norms and item_norm and item_norm not in cand_norms:
                 continue
@@ -210,6 +222,8 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
                 continue
             rel_y = extract_year_from_text(str(meta.get("releaseInfo") or ""))
             if parsed_y > 0 and rel_y > 0 and abs(rel_y - parsed_y) > 2:
+                continue
+            if has_sequel_number_mismatch([meta.get("name") or ""], *expanded_queries):
                 continue
             meta_norm = normalize_for_exact_title_compare(meta.get("name") or "")
             if cand_norms and meta_norm and meta_norm not in cand_norms:
@@ -441,7 +455,7 @@ BAD_TITLE_MARKER_RE = re.compile(
     r"mickey\s*mouse\s*club|hardy\s*boys|broncos\s*vs|seahawks?|soultrain|manlyphall|"
     r"friday\s*night\s*videos|video\s*jukebox|evening\s*magazine|\blive\s+show\b|"
     r"media\s*history|logo\s*history|in\s*different\s*countries|saturday\s*morning\s*cartoons|"
-    r"saturday\s*morning\s*simulator)"
+    r"saturday\s*morning\s*simulator|holiday\s*special)"
 )
 
 NOISY_CANDIDATE_ID_RE = re.compile(
@@ -623,6 +637,9 @@ def verify_multilayer_title_and_file(chosen_filename, ident, arch_md, expected_t
     arch_title = str((arch_md or {}).get("title") or "")
     arch_creator = str((arch_md or {}).get("creator") or "")
     arch_desc = str((arch_md or {}).get("description") or "")
+
+    if has_sequel_number_mismatch(expected_titles, ident, arch_title, chosen_filename or ""):
+        return False
 
     if rel_year > 0:
         file_y = extract_clean_film_year_from_filename(chosen_filename or "")
@@ -1292,6 +1309,8 @@ def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, 
             continue
         if not is_doc and is_explicit_junk_item(ident, raw_doc_title):
             continue
+        if has_sequel_number_mismatch(expected_title_list, ident, raw_doc_title):
+            continue
 
         videos, arch_md = get_archive_item_details(ident, min_size_mb=min_mb, allow_mkv=True)
         if not videos or is_episodic_or_multi_movie_container(videos):
@@ -1385,12 +1404,32 @@ def audit_and_repair_existing_movies(
     phase_deadline_ts
 ):
     valid_rows = [r for r in all_movie_rows if r.get("is_valid", True)]
-    sample_rows = valid_rows[-120:]
-    if len(valid_rows) > 120:
-        older_pool = valid_rows[:-120]
-        sample_rows = sample_rows + random.sample(older_pool, k=min(MAX_AUDIT_SAMPLE_PER_RUN - 120, len(older_pool)))
 
-    print(f"1/4 Brza inkrementalna provjera {len(sample_rows)}/{len(valid_rows)} filmova u bazi...", flush=True)
+    # Uvijek provjeravamo sve filmove s vise verzija i sve nastavke (Epizoda IV, II, 2, 3...)
+    priority_ids = set()
+    priority_rows = []
+    regular_rows = []
+    for r in valid_rows:
+        mid = int(r.get("tmdb_id") or 0)
+        title_str = str(r.get("title") or "")
+        is_multi_ver = mid > 0 and tmdb_version_counts.get(mid, 0) > 1
+        has_seq_num = bool(extract_sequel_numbers(title_str))
+        if is_multi_ver or has_seq_num:
+            priority_rows.append(r)
+            priority_ids.add(r["id"])
+        else:
+            regular_rows.append(r)
+
+    recent_slice = [r for r in regular_rows[-100:] if r["id"] not in priority_ids]
+    older_pool = [r for r in regular_rows[:-100] if r["id"] not in priority_ids]
+    extra_slots = max(0, MAX_AUDIT_SAMPLE_PER_RUN - len(priority_rows) - len(recent_slice))
+    sample_rows = priority_rows + recent_slice + random.sample(older_pool, k=min(extra_slots, len(older_pool)))
+
+    print(
+        f"1/4 Brza inkrementalna provjera {len(sample_rows)}/{len(valid_rows)} filmova u bazi "
+        f"(svih {len(priority_rows)} više-verzijskih i nastavaka)...",
+        flush=True
+    )
     replaced_count = [0]
     rematched_count = [0]
     removed_count = [0]
@@ -1406,9 +1445,10 @@ def audit_and_repair_existing_movies(
         row["is_valid"] = False
         with state_lock:
             if tmdb_id > 0:
-                seen_tmdb_ids.discard(tmdb_id)
                 if tmdb_version_counts.get(tmdb_id, 0) > 0:
                     tmdb_version_counts[tmdb_id] -= 1
+                if tmdb_version_counts.get(tmdb_id, 0) == 0:
+                    seen_tmdb_ids.discard(tmdb_id)
             removed_count[0] += 1
         print(reason_msg, flush=True)
 
@@ -1429,6 +1469,11 @@ def audit_and_repair_existing_movies(
 
         if any(ident.startswith(p) for p in BAD_BUNDLE_PREFIXES) or BAD_TITLE_MARKER_RE.search(title) or BAD_TITLE_MARKER_RE.search(stream_url):
             mark_row_invalid(row, tmdb_id, f"  ✕ Uklonjen ne-filmski zapis: {title} ({ident})")
+            return
+
+        # Provjera sukoba broja nastavka (npr. STAR WARS EPISODE V ili Holiday Special ispod Epizode IV)
+        if tmdb_id > 0 and has_sequel_number_mismatch([title], base_ident, stream_url):
+            mark_row_invalid(row, tmdb_id, f"  ✕ Uklonjen pogrešan nastavak/specijal pod filmom: {title} <- {os.path.basename(stream_url)} ({ident})")
             return
 
         is_series_marker = bool(
@@ -1700,6 +1745,8 @@ def save_verified_movie_row(
     if is_mismatched_modern_dune(mid, arch_id, stream_url, details["hr_title"]):
         return False
     if is_explicit_junk_item(arch_id, details["hr_title"], stream_url):
+        return False
+    if has_sequel_number_mismatch([details["orig_title"], details["hr_title"], details.get("en_title", "")], arch_id, stream_url):
         return False
     is_doc = 99 in (details.get("genre_ids") or [])
     if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=size_mb):
@@ -2064,7 +2111,7 @@ def mine_direct_movies_from_branches(
         if not verify_multilayer_title_and_file(best["filename"], ident, arch_md, expected_titles, rel_year, details=details):
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             inc_stat("validation_rejected")
-            log_skip(ident, best["filename"], "nesklad naslova datoteke")
+            log_skip(ident, best["filename"], "nesklad naslova datoteke / nastavka")
             return
 
         final_tier = max(cand_tier, best.get("aspect_tier", 1), estimate_source_quality_tier(ident, best["stream_url"], str(raw_title)))
@@ -2588,6 +2635,8 @@ def sync_multi_file_movie_bundles(
 
             orig_lang = details.get("original_language", "")
             if explicit_mid <= 0:
+                if has_sequel_number_mismatch([details["orig_title"], details["hr_title"], details.get("en_title", "")], fname, clean_t):
+                    return
                 if contains_blocked_regional_or_arabic(details["orig_title"], details["hr_title"], orig_lang=orig_lang):
                     return
                 if is_foreign_dub_without_english(arch_md, bundle_ident, fname, orig_lang):
