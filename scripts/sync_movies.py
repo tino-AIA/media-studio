@@ -440,7 +440,7 @@ BAD_TITLE_MARKER_RE = re.compile(
     r"observational\s*series|persian\s*series|barney'?s?\s+|my\s*little\s*pony\s*live|"
     r"bear\s*in\s*the\s*big\s*blue\s*house\s*live|asian\s*beauties|krotoplaxx|^untitled\b|"
     r"mickey\s*mouse\s*club|hardy\s*boys|broncos\s*vs|seahawks?|soultrain|manlyphall|"
-    r"friday\s*night\s*videos|video\s*jukebox|evening\s*magazine)"
+    r"friday\s*night\s*videos|video\s*jukebox|evening\s*magazine|\blive\s+show\b)"
 )
 
 NOISY_CANDIDATE_ID_RE = re.compile(
@@ -611,6 +611,13 @@ def is_runtime_mismatch(tmdb_mins, arch_mins, is_short_allowed=False, size_mb=0)
     return False
 
 
+def _title_acronym(text):
+    words = [w for w in re.sub(r"[\W_]+", " ", unquote(str(text or "")).lower()).split() if w]
+    if len(words) < 2:
+        return ""
+    return "".join(w[0] for w in words)
+
+
 def verify_multilayer_title_and_file(chosen_filename, ident, arch_md, expected_titles, rel_year=0, details=None):
     arch_title = str((arch_md or {}).get("title") or "")
     arch_creator = str((arch_md or {}).get("creator") or "")
@@ -627,13 +634,19 @@ def verify_multilayer_title_and_file(chosen_filename, ident, arch_md, expected_t
         return False
 
     expected_words = set()
+    expected_acronyms = set()
     for t in expected_titles:
         expected_words |= _tokenize_words(t)
+        acr = _title_acronym(t)
+        if len(acr) >= 3:
+            expected_acronyms.add(acr)
     expected_prefixes = _word_prefixes(expected_words)
 
     arch_meta_words = _tokenize_words(f"{arch_title} {ident}")
     arch_meta_prefixes = _word_prefixes(arch_meta_words)
-    if expected_prefixes and arch_meta_prefixes and not (expected_prefixes & arch_meta_prefixes):
+    item_meta_matches = bool(expected_prefixes and arch_meta_prefixes and (expected_prefixes & arch_meta_prefixes))
+
+    if expected_prefixes and arch_meta_prefixes and not item_meta_matches:
         desc_words = _tokenize_words(f"{arch_desc} {arch_creator}")
         desc_prefixes = _word_prefixes(desc_words)
         year_ok = (rel_year > 0 and str(rel_year) in f"{arch_title} {chosen_filename or ''}")
@@ -647,8 +660,10 @@ def verify_multilayer_title_and_file(chosen_filename, ident, arch_md, expected_t
     stem_tokens = _tokenize_words(stem)
 
     if not stem_tokens or GENERIC_CAMERA_OR_RIP_FILENAME_RE.match(stem):
-        if not expected_prefixes or not (expected_prefixes & arch_meta_prefixes):
-            return False
+        return item_meta_matches
+
+    # Podrska za scene release kratice/akronime u nazivu datoteke (npr. kaka-acc-1080p.mkv za A Christmas Carol)
+    if item_meta_matches and expected_acronyms and (stem_tokens & expected_acronyms):
         return True
 
     shortest_expected = min((_tokenize_words(t) for t in expected_titles if _tokenize_words(t)), key=len, default=set())
@@ -670,7 +685,15 @@ def verify_multilayer_title_and_file(chosen_filename, ident, arch_md, expected_t
         return True
 
     stem_prefixes = _word_prefixes(stem_tokens)
-    return bool(stem_prefixes & ref_prefixes)
+    if stem_prefixes & ref_prefixes:
+        return True
+
+    # Ako sam naslov predmeta na Archive.org vec sadrzi cijeli naslov filma i godinu,
+    # skraceni naziv datoteke unutar tog predmeta ne smije blokirati film
+    if item_meta_matches and rel_year > 0 and str(rel_year) in f"{arch_title} {ident}":
+        return True
+
+    return False
 
 
 def is_mismatched_modern_dune(tmdb_id, *texts):
@@ -869,7 +892,6 @@ def map_approved_movie_subtrees(deadline_ts):
     return sub_layer
 
 
-# Bez formalnog year:[...] filtera u Archive.org upitu jer većina zapisa ima godinu samo u naslovu
 EX_YU_ARCHIVE_QUERIES = [
     'mediatype:(movies OR web) AND language:(Croatian OR Serbian OR "Serbo-Croatian" OR Bosnian OR Slovenian OR Macedonian OR hrv OR srp OR scr OR bos OR slv OR mac) AND -subject:news AND -subject:trailer',
     'mediatype:(movies OR web) AND (subject:(Yugoslavia OR Yugoslav OR "Yugoslav cinema" OR "Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film" OR "ex-yu" OR "domaci film" OR "domaći film") OR creator:("Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film")) AND -subject:news AND -subject:trailer',
@@ -997,23 +1019,24 @@ CURATED_ARCHIVE_IDS = {
 
 def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=4, batch_size=12, batch_timeout=35):
     item_list = list(items)
-    for start_idx in range(0, len(item_list), batch_size):
-        if time.monotonic() > deadline_ts:
-            return True
-        chunk = item_list[start_idx:start_idx + batch_size]
-        pool = ThreadPoolExecutor(max_workers=max_workers)
-        futures = [pool.submit(worker_fn, x) for x in chunk]
-        try:
-            for fut in as_completed(futures, timeout=min(batch_timeout, max(1.5, deadline_ts - time.monotonic()))):
-                try:
-                    fut.result(timeout=1)
-                except Exception:
-                    pass
-        except Exception:
-            for f in futures:
-                f.cancel()
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        for start_idx in range(0, len(item_list), batch_size):
+            if time.monotonic() > deadline_ts:
+                return True
+            chunk = item_list[start_idx:start_idx + batch_size]
+            futures = [pool.submit(worker_fn, x) for x in chunk]
+            try:
+                for fut in as_completed(futures, timeout=min(batch_timeout, max(1.5, deadline_ts - time.monotonic()))):
+                    try:
+                        fut.result(timeout=1)
+                    except Exception:
+                        pass
+            except Exception:
+                for f in futures:
+                    f.cancel()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return time.monotonic() > deadline_ts
 
 
@@ -1824,8 +1847,6 @@ def mine_direct_movies_from_branches(
         )
         return (data or {}).get("response", {}).get("docs", [])
 
-    # Bez formalnog year:[...] i item_size:[...] u Lucene upitu jer većina zapisa
-    # na Archive.org-u ima godinu samo u naslovu; godina >= 1970 provjerava se na TMDB/IMDb razini.
     tasks = []
     for col, max_p in collections_to_scan:
         if col == "popcornmaker":
@@ -1844,7 +1865,6 @@ def mine_direct_movies_from_branches(
         tasks.append((base_q, "downloads desc", p2, 100))
         tasks.append((base_q, "addeddate desc", random.randint(1, 3), 100))
 
-    # U velikim ravnim spremnicima tražimo po naslovima koji sadrže godine iz 1970.–2026.
     decade_title_clauses = [
         "title:(1970 OR 1971 OR 1972 OR 1973 OR 1974 OR 1975 OR 1976 OR 1977 OR 1978 OR 1979)",
         "title:(1980 OR 1981 OR 1982 OR 1983 OR 1984 OR 1985 OR 1986 OR 1987 OR 1988 OR 1989)",
@@ -1863,7 +1883,7 @@ def mine_direct_movies_from_branches(
 
     random.shuffle(tasks)
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for docs in pool.map(fetch_query_docs, tasks):
             for doc in docs:
                 ident = doc.get("identifier")
@@ -1930,6 +1950,7 @@ def mine_direct_movies_from_branches(
     total_added = [0]
     batch_num = 0
     cursor = 0
+    consecutive_high_timeouts = 0
     stats = {
         "no_tmdb_match": 0,
         "already_in_db": 0,
@@ -2088,56 +2109,66 @@ def mine_direct_movies_from_branches(
             with state_lock:
                 total_added[0] += 1
 
-    while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
-        batch_num += 1
-        batch_slice = remaining_pool[cursor:cursor + BATCH_SIZE_CANDIDATES]
-        cursor += len(batch_slice)
-        print(
-            f"  ▶ Paket #{batch_num}: obrada {len(batch_slice)} kandidata (preostalo u redu: {len(remaining_pool) - cursor})...",
-            flush=True
-        )
-
-        before_cnt = total_added[0]
-        before_stats = dict(stats)
-        pool = ThreadPoolExecutor(max_workers=4)
-        futures = [pool.submit(process_archive_doc, entry) for entry in batch_slice]
-        timed_out_cnt = 0
-        try:
-            for fut in as_completed(futures, timeout=min(45, max(2.0, deadline_ts - time.monotonic()))):
-                try:
-                    fut.result(timeout=1)
-                except Exception:
-                    pass
-        except Exception:
-            timed_out_cnt = sum(1 for f in futures if not f.done())
-            for f in futures:
-                f.cancel()
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
-
-        flush_rejected_buffer(force=True)
-        added_in_batch = total_added[0] - before_cnt
-        d_db = stats["already_in_db"] - before_stats["already_in_db"]
-        d_tmdb = stats["no_tmdb_match"] - before_stats["no_tmdb_match"]
-        d_vid = stats["no_video_file"] - before_stats["no_video_file"]
-        d_val = (stats["validation_rejected"] + stats["junk_recorded"]) - (before_stats["validation_rejected"] + before_stats["junk_recorded"])
-        print(
-            f"  ✓ Paket #{batch_num} ({len(batch_slice)}) završen: dodano {added_in_batch} "
-            f"| u bazi: {d_db}, bez TMDB/IMDb: {d_tmdb}, bez videa: {d_vid}, odbijeno: {d_val}, timeout: {timed_out_cnt} "
-            f"(ukupno dodano: {total_added[0]}).",
-            flush=True
-        )
-
-        remaining_secs = deadline_ts - time.monotonic()
-        if cursor >= len(remaining_pool):
-            break
-        if remaining_secs < MIN_REMAINING_SECONDS_FOR_NEXT_BATCH:
+    # Koristimo JEDAN stabilan pool (4 radnika) bez gasenja/stvaranja po paketu
+    shared_pool = ThreadPoolExecutor(max_workers=4)
+    try:
+        while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
+            batch_num += 1
+            batch_slice = remaining_pool[cursor:cursor + BATCH_SIZE_CANDIDATES]
+            cursor += len(batch_slice)
             print(
-                f"  ⏱ Dostignut vremenski budžet za korak 2/4 nakon {batch_num} paketa "
-                f"(dodano {total_added[0]} pojedinačnih filmova) — prijelaz na korak 3/4...",
+                f"  ▶ Paket #{batch_num}: obrada {len(batch_slice)} kandidata (preostalo u redu: {len(remaining_pool) - cursor})...",
                 flush=True
             )
-            break
+
+            before_cnt = total_added[0]
+            before_stats = dict(stats)
+            futures = [shared_pool.submit(process_archive_doc, entry) for entry in batch_slice]
+            timed_out_cnt = 0
+            try:
+                for fut in as_completed(futures, timeout=min(40, max(2.0, deadline_ts - time.monotonic()))):
+                    try:
+                        fut.result(timeout=1)
+                    except Exception:
+                        pass
+            except Exception:
+                timed_out_cnt = sum(1 for f in futures if not f.done())
+                for f in futures:
+                    f.cancel()
+
+            flush_rejected_buffer(force=True)
+            added_in_batch = total_added[0] - before_cnt
+            d_db = stats["already_in_db"] - before_stats["already_in_db"]
+            d_tmdb = stats["no_tmdb_match"] - before_stats["no_tmdb_match"]
+            d_vid = stats["no_video_file"] - before_stats["no_video_file"]
+            d_val = (stats["validation_rejected"] + stats["junk_recorded"]) - (before_stats["validation_rejected"] + before_stats["junk_recorded"])
+            print(
+                f"  ✓ Paket #{batch_num} ({len(batch_slice)}) završen: dodano {added_in_batch} "
+                f"| u bazi: {d_db}, bez TMDB/IMDb: {d_tmdb}, bez videa: {d_vid}, odbijeno: {d_val}, timeout: {timed_out_cnt} "
+                f"(ukupno dodano: {total_added[0]}).",
+                flush=True
+            )
+
+            if timed_out_cnt >= 10:
+                consecutive_high_timeouts += 1
+                if consecutive_high_timeouts >= 2 and (deadline_ts - time.monotonic()) > 60:
+                    print("  ⏸ Privremeno usporavanje mreže/Archive.org — pauza 15s za oporavak konekcija...", flush=True)
+                    time.sleep(15)
+            else:
+                consecutive_high_timeouts = 0
+
+            remaining_secs = deadline_ts - time.monotonic()
+            if cursor >= len(remaining_pool):
+                break
+            if remaining_secs < MIN_REMAINING_SECONDS_FOR_NEXT_BATCH:
+                print(
+                    f"  ⏱ Dostignut vremenski budžet za korak 2/4 nakon {batch_num} paketa "
+                    f"(dodano {total_added[0]} pojedinačnih filmova) — prijelaz na korak 3/4...",
+                    flush=True
+                )
+                break
+    finally:
+        shared_pool.shutdown(wait=False, cancel_futures=True)
 
     print(
         f"  Ukupno dodano iz pojedinačnih zapisa: {total_added[0]} filmova "
