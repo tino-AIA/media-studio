@@ -87,20 +87,20 @@ _HTTP_SESSION = _create_fresh_http_session()
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 
-MAX_MOVIES_SYNC_SECONDS = 34 * 60
+MAX_MOVIES_SYNC_SECONDS = 36 * 60
 PHASE1_AUDIT_MAX_SECONDS = 4 * 60
-PHASE2_DIRECT_MOVIES_MAX_SECONDS = 18 * 60
+PHASE2_DIRECT_MOVIES_MAX_SECONDS = 22 * 60
 PHASE3_CURATED_AND_EXYU_MAX_SECONDS = 8 * 60
 
 BATCH_SIZE_CANDIDATES = 12
-MIN_REMAINING_SECONDS_FOR_NEXT_BATCH = 45
+MIN_REMAINING_SECONDS_FOR_NEXT_BATCH = 40
 
 MAX_VERSIONS_PER_MOVIE = 2
 MAX_AUDIT_SAMPLE_PER_RUN = 350
-MAX_VHS_UPGRADE_CHECKS_PER_RUN = 10
-MAX_DYNAMIC_BUNDLES_PER_RUN = 25
+MAX_VHS_UPGRADE_CHECKS_PER_RUN = 15
+MAX_DYNAMIC_BUNDLES_PER_RUN = 45
 MAX_VIDEOS_PER_BUNDLE = 75
-TMDB_SEED_SAMPLE_PER_RUN = 90
+TMDB_SEED_SAMPLE_PER_RUN = 180
 
 DEBUG_CANDIDATES = True
 
@@ -159,7 +159,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             year_diff = abs(hit_year - parsed_y) if (parsed_y > 0 and hit_year > 0) else 1
             votes = int(hit.get("vote_count") or 0)
             pop = float(hit.get("popularity") or 0.0)
-            # Prednost točnom naslovu + filmovima s pravim brojem glasova (izbjegava 20-minutne kratke filmove)
             scored_hits.append((exact_title, 1 if votes >= 15 else 0, -year_diff, votes, pop, hit))
 
         if not scored_hits:
@@ -170,7 +169,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             return best_tuple[5]
         return None
 
-    # 1. TMDB pretraga (en-US i hr-HR)
     for q_text in expanded_queries[:2]:
         for lang_code in ("en-US", "hr-HR"):
             params = {
@@ -186,7 +184,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             if chosen:
                 return chosen, "TMDB"
 
-            # Ako godina na Archive.org odstupa +/-1 god (npr. 186 Dollars to Freedom 2013 vs 2012), probaj bez year filtera
             if parsed_y > 0:
                 params.pop("year", None)
                 res_noyear = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
@@ -194,7 +191,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
                 if chosen:
                     return chosen, "TMDB"
 
-    # 2. Alternativni izvor: IMDb Suggestion API -> TMDB /find/{imdb_id}
     for q_text in expanded_queries[:2]:
         slug = re.sub(r"[^a-z0-9]+", "_", q_text.lower()).strip("_")
         if not slug:
@@ -224,7 +220,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             if movie_hits:
                 return movie_hits[0], f"IMDb:{imdb_id}"
 
-    # 3. Alternativni izvor: Cinemeta (Stremio IMDb katalog) -> TMDB /find/{imdb_id}
     for q_text in expanded_queries[:1]:
         cine_data = direct_json_get(f"https://v3-cinemeta.strem.io/catalog/movie/top/search={quote(q_text)}.json")
         for meta in (cine_data or {}).get("metas", [])[:5]:
@@ -838,7 +833,7 @@ def resolve_movie_genres(details, final_title, hint_genre=None):
     return genres[:3]
 
 
-def fetch_child_collections(parent_col_id, rows=60):
+def fetch_child_collections(parent_col_id, rows=75):
     data = direct_json_get(
         "https://archive.org/advancedsearch.php",
         params={
@@ -875,10 +870,10 @@ def map_approved_movie_subtrees(deadline_ts):
         "vhsmovies", "dvdtray", "anime"
     ]
     other_nodes = [n for n in APPROVED_NODE_IDS if n not in core_parents]
-    parents_to_query = core_parents + random.sample(other_nodes, k=min(6, len(other_nodes)))
+    parents_to_query = core_parents + random.sample(other_nodes, k=min(10, len(other_nodes)))
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        for children in pool.map(lambda cid: fetch_child_collections(cid, rows=50), parents_to_query):
+        for children in pool.map(lambda cid: fetch_child_collections(cid, rows=75), parents_to_query):
             for ident, title in children:
                 low = ident.lower()
                 if low in seen:
@@ -1068,8 +1063,6 @@ def extract_archive_title_candidates(raw_title, ident):
         if not year_in_title and y:
             year_in_title = y
 
-    # Ako je title bio ime glumca (npr. 'DANIEL DAY-LEWIS' za 'there-will-be-blood-2007-daniel-day-lewis...'),
-    # stavi ocisceni identifier na pocetak kandidata
     if len(candidates) >= 2:
         c0_low = candidates[0].lower()
         c_ident_low = candidates[-1].lower()
@@ -1868,9 +1861,10 @@ def mine_direct_movies_from_branches(
     clean_movie_nodes = [n for n in all_nodes if n[0] not in noisy_vhs_tv_nodes]
     vhs_tv_nodes = [n for n in all_nodes if n[0] in noisy_vhs_tv_nodes]
 
+    # Širi uzorak grana i dublje stranice (do ~65 kolekcija po runu)
     collections_to_scan = (
-        random.sample(clean_movie_nodes, k=min(25, len(clean_movie_nodes)))
-        + random.sample(vhs_tv_nodes, k=min(2, len(vhs_tv_nodes)))
+        random.sample(clean_movie_nodes, k=min(60, len(clean_movie_nodes)))
+        + random.sample(vhs_tv_nodes, k=min(5, len(vhs_tv_nodes)))
     )
     archive_docs = {}
 
@@ -1904,11 +1898,13 @@ def mine_direct_movies_from_branches(
                 f'mediatype:movies AND collection:{col} '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-        p1 = random.randint(1, max(3, max_p + 4))
-        p2 = random.randint(max_p + 5, max_p + 25)
+        p1 = random.randint(1, max(4, max_p + 6))
+        p2 = random.randint(max_p + 7, max_p + 35)
+        p3 = random.randint(max_p + 36, max_p + 75)
         tasks.append((base_q, "downloads desc", p1, 100))
         tasks.append((base_q, "downloads desc", p2, 100))
-        tasks.append((base_q, "addeddate desc", random.randint(1, 5), 100))
+        tasks.append((base_q, "downloads desc", p3, 100))
+        tasks.append((base_q, "addeddate desc", random.randint(1, 10), 100))
 
     decade_title_clauses = [
         "title:(1970 OR 1971 OR 1972 OR 1973 OR 1974 OR 1975 OR 1976 OR 1977 OR 1978 OR 1979)",
@@ -1918,13 +1914,13 @@ def mine_direct_movies_from_branches(
         "title:(2010 OR 2011 OR 2012 OR 2013 OR 2014 OR 2015 OR 2016 OR 2017 OR 2018 OR 2019)",
         "title:(2020 OR 2021 OR 2022 OR 2023 OR 2024 OR 2025 OR 2026)",
     ]
-    for flat_col in random.sample(LARGE_FLAT_BUCKETS, k=min(4, len(LARGE_FLAT_BUCKETS))):
-        for title_year_q in random.sample(decade_title_clauses, k=4):
+    for flat_col in LARGE_FLAT_BUCKETS:
+        for title_year_q in decade_title_clauses:
             dec_q = (
                 f'mediatype:movies AND collection:{flat_col} AND {title_year_q} '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-            tasks.append((dec_q, "downloads desc", random.randint(1, 20), 100))
+            tasks.append((dec_q, "downloads desc", random.randint(1, 35), 100))
 
     random.shuffle(tasks)
 
@@ -1984,7 +1980,7 @@ def mine_direct_movies_from_branches(
     remaining_pool.sort(
         key=lambda e: (0 if e[2] > 0 else 1, -float(e[0].get("downloads") or 0))
     )
-    remaining_pool = remaining_pool[:600]
+    remaining_pool = remaining_pool[:1800]
 
     print(
         f"  Ukupno {len(remaining_pool)} novih pojedinačnih kandidata u redu iz {len(collections_to_scan)} grana/podgrana "
@@ -2153,7 +2149,6 @@ def mine_direct_movies_from_branches(
             with mem_lock:
                 total_added[0] += 1
 
-    # 6 radnika po paketu od 12 (max 2 zadatka po dretvi -> manji pritisak na Archive.org i TMDB)
     shared_pool = ThreadPoolExecutor(max_workers=6)
     try:
         while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
@@ -2245,8 +2240,8 @@ def sync_ex_yu_and_cult_movies(
                 "q": base_q,
                 "fl[]": ["identifier", "title", "year", "downloads"],
                 "sort[]": "downloads desc",
-                "rows": 80,
-                "page": random.randint(1, 3),
+                "rows": 100,
+                "page": random.randint(1, 5),
                 "output": "json"
             },
             timeout=(2.5, 4),
@@ -2354,7 +2349,7 @@ def sync_ex_yu_and_cult_movies(
                 added_ex_yu[0] += 1
 
     if ex_yu_docs and time.monotonic() < phase_deadline_ts:
-        ex_yu_list = list(ex_yu_docs.values())[:60]
+        ex_yu_list = list(ex_yu_docs.values())[:90]
         print(f"  Provjera {len(ex_yu_list)} Ex-Yu Archive kandidata...", flush=True)
         run_batched_with_deadline(
             ex_yu_list, process_ex_yu_doc, phase_deadline_ts, max_workers=6, batch_size=12, batch_timeout=25
@@ -2385,10 +2380,10 @@ def sync_ex_yu_and_cult_movies(
                 if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier) and mid not in candidates and not is_future_release(m.get("release_date") or ""):
                     candidates[mid] = (m, None)
 
-    discover_page = random.randint(1, 8)
-    for tmdb_genre_id, hr_genre_label, min_votes in random.sample(TMDB_DISCOVER_GENRE_SEEDS, k=4):
+    for tmdb_genre_id, hr_genre_label, min_votes in random.sample(TMDB_DISCOVER_GENRE_SEEDS, k=8):
         if time.monotonic() > phase_deadline_ts:
             break
+        discover_page = random.randint(1, 15)
         data = direct_json_get(
             f"{TMDB_BASE}/discover/movie",
             {
@@ -2409,7 +2404,7 @@ def sync_ex_yu_and_cult_movies(
                 if not contains_blocked_regional_or_arabic(m.get("original_title"), m.get("title"), orig_lang=m.get("original_language", "")):
                     candidates[mid] = (m, hr_genre_label)
 
-    cand_items = list(candidates.values())[:90]
+    cand_items = list(candidates.values())[:220]
     print(f"  Brza provjera uzorka od {len(cand_items)} TMDB kandidata na Archive.org...", flush=True)
     added_tmdb = [0]
 
@@ -2457,10 +2452,8 @@ def sync_ex_yu_and_cult_movies(
 
 
 def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadline_ts):
-    ordered_collections = random.sample(
-        APPROVED_NODE_IDS + [ident for ident, _ in sub_layers] + LARGE_FLAT_BUCKETS,
-        k=min(20, len(APPROVED_NODE_IDS))
-    )
+    pool_cols = APPROVED_NODE_IDS + [ident for ident, _ in sub_layers] + LARGE_FLAT_BUCKETS
+    ordered_collections = random.sample(pool_cols, k=min(35, len(pool_cols)))
 
     discovered = []
     seen_ids = set(PINNED_MULTI_FILE_BUNDLES)
@@ -2480,8 +2473,8 @@ def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadli
                 "q": q,
                 "fl[]": ["identifier", "title", "downloads"],
                 "sort[]": random.choice(["downloads desc", "addeddate desc"]),
-                "rows": 30,
-                "page": random.randint(1, 5),
+                "rows": 35,
+                "page": random.randint(1, 8),
                 "output": "json",
             },
             timeout=(2.5, 4),
