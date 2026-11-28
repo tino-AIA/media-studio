@@ -160,6 +160,22 @@ DUNE_1984_MARKER_RE = re.compile(
     r"(?i)\b(?:1984|lynch|redux|fanedit|complete[\s._-]*saga|alternative[\s._-]*edition)\b"
 )
 
+_ROMAN_OR_ARABIC_SEQ_MAP = {
+    "i": 1, "1": 1,
+    "ii": 2, "2": 2,
+    "iii": 3, "3": 3,
+    "iv": 4, "4": 4,
+    "v": 5, "5": 5,
+    "vi": 6, "6": 6,
+    "vii": 7, "7": 7,
+    "viii": 8, "8": 8,
+    "ix": 9, "9": 9,
+}
+
+SEQUEL_TOKEN_RE = re.compile(
+    r"(?i)(?:^|[\s._:\-/])(?:(?:episode|epizoda|part|chapter|vol|volume)[\s._:\-]*)?(ix|viii|vii|vi|iv|v|iii|ii|[2-9])(?:$|[\s._:\-/])"
+)
+
 TMDB_MOVIE_GENRE_MAP = {
     37: "Vestern",
     27: "Horor",
@@ -175,6 +191,39 @@ TMDB_MOVIE_GENRE_MAP = {
     18: "Drama",
     36: "Drama"
 }
+
+
+def extract_sequel_numbers(text):
+    """Izvlači brojeve nastavaka (npr. Episode IV -> {4}, Episode V -> {5}, Part 2 -> {2})."""
+    if not text:
+        return set()
+    cleaned = urllib.parse.unquote(str(text))
+    cleaned = re.sub(r"\b(?:19\d{2}|20\d{2})\b", " ", cleaned)
+    cleaned = re.sub(r"(?i)\b(?:1080p|2160p|720p|480p|360p|4k|x264|x265|h264|h265|ddp5|5\.1|2\.0|16x9|4x3|1cd|2cd|4k77|4k80|4k83)\b", " ", cleaned)
+    nums = set()
+    for m in SEQUEL_TOKEN_RE.finditer(cleaned):
+        tok = m.group(1).lower()
+        val = _ROMAN_OR_ARABIC_SEQ_MAP.get(tok)
+        if val:
+            nums.add(val)
+    return nums
+
+
+def has_sequel_number_mismatch(expected_titles, *candidate_texts):
+    """Vraća True ako se brojevi nastavaka (npr. Episode IV vs Episode V) međusobno sukobljavaju."""
+    expected_nums = set()
+    for t in (expected_titles or []):
+        expected_nums |= extract_sequel_numbers(t)
+
+    cand_nums = set()
+    for ct in candidate_texts:
+        cand_nums |= extract_sequel_numbers(ct)
+
+    if expected_nums and cand_nums and not (expected_nums & cand_nums):
+        return True
+    if not expected_nums and cand_nums:
+        return True
+    return False
 
 
 def safe_get(url, params=None, timeout=8, max_bytes=3_000_000):
@@ -624,25 +673,26 @@ def normalize_for_exact_title_compare(raw_title):
 
 
 def _expand_title_candidates(norm_candidates):
-    """Proširuje kandidate za franšize (npr. 'star wars episode iv a new hope' -> i 'star wars' i 'a new hope')."""
+    """Zadržava točne podnaslove nastavaka bez brisanja broja epizode (da se Episode IV i V nikada ne pomiješaju)."""
     expanded = set(norm_candidates)
     for cand in list(norm_candidates):
-        stripped_ep = re.sub(r"\bepisode\s+(?:i|ii|iii|iv|v|vi|vii|viii|ix|[1-9])\b", " ", cand)
-        stripped_ep = re.sub(r"\s+", " ", stripped_ep).strip()
-        if len(stripped_ep) >= 4:
-            expanded.add(stripped_ep)
-        m_ep = re.match(r"^(star\s+wars|star\s+trek|indiana\s+jones|mission\s+impossible)\s+(?:episode\s+(?:i|ii|iii|iv|v|vi|vii|viii|ix|[1-9])\s+)?(.+)$", cand)
+        m_ep = re.match(
+            r"^(star\s+wars|star\s+trek|indiana\s+jones|mission\s+impossible)\s+(?:episode\s+(?:i|ii|iii|iv|v|vi|vii|viii|ix|[1-9])\s+)?(.+)$",
+            cand
+        )
         if m_ep:
             sub = m_ep.group(2).strip()
-            if len(sub) >= 5:
+            if len(sub) >= 6:
                 expanded.add(sub)
     return expanded
 
 
 def titles_match_flexibly(arch_norm, norm_candidates):
     """Dopušta točno poklapanje ili poklapanje kad Archive naslov sadrži podnaslov / ime redatelja,
-    ali blokira TV/Holiday specijale, dokumentarce o snimanju i parodije kad ih TMDB naslov nema."""
+    ali blokira TV/Holiday specijale, dokumentarce o snimanju, parodije i pogrešne nastavke."""
     if not arch_norm or not norm_candidates:
+        return False
+    if has_sequel_number_mismatch(norm_candidates, arch_norm):
         return False
     expanded_candidates = _expand_title_candidates(norm_candidates)
     if arch_norm in expanded_candidates:
@@ -1001,6 +1051,9 @@ def validate_movie_match(
     title_and_id_meta = f"{ident_lower} {raw_arch_title.lower()} {chosen_filename.lower()}"
     if not is_doc and any(kw in title_and_id_meta for kw in SPAM_OR_FAKE_KEYWORDS):
         return False, "spam_or_non_movie_keyword"
+
+    if has_sequel_number_mismatch(expected_titles, identifier, raw_arch_title, chosen_filename):
+        return False, "sequel_number_mismatch"
 
     tmdb_runtime = tmdb_details["runtime"] if tmdb_details else 0
     tmdb_status = tmdb_details["status"] if tmdb_details else ""
