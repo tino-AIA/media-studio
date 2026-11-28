@@ -26,7 +26,7 @@ session.headers.update({
     "Accept-Encoding": "gzip, deflate"
 })
 
-state_lock = threading.Lock()
+state_lock = threading.RLock()
 _translation_cache = {}
 
 SB_HEADERS = {
@@ -74,7 +74,8 @@ HENTAI_AND_ADULT_KEYWORDS = [
     "hentai", "ecchi", "yaoi", "yuri", "erotic", "erotica", "xxx", "porn", "porno",
     "pornography", "adult anime", "adult film", "softcore", "hardcore", "nsfw",
     "nude", "naked", "sex", "uncensored hentai", "overflow", "bible black",
-    "la blue girl", "urotsukidoji", "redo of healer", "high school dxd", "interspecies reviewers"
+    "la blue girl", "urotsukidoji", "redo of healer", "high school dxd", "interspecies reviewers",
+    "handjob", "blowjob", "femdom", "joi", "cei", "giantess"
 ]
 
 SPAM_OR_FAKE_KEYWORDS = [
@@ -117,13 +118,17 @@ NON_ENGLISH_LANG_TOKENS = {
 
 RELEASE_TAG_PATTERN = re.compile(
     r"(?i)\b("
-    r"1080p|2160p|4k|720p|480p|360p|240p|bluray|blu-ray|bdrip|brrip|webrip|web-dl|webdl|"
-    r"dvdrip|hdrip|vhs|vhdrip|laserdisc|ldrip|hdtv|x264|x265|h264|h265|hevc|avc|xvid|divx|"
+    r"1080p|2160p|4k|720p|480p|360p|240p|24fps|25fps|30fps|60fps|128kbit|320kbit|"
+    r"bluray|blu[\s._-]*ray(?:[\s._-]*light)?|bdrip|brrip|brxd|webrip|web[\s._-]*dl|webdl|web|"
+    r"dvdrip|hdrip|hd[\s._-]*ri[\s._-]*p|vhs|vhdrip|laserdisc|ldrip|hdtv|x264|x265|h[\s._-]*264|h[\s._-]*265|hevc|avc|xvid|divx|"
     r"aac|ac3|dts|ddp5\s*1|ddp2\s*0|10bit|8bit|mp4|mkv|avi|mov|ia|remastered|restored|"
     r"colorized|extended|unrated|theatrical|directors\s*cut|director's\s*cut|uncut|"
     r"alternative\s*edition|redux|fanedit|fan\s*edit|the\s*complete\s*saga|complete\s*saga|"
     r"special\s*edition|tv\s*version|vimeo|flac|subs|despecialized|4k77|4k80|4k83|"
-    r"full\s*movie|movie|film|subtitles|subbed|dubbed|eng|english|multi|dual\s*audio|"
+    r"full\s*movie|full\s*hd|hd\s*online|online|watch|movie|film|subtitles|subbed|dubbed|"
+    r"eng|english|multi|dual\s*audio|original\s*version|"
+    r"streaming(?:\s+gratis)?|stream|regarder|en\s+fran[cç]ais|french|italiano|ita|vf|vo|vost(?:fr|uk)?|"
+    r"xclu|liens|avec\s+[a-z\u00C0-\u017F]+|"
     r"yify|yts|rarbg|galaxyrg|galaxy-rg|etrg|sparks|fgt|evo|bone|sartre|anoxmous|juggs|"
     r"shaanig|mkvcage|pahe|psa|criterion|complete\s*series|complete\s*season|tv\s*series|"
     r"the\s*original\s*series|original\s*series|tos|no\s*subs|widescreen|fullscreen|"
@@ -198,11 +203,9 @@ def extract_sequel_numbers(text):
     if not text:
         return set()
     cleaned = urllib.parse.unquote(str(text))
-    # Ukloni Y2Mate / YouTube rip prefikse i vodeću godinu/redni broj
     cleaned = re.sub(r"(?i)\by[\s._-]*2[\s._-]*mate(?:\.is)?\b", " ", cleaned)
     cleaned = re.sub(r"^\s*(?:19\d{2}|20\d{2})\s*[-_.]\s*(?:\d{1,2}\.\s*)?", " ", cleaned)
     cleaned = re.sub(r"^\s*\d{1,2}\s+(?=[A-ZČĆŽŠĐ])", " ", cleaned)
-    # Odreži sve nakon godine izdanja ili prvog tehničkog taga
     cleaned = re.split(
         r"(?i)(?:\b(?:19\d{2}|20\d{2})\b|\b(?:1080p|2160p|720p|480p|360p|4k\d*|bluray|blu-ray|bdrip|brrip|webrip|web-dl|dvdrip|hdtv|x264|x265|h264|h265|hevc|dts|ddp?|aac|ac3|truehd|atmos|10bit|8bit|remastered|restored|extended|unrated|redux|criterion)\b)",
         cleaned,
@@ -229,7 +232,6 @@ def has_sequel_number_mismatch(expected_titles, *candidate_texts):
     if "3d" in all_blob and 7 in expected_nums:
         return False
 
-    # Provjeravamo isključivo naziv datoteke / naslov zapisa (nikad slug zbirke ili identifier)
     cand_nums = set()
     for ct in candidate_texts:
         s = str(ct or "").strip()
@@ -247,8 +249,8 @@ def has_sequel_number_mismatch(expected_titles, *candidate_texts):
     return False
 
 
-def safe_get(url, params=None, timeout=8, max_bytes=3_000_000):
-    req_timeout = (4, min(float(timeout or 8), 8.0))
+def safe_get(url, params=None, timeout=6, max_bytes=3_000_000):
+    req_timeout = (3, min(float(timeout or 6), 5.0))
     for attempt in range(2):
         try:
             with session.get(url, params=params, timeout=req_timeout, stream=True) as r:
@@ -264,12 +266,12 @@ def safe_get(url, params=None, timeout=8, max_bytes=3_000_000):
                         chunks.append(chunk)
                     return json.loads(b"".join(chunks).decode("utf-8", errors="replace"))
                 if r.status_code in (429, 502, 503, 504) and attempt == 0:
-                    time.sleep(1.0)
+                    time.sleep(0.8)
                     continue
                 return None
         except Exception:
             if attempt == 0:
-                time.sleep(0.4)
+                time.sleep(0.3)
     return None
 
 
@@ -284,7 +286,7 @@ def translate_to_croatian(text):
         r = session.get(
             "https://translate.googleapis.com/translate_a/single",
             params={"client": "gtx", "sl": "auto", "tl": "hr", "dt": "t", "q": text[:1500]},
-            timeout=(3, 5)
+            timeout=(2.5, 4)
         )
         if r.status_code == 200:
             data = r.json()
@@ -310,7 +312,7 @@ def verify_stream_url_playable(url):
             headers={"Range": "bytes=0-1"},
             allow_redirects=True,
             stream=True,
-            timeout=(3, 5)
+            timeout=(2.5, 4)
         )
         status = r.status_code
         ctype = (r.headers.get("Content-Type") or "").lower()
@@ -338,7 +340,7 @@ def supabase_upsert(table, rows, conflict_col):
 
     url = f"{SUPABASE_URL}/rest/v1/{table}?on_conflict={conflict_col}"
     try:
-        r = session.post(url, headers=SB_HEADERS, json=rows, timeout=(5, 15))
+        r = session.post(url, headers=SB_HEADERS, json=rows, timeout=(3, 8))
         if r.status_code in (200, 201):
             return r.json()
         print(
@@ -351,7 +353,7 @@ def supabase_upsert(table, rows, conflict_col):
     saved_rows = []
     for single in rows:
         try:
-            r_one = session.post(url, headers=SB_HEADERS, json=[single], timeout=(5, 12))
+            r_one = session.post(url, headers=SB_HEADERS, json=[single], timeout=(3, 6))
             if r_one.status_code in (200, 201):
                 saved_rows.extend(r_one.json())
             else:
@@ -373,7 +375,7 @@ def supabase_patch_row(table, row_id, payload):
         return
     url = f"{SUPABASE_URL}/rest/v1/{table}?id=eq.{row_id}"
     try:
-        r = session.patch(url, headers=SB_HEADERS, json=payload, timeout=(4, 10))
+        r = session.patch(url, headers=SB_HEADERS, json=payload, timeout=(3, 6))
         if r.status_code not in (200, 204):
             print(f"[Supabase PATCH greška {table} id={row_id}] {r.status_code}: {r.text}", flush=True)
     except Exception as e:
@@ -385,7 +387,7 @@ def supabase_delete_author_movies(author_db_id):
         return
     url = f"{SUPABASE_URL}/rest/v1/author_movies?author_id=eq.{author_db_id}"
     try:
-        session.delete(url, headers=SB_HEADERS, timeout=(4, 10))
+        session.delete(url, headers=SB_HEADERS, timeout=(3, 6))
     except Exception as e:
         print(f"[Supabase DELETE author_movies] {e}", flush=True)
 
@@ -411,7 +413,7 @@ def fetch_existing_catalog_state(media_type_filter=None):
             f"&order=id.asc"
         )
         try:
-            r = session.get(query_url, headers=headers, timeout=(5, 15))
+            r = session.get(query_url, headers=headers, timeout=(4, 12))
             if r.status_code not in (200, 206):
                 break
             batch = r.json()
@@ -483,7 +485,7 @@ def _stream_has_english_or_multi_audio_track(stream_url):
             stream_url,
             headers={"Range": "bytes=0-131071"},
             allow_redirects=True,
-            timeout=(3, 5)
+            timeout=(2.5, 4)
         )
         if r.status_code in (200, 206) and r.content:
             head = r.content
@@ -829,7 +831,7 @@ def _extract_popcorn_shotlist_videos(md, meta_runtime, min_size_mb, allow_mkv):
 
 
 def get_archive_item_details(identifier, min_size_mb=35, allow_mkv=True):
-    meta = safe_get(f"https://archive.org/metadata/{identifier}", timeout=7, max_bytes=3_500_000)
+    meta = safe_get(f"https://archive.org/metadata/{identifier}", timeout=6, max_bytes=3_500_000)
     if not meta or meta.get("is_dark") or meta.get("is_restricted"):
         return [], {}
 
