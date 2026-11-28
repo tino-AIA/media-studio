@@ -869,9 +869,10 @@ def map_approved_movie_subtrees(deadline_ts):
     return sub_layer
 
 
+# Bez formalnog year:[...] filtera u Archive.org upitu jer većina zapisa ima godinu samo u naslovu
 EX_YU_ARCHIVE_QUERIES = [
-    f'mediatype:(movies OR web) AND year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}] AND language:(Croatian OR Serbian OR "Serbo-Croatian" OR Bosnian OR Slovenian OR Macedonian OR hrv OR srp OR scr OR bos OR slv OR mac) AND -subject:news AND -subject:trailer',
-    f'mediatype:(movies OR web) AND year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}] AND (subject:(Yugoslavia OR Yugoslav OR "Yugoslav cinema" OR "Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film" OR "ex-yu" OR "domaci film" OR "domaći film") OR creator:("Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film")) AND -subject:news AND -subject:trailer',
+    'mediatype:(movies OR web) AND language:(Croatian OR Serbian OR "Serbo-Croatian" OR Bosnian OR Slovenian OR Macedonian OR hrv OR srp OR scr OR bos OR slv OR mac) AND -subject:news AND -subject:trailer',
+    'mediatype:(movies OR web) AND (subject:(Yugoslavia OR Yugoslav OR "Yugoslav cinema" OR "Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film" OR "ex-yu" OR "domaci film" OR "domaći film") OR creator:("Zagreb Film" OR "Jadran Film" OR "Avala Film" OR "Centar Film" OR "Sutjeska Film" OR "Bosna Film" OR "Vardar Film" OR "Triglav Film" OR "Croatia Film")) AND -subject:news AND -subject:trailer',
 ]
 
 EX_YU_MOVIE_SEEDS = [
@@ -1229,14 +1230,13 @@ def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, 
     is_anim = 16 in (details.get("genre_ids") or [])
     min_mb = 80 if is_anim else (130 if is_ex_yu else 180)
     require_credits = has_multiple_tmdb_versions(orig_title)
-    year_clause = f" AND year:[{max(MIN_MOVIE_YEAR, year - 1)} TO {year + 1}]" if year > 0 else f" AND year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}]"
 
     docs_by_id = {}
     for term in search_terms[:2]:
         if deadline_ts is not None and time.monotonic() > deadline_ts:
             return None
         query = (
-            f'title:"{term}"{year_clause} AND mediatype:(movies OR web) '
+            f'title:"{term}" AND mediatype:(movies OR web) '
             f'AND -subject:trailer AND -subject:news '
             f'AND -subject:"video games" AND -subject:gameplay '
             f'AND -title:"holiday special" AND -title:"making of" '
@@ -1248,7 +1248,7 @@ def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, 
                 "q": query,
                 "fl[]": ["identifier", "title", "downloads"],
                 "sort[]": "downloads desc",
-                "rows": 4,
+                "rows": 5,
                 "output": "json"
             }
         )
@@ -1824,35 +1824,42 @@ def mine_direct_movies_from_branches(
         )
         return (data or {}).get("response", {}).get("docs", [])
 
-    year_range_clause = f"year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}]"
+    # Bez formalnog year:[...] i item_size:[...] u Lucene upitu jer većina zapisa
+    # na Archive.org-u ima godinu samo u naslovu; godina >= 1970 provjerava se na TMDB/IMDb razini.
     tasks = []
     for col, max_p in collections_to_scan:
         if col == "popcornmaker":
             base_q = (
-                f'mediatype:(movies OR web) AND collection:popcornmaker AND {year_range_clause} '
-                f'AND item_size:[450000000 TO 150000000000] '
-                f'AND -subject:trailer AND -subject:news AND -subject:"video games"'
+                'mediatype:(movies OR web) AND collection:popcornmaker '
+                'AND -subject:trailer AND -subject:news AND -subject:"video games"'
             )
         else:
             base_q = (
-                f'mediatype:movies AND collection:{col} AND {year_range_clause} '
-                f'AND item_size:[400000000 TO 150000000000] '
+                f'mediatype:movies AND collection:{col} '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-        deep_page = random.randint(1, max_p + 25)
-        mid_page = random.randint(2, max_p + 12)
-        tasks.append((base_q, "downloads desc", deep_page, 100))
-        tasks.append((base_q, "downloads desc", mid_page, 100))
-        tasks.append((base_q, "addeddate desc", random.randint(1, 5), 100))
+        p1 = random.randint(1, max(2, max_p + 2))
+        p2 = random.randint(max_p + 1, max_p + 8)
+        tasks.append((base_q, "downloads desc", p1, 100))
+        tasks.append((base_q, "downloads desc", p2, 100))
+        tasks.append((base_q, "addeddate desc", random.randint(1, 3), 100))
 
-    for flat_col in random.sample(LARGE_FLAT_BUCKETS, k=min(5, len(LARGE_FLAT_BUCKETS))):
-        for y_from, y_to in DECADE_RANGES:
+    # U velikim ravnim spremnicima tražimo po naslovima koji sadrže godine iz 1970.–2026.
+    decade_title_clauses = [
+        "title:(1970 OR 1971 OR 1972 OR 1973 OR 1974 OR 1975 OR 1976 OR 1977 OR 1978 OR 1979)",
+        "title:(1980 OR 1981 OR 1982 OR 1983 OR 1984 OR 1985 OR 1986 OR 1987 OR 1988 OR 1989)",
+        "title:(1990 OR 1991 OR 1992 OR 1993 OR 1994 OR 1995 OR 1996 OR 1997 OR 1998 OR 1999)",
+        "title:(2000 OR 2001 OR 2002 OR 2003 OR 2004 OR 2005 OR 2006 OR 2007 OR 2008 OR 2009)",
+        "title:(2010 OR 2011 OR 2012 OR 2013 OR 2014 OR 2015 OR 2016 OR 2017 OR 2018 OR 2019)",
+        "title:(2020 OR 2021 OR 2022 OR 2023 OR 2024 OR 2025 OR 2026)",
+    ]
+    for flat_col in random.sample(LARGE_FLAT_BUCKETS, k=min(4, len(LARGE_FLAT_BUCKETS))):
+        for title_year_q in random.sample(decade_title_clauses, k=3):
             dec_q = (
-                f'mediatype:movies AND collection:{flat_col} AND year:[{y_from} TO {y_to}] '
-                f'AND item_size:[500000000 TO 150000000000] '
+                f'mediatype:movies AND collection:{flat_col} AND {title_year_q} '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-            tasks.append((dec_q, "downloads desc", random.randint(1, 18), 100))
+            tasks.append((dec_q, "downloads desc", random.randint(1, 8), 100))
 
     random.shuffle(tasks)
 
@@ -2392,8 +2399,6 @@ def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadli
             break
         q = (
             f'mediatype:movies AND collection:{col_id} AND {bundle_kw_clause} '
-            f'AND year:[{MIN_MOVIE_YEAR} TO {MAX_MOVIE_YEAR}] '
-            f'AND item_size:[4500000000 TO 150000000000] '
             f'AND -subject:"tv series" AND -subject:television AND -subject:news AND -subject:sports AND -subject:music'
         )
         data = direct_json_get(
