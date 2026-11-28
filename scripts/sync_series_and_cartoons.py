@@ -254,6 +254,8 @@ CLASSIC_TV_SEED_TITLES = EX_YU_TV_SEED_TITLES + [
     "The Flintstones", "The Simpsons", "Futurama", "Dragon Ball", "Dragon Ball Z", "Pokémon",
 ]
 
+_TV_QUERY_STOPWORDS = {"the", "a", "an", "of", "and", "in", "on", "to", "for", "series", "animated", "show"}
+
 
 def direct_json_get(url, params=None, headers=None, timeout=(3, 5)):
     """Direktan, neblokirajući HTTP GET bez čekanja na globalne rate-limit lockove."""
@@ -633,6 +635,8 @@ def aggregate_series_from_archive(
     orig_name,
     hr_name,
     missing_seasons=None,
+    missing_s1_episodes=None,
+    seed_archive_ids=None,
     tv_basic=None,
     require_complete_s1=True,
     reject_reason_out=None
@@ -655,6 +659,7 @@ def aggregate_series_from_archive(
     total_seasons_hint = int((tv_basic or {}).get("number_of_seasons") or 1)
     total_tmdb_eps = int((tv_basic or {}).get("number_of_episodes") or 0)
     tv_orig_lang = str((tv_basic or {}).get("original_language") or "en")
+    en_tv_name = re.sub(r"[^\w\s]", " ", str((tv_basic or {}).get("name") or "")).strip()
 
     season_ep_limits = {}
     for s_info in ((tv_basic or {}).get("seasons") or []):
@@ -668,29 +673,50 @@ def aggregate_series_from_archive(
             reject_reason_out[0] = "no_archive_match"
         return []
 
+    queries = []
     if len(clean_q) <= 3 and first_air_year > 0:
-        queries = [(
+        queries.append((
             f'title:"{clean_q}" AND year:[{first_air_year - 1} TO {max(first_air_year + 2, last_air_year)}] '
             f'AND mediatype:movies AND -subject:trailer AND -subject:news',
             45
-        )]
+        ))
     else:
-        queries = [
-            (
-                f'title:"{clean_q}" AND (title:"Season 1" OR title:"S01" OR title:"1x" OR title:"Complete") '
-                f'AND mediatype:movies AND -subject:trailer AND -subject:news',
-                60
-            ),
-            (
-                f'title:"{clean_q}" AND mediatype:movies AND -subject:trailer AND -subject:news AND -subject:review',
+        queries.append((
+            f'title:"{clean_q}" AND (title:"Season 1" OR title:"S01" OR title:"1x" OR title:"Complete") '
+            f'AND mediatype:movies AND -subject:trailer AND -subject:news',
+            60
+        ))
+        queries.append((
+            f'title:"{clean_q}" AND mediatype:movies AND -subject:trailer AND -subject:news AND -subject:review',
+            45
+        ))
+        # Fleksibilna pretraga po ključnim riječima naslova (hvata zapise s točkama, podnaslovima itd.)
+        kw_tokens = [w for w in clean_q.lower().split() if len(w) >= 3 and w not in _TV_QUERY_STOPWORDS]
+        if len(kw_tokens) >= 2:
+            kw_clause = " AND ".join(f"title:{w}" for w in kw_tokens[:4])
+            queries.append((
+                f'({kw_clause}) AND mediatype:movies AND -subject:trailer AND -subject:news',
                 40
-            )
-        ]
+            ))
+        if en_tv_name and en_tv_name.lower() != clean_q.lower() and len(en_tv_name) >= 3:
+            queries.append((
+                f'title:"{en_tv_name}" AND mediatype:movies AND -subject:trailer AND -subject:news',
+                40
+            ))
         if first_air_year > 0:
             queries.append((
                 f'title:"{clean_q}" AND year:[{first_air_year - 1} TO {first_air_year + 2}] AND mediatype:movies AND -subject:trailer',
                 25
             ))
+
+    # Ciljani lov na točno one epizode koje nedostaju u Sezoni 1
+    if missing_s1_episodes:
+        for ep_no in sorted(set(missing_s1_episodes))[:6]:
+            ep_q = (
+                f'title:"{clean_q}" AND ("S01E{ep_no:02d}" OR "1x{ep_no:02d}" OR "1x{ep_no}") '
+                f'AND mediatype:movies AND -subject:trailer AND -subject:news'
+            )
+            queries.append((ep_q, 15))
 
     if missing_seasons:
         for s_target in sorted(set(missing_seasons))[:4]:
@@ -701,6 +727,12 @@ def aggregate_series_from_archive(
             queries.append((s_query, 25))
 
     docs_by_id = {}
+    # Prvo ubacimo izravno otkrivene Archive.org identifikatore iz hijerarhijskih kolekcija (korak 3/4)
+    for s_id in (seed_archive_ids or []):
+        clean_sid = str(s_id or "").strip()
+        if clean_sid and clean_sid not in docs_by_id:
+            docs_by_id[clean_sid] = {"identifier": clean_sid, "title": orig_name, "year": first_air_year}
+
     for q, rows_limit in queries:
         data = direct_json_get(
             "https://archive.org/advancedsearch.php",
@@ -723,7 +755,11 @@ def aggregate_series_from_archive(
             reject_reason_out[0] = "no_archive_match"
         return []
 
-    valid_core_titles = {extract_series_core_title(orig_name), extract_series_core_title(hr_name)}
+    valid_core_titles = {
+        extract_series_core_title(orig_name),
+        extract_series_core_title(hr_name),
+        extract_series_core_title(en_tv_name),
+    }
     valid_core_titles.discard("")
 
     raw_candidates = []
@@ -738,6 +774,7 @@ def aggregate_series_from_archive(
         ident = doc.get("identifier") or ""
         if not ident or ident.lower().startswith(("youtube-", "yt-")):
             continue
+        is_seeded = ident in (seed_archive_ids or ())
         doc_title = doc.get("title") or ident
         if isinstance(doc_title, list):
             doc_title = " ".join(str(x) for x in doc_title)
@@ -746,13 +783,14 @@ def aggregate_series_from_archive(
         if any(kw in norm_doc for kw in SPAM_OR_FAKE_KEYWORDS):
             continue
 
-        doc_core = extract_series_core_title(doc_title)
-        if not series_core_matches(doc_core, valid_core_titles):
-            continue
+        if not is_seeded:
+            doc_core = extract_series_core_title(doc_title)
+            if not series_core_matches(doc_core, valid_core_titles):
+                continue
 
-        doc_explicit_year = extract_year_from_text(doc_title) or extract_year_from_text(doc.get("year") or "")
-        if year_conflicts_with_series_era(doc_explicit_year, first_air_year, last_air_year):
-            continue
+            doc_explicit_year = extract_year_from_text(doc_title) or extract_year_from_text(doc.get("year") or "")
+            if year_conflicts_with_series_era(doc_explicit_year, first_air_year, last_air_year):
+                continue
 
         videos, arch_md = get_archive_item_details(ident, min_size_mb=15, allow_mkv=True)
         if not videos:
@@ -1059,11 +1097,17 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                 meta_patch["description_hr"] = hr_desc
 
         missing_seasons = []
+        s1_expected_cnt = 0
         for s_info in (tv_basic.get("seasons") or []):
             s_no = int(s_info.get("season_number") or 0)
             ep_cnt = int(s_info.get("episode_count") or 0)
+            if s_no == 1:
+                s1_expected_cnt = ep_cnt
             if s_no >= 1 and ep_cnt > 0 and season_counts.get(s_no, 0) < ep_cnt:
                 missing_seasons.append(s_no)
+
+        found_s1_eps = {e for (s, e) in existing_map.keys() if s == 1}
+        missing_s1_eps = [e for e in range(1, s1_expected_cnt + 1) if e not in found_s1_eps] if s1_expected_cnt > 0 else []
 
         merged_map = dict(existing_map)
         if has_dub or missing_seasons or missing_mp4_fallback:
@@ -1072,6 +1116,7 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                 orig_name,
                 desired_title,
                 missing_seasons=missing_seasons,
+                missing_s1_episodes=missing_s1_eps,
                 tv_basic=tv_basic,
                 require_complete_s1=False
             )
@@ -1102,7 +1147,7 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
         valid_consecutive_eps = filter_consecutive_complete_seasons(all_collected_eps, aired_eps_by_season)
 
         if not valid_consecutive_eps:
-            # Sezona 1 jos nije potpuna: zadrzi prikupljene epizode u bazi (is_valid=False) za sljedece runove!
+            # Sezona 1 jos nije potpuna: zadrzi sve prikupljene epizode u bazi (is_valid=False) za sljedece runove!
             old_count = len(raw_eps)
             new_count = len(all_collected_eps)
             if row.get("is_valid", True) or new_count > old_count or meta_patch:
@@ -1115,8 +1160,9 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                 if new_count > old_count:
                     with state_lock:
                         updated_count[0] += 1
-                    s1_need = len(aired_eps_by_season.get(1) or set())
-                    return f"  ⏳ Nadopunjena serija u pripremi: {desired_title} ({new_count}/{s1_need} ep. za S01 — čeka kompletiranje)"
+                    s1_req = aired_eps_by_season.get(1) or set()
+                    s1_have = sum(1 for ep in all_collected_eps if int(ep.get("season") or 0) == 1 and int(ep.get("episode") or 0) in s1_req)
+                    return f"  ⏳ Nadopunjena serija u pripremi: {desired_title} (S01: {s1_have}/{len(s1_req)} ep., ukupno: {new_count} ep.)"
                 if row.get("is_valid", True):
                     return f"  ✕ Skrivena nepotpuna serija (nedostaje cijela 1. sezona): {desired_title}"
             return None
@@ -1331,6 +1377,7 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
 
 def pop_queued_series_from_movies(existing_series_rows):
     queued_cores = {}
+    queued_ids_by_core = {}
     queued_row_ids = []
     for r in existing_series_rows:
         aid = str(r.get("archive_id") or "")
@@ -1338,25 +1385,29 @@ def pop_queued_series_from_movies(existing_series_rows):
             continue
         queued_row_ids.append(r["id"])
         raw_t = str(r.get("title") or "").strip()
+        orig_arch_id = str(r.get("description_hr") or aid.split("tv_queue:", 1)[-1]).strip()
         core = extract_series_core_title(raw_t)
-        if len(core) >= 2 and core not in queued_cores:
-            queued_cores[core] = raw_t
-    return queued_cores, queued_row_ids
+        if len(core) >= 2:
+            if core not in queued_cores:
+                queued_cores[core] = raw_t
+            if orig_arch_id:
+                queued_ids_by_core.setdefault(core, set()).add(orig_arch_id)
+    return queued_cores, queued_ids_by_core, queued_row_ids
 
 
 def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
     print("3/4 Rudarenje TV i anime kolekcija iz hijerarhijske karte...", flush=True)
     candidate_shows = {}
     priority_ids = set()
+    seed_archive_ids_by_tmdb = {}
 
-    # Sve serije koje su vec u bazi (bilo objavljene is_valid=True, bilo u pripremi is_valid=False)
     known_db_tmdb_ids = {
         int(r.get("tmdb_id") or 0)
         for r in (existing_series_rows or [])
         if int(r.get("tmdb_id") or 0) > 0
     }
 
-    queued_cores, queued_row_ids = pop_queued_series_from_movies(existing_series_rows or [])
+    queued_cores, queued_ids_by_core, queued_row_ids = pop_queued_series_from_movies(existing_series_rows or [])
     if queued_cores:
         print(
             f"  Preuzeto {len(queued_cores)} serija iz filmskog reda čekanja (tv_queue): "
@@ -1364,16 +1415,20 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             flush=True
         )
         with ThreadPoolExecutor(max_workers=6) as pool:
-            for hits in pool.map(search_tmdb_tv_multi_source, list(queued_cores.keys())):
+            q_items = list(queued_cores.keys())
+            for core, hits in zip(q_items, pool.map(search_tmdb_tv_multi_source, q_items)):
                 for hit in hits:
                     tid = hit.get("id")
                     if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids:
                         candidate_shows[tid] = hit
                         priority_ids.add(tid)
+                        if core in queued_ids_by_core:
+                            seed_archive_ids_by_tmdb.setdefault(tid, set()).update(queued_ids_by_core[core])
         for q_id in queued_row_ids:
             supabase_patch_row("catalog_items", q_id, {"archive_id": f"tv_queue_done:{q_id}"})
 
     discovered_cores = {}
+    discovered_ids_by_core = {}
     for col, max_pages in ARCHIVE_TV_COLLECTIONS:
         if time.monotonic() > deadline_ts:
             break
@@ -1396,25 +1451,32 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
                 }
             )
             for doc in (data or {}).get("response", {}).get("docs", []):
+                ident = (doc.get("identifier") or "").strip()
                 raw_t = doc.get("title") or ""
                 if isinstance(raw_t, list):
                     raw_t = raw_t[0]
-                if not raw_t or contains_hentai_or_adult(raw_t, doc.get("identifier")) or \
-                   contains_blocked_regional_or_arabic(raw_t, doc.get("identifier")):
+                if not raw_t or contains_hentai_or_adult(raw_t, ident) or \
+                   contains_blocked_regional_or_arabic(raw_t, ident):
                     continue
                 core = extract_series_core_title(raw_t)
-                if len(core) >= 3 and core not in discovered_cores:
-                    discovered_cores[core] = str(raw_t)
+                if len(core) >= 3:
+                    if core not in discovered_cores:
+                        discovered_cores[core] = str(raw_t)
+                    if ident:
+                        discovered_ids_by_core.setdefault(core, set()).add(ident)
 
     print(f"  Otkriveno {len(discovered_cores)} jedinstvenih TV/anime naslova u Archive.org granama.", flush=True)
 
+    discovered_core_list = list(discovered_cores.keys())[:250]
     with ThreadPoolExecutor(max_workers=6) as pool:
-        for hits in pool.map(search_tmdb_tv_multi_source, list(discovered_cores.keys())[:250]):
+        for core, hits in zip(discovered_core_list, pool.map(search_tmdb_tv_multi_source, discovered_core_list)):
             for hit in hits:
                 tid = hit.get("id")
                 if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids:
                     candidate_shows[tid] = hit
                     priority_ids.add(tid)
+                    if core in discovered_ids_by_core:
+                        seed_archive_ids_by_tmdb.setdefault(tid, set()).update(discovered_ids_by_core[core])
 
     sampled_tv_seeds = random.sample(CLASSIC_TV_SEED_TITLES, k=min(120, len(CLASSIC_TV_SEED_TITLES)))
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -1453,16 +1515,21 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids and tid not in candidate_shows:
                 candidate_shows[tid] = s
 
+    # Prioritet imaju kandidati za koje vec imamo direktne Archive.org identifikatore iz koraka 3/4
     ordered_candidates = sorted(
         candidate_shows.items(),
         key=lambda item: (
-            0 if item[0] in priority_ids else 1,
+            0 if item[0] in seed_archive_ids_by_tmdb else (1 if item[0] in priority_ids else 2),
             -float(item[1].get("popularity") or 0.0)
         )
     )[:MAX_NEW_SERIES_CANDIDATES_PER_RUN]
 
     total_candidates = len(ordered_candidates)
-    print(f"4/4 Provjera top {total_candidates} novih serija na Archive.org...", flush=True)
+    print(
+        f"4/4 Provjera top {total_candidates} novih serija na Archive.org "
+        f"(s izravnim Archive.org ID-evima: {sum(1 for tid, _ in ordered_candidates if tid in seed_archive_ids_by_tmdb)})...",
+        flush=True
+    )
 
     checked_counter = [0]
     added_series_counter = [0]
@@ -1512,11 +1579,14 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
         first_air = s.get("first_air_date") or ""
         year = int(first_air[:4]) if len(first_air) >= 4 and first_air[:4].isdigit() else 0
 
-        # Prvo prikupljamo sve raspolozive epizode (require_complete_s1=False) kako bismo ih sacuvali
-        # cak i ako S01 jos nije 100% potpuna
         reason_holder = ["no_archive_match"]
         all_found_episodes = aggregate_series_from_archive(
-            tv_id, orig_name, hr_name, require_complete_s1=False, reject_reason_out=reason_holder
+            tv_id,
+            orig_name,
+            hr_name,
+            seed_archive_ids=seed_archive_ids_by_tmdb.get(tv_id),
+            require_complete_s1=False,
+            reject_reason_out=reason_holder
         )
         if not all_found_episodes:
             inc_stat(reason_holder[0])
@@ -1528,7 +1598,6 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             inc_stat("no_archive_match")
             return None
 
-        # Filtriramo iskljucivo uzastopne 100% potpune sezone pocevsi od S01
         valid_consecutive_eps = filter_consecutive_complete_seasons(all_found_episodes, aired_eps_by_season)
         is_ready_to_publish = len(valid_consecutive_eps) > 0
 
@@ -1577,8 +1646,9 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             seasons_found = len({ep["season"] for ep in valid_consecutive_eps})
             return f"  + Serija: {row['title']} ({seasons_found} kompletnih sez. / {len(valid_consecutive_eps)} ep.) -> {genres[0]}"
         else:
-            s1_need = len(aired_eps_by_season.get(1) or set())
-            return f"  ⏳ U pripremi (čeka kompletnu S01): {row['title']} (prikupljeno {len(all_found_episodes)} ep. / S01 treba {s1_need})"
+            s1_req = aired_eps_by_season.get(1) or set()
+            s1_have = sum(1 for ep in all_found_episodes if int(ep.get("season") or 0) == 1 and int(ep.get("episode") or 0) in s1_req)
+            return f"  ⏳ U pripremi (čeka kompletnu S01): {row['title']} (S01: {s1_have}/{len(s1_req)} ep., ukupno: {len(all_found_episodes)} ep.)"
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         futures = [pool.submit(process_series, item) for item in ordered_candidates]
