@@ -84,39 +84,44 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_MINE_DURATION_SECONDS = 32 * 60
+MAX_MINE_DURATION_SECONDS = 36 * 60
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
 MIN_ITEM_SIZE_BYTES = 500_000_000  # 500 MB u Archive.org indeksu
 
-# Najveći ravni i filmski čvorovi iz archive_movies_layers.md (ukupno > 8.3 milijuna stavki)
+# (kolekcija, max_stranica_za_pretragu) prilagođeno stvarnoj veličini svake grane
 DEEP_HD_TARGET_COLLECTIONS = [
-    "opensource_movies",
-    "additional_collections_video",
-    "community_media",
-    "moviesandfilms",
-    "feature_films",
-    "feature_films_unsorted",
-    "dvdtray",
-    "dvdtray_inbox",
-    "vhsvault",
-    "vhsmovies",
-    "anime_miscellaneous",
-    "colorized-movies",
-    "SciFi_Horror",
-    "Comedy_Films",
-    "film_scifi",
+    ("opensource_movies", 65),
+    ("additional_collections_video", 65),
+    ("community_media", 65),
+    ("moviesandfilms", 40),
+    ("feature_films", 30),
+    ("feature_films_unsorted", 25),
+    ("dvdtray", 20),
+    ("dvdtray_inbox", 15),
+    ("vhsvault", 30),
+    ("vhsmovies", 15),
+    ("anime_miscellaneous", 25),
+    ("colorized-movies", 10),
+    ("SciFi_Horror", 10),
+    ("Comedy_Films", 12),
+    ("film_scifi", 8),
+    ("TheVideoCellarCollection", 5),
+    ("feature_films_picfixer", 6),
+    ("laserdiscs", 8),
 ]
 
-# Tehnički upiti koji pronalaze filmove po veličini, boutique BluRay izdavačima i HD/4K oznakama
+# Tehnički upiti + čisti upiti bez ključnih riječi (samo po veličini datoteke >= 650 MB i MP4/MKV formatu)
 HD_TECHNICAL_CLAUSES = [
+    "",  # Bez ikakve ključne riječi: hvata filmove gdje je naslov skriven isključivo u imenu .mp4/.mkv datoteke!
     '(1080p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip)',
     '(WEB-DL OR WEBRip OR HDRip OR x265 OR HEVC OR REMUX)',
     '(x264 OR H264 OR AAC5.1 OR DTS OR TrueHD OR Atmos)',
     '(Criterion OR Arrow OR Eureka OR "Kino Lorber" OR Imprint OR Radiance)',
     '("Cinema Guild" OR "Disk Kino" OR BFI OR "Vinegar Syndrome" OR "Shout Factory" OR Indicator)',
     '(Carlotta OR Capricci OR "Second Sight" OR "Twilight Time" OR "Film Movement" OR Koch)',
+    '(Umbrella OR Severin OR "Blue Underground" OR Mondo OR "88 Films" OR "101 Films")',
     '(2020 OR 2021 OR 2022 OR 2023 OR 2024 OR 2025 OR 2026)',
     '(2010 OR 2011 OR 2012 OR 2013 OR 2014 OR 2015 OR 2016 OR 2017 OR 2018 OR 2019)',
     '(2000 OR 2001 OR 2002 OR 2003 OR 2004 OR 2005 OR 2006 OR 2007 OR 2008 OR 2009)',
@@ -337,21 +342,24 @@ def mine_hidden_hd_movies():
     print(f"  Trenutno u katalogu: {len(seen_tmdb_ids)} filmova ({sum(tmdb_counts.values())} verzija).", flush=True)
 
     tasks = []
-    for col in DEEP_HD_TARGET_COLLECTIONS:
+    sort_modes = ["downloads desc", "addeddate desc", "reviewdate desc", "title asc", "title desc"]
+    for col, max_pages in DEEP_HD_TARGET_COLLECTIONS:
         for clause in HD_TECHNICAL_CLAUSES:
+            size_floor = 650_000_000 if not clause else MIN_ITEM_SIZE_BYTES
+            clause_part = f"AND {clause} " if clause else ""
             q = (
                 f'mediatype:movies AND collection:{col} '
                 f'AND format:("MPEG4" OR "Matroska") '
-                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
-                f'AND {clause} '
+                f'AND item_size:[{size_floor} TO *] '
+                f'{clause_part}'
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-            tasks.append((q, "downloads desc", random.randint(1, 35), 80))
-            tasks.append((q, "addeddate desc", random.randint(1, 15), 80))
-            tasks.append((q, "title asc", random.randint(1, 20), 80))
+            for s_mode in random.sample(sort_modes, k=3):
+                p_lim = max_pages if s_mode == "downloads desc" else max(4, max_pages // 2)
+                tasks.append((q, s_mode, random.randint(1, p_lim), 100))
 
     random.shuffle(tasks)
-    tasks = tasks[:180]
+    tasks = tasks[:420]
 
     candidate_docs = {}
 
@@ -395,7 +403,7 @@ def mine_hidden_hd_movies():
         candidate_docs.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:2400]
+    )[:4500]
 
     print(f"2/2 Dubinska inspekcija metapodataka i datoteka za {len(cand_list)} HD/4K kandidata (paketi po 12)...", flush=True)
 
