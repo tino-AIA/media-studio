@@ -173,7 +173,7 @@ _ROMAN_OR_ARABIC_SEQ_MAP = {
 }
 
 SEQUEL_TOKEN_RE = re.compile(
-    r"(?i)(?:^|[\s._:\-/])(?:(?:episode|epizoda|part|chapter|vol|volume)[\s._:\-]*)?(ix|viii|vii|vi|iv|v|iii|ii|[2-9])(?:$|[\s._:\-/])"
+    r"(?i)(?:^|[\s._:\-/])(?:(?:episode|epizoda|part|chapter|vol|volume|slagalica\s+strave|saw)[\s._:\-]*)?(ix|viii|vii|vi|iv|v|iii|ii|[2-9])(?:$|[\s._:\-/])"
 )
 
 TMDB_MOVIE_GENRE_MAP = {
@@ -194,20 +194,21 @@ TMDB_MOVIE_GENRE_MAP = {
 
 
 def extract_sequel_numbers(text):
-    """Izvlači isključivo stvarne brojeve nastavaka iz naslova (prije godine i tehničkih tagova)."""
+    """Izvlači isključivo stvarne brojeve nastavaka iz naslova (bez godina, 5.1/7.1, 3D, V.F. i rednih brojeva)."""
     if not text:
         return set()
     cleaned = urllib.parse.unquote(str(text))
-    # Ukloni vodeći redni broj datoteke u mapi (npr. '1957-2. Wild Strawberries' ili '02 The Punisher')
-    cleaned = re.sub(r"^\s*(?:19\d{2}|20\d{2})\s*[-_.]\s*\d{1,2}\.\s*", " ", cleaned)
+    # Ukloni vodeću godinu ili redni broj datoteke u mapi (npr. '2000. The Corpse Grinders 2' ili '1957-2. Wild Strawberries')
+    cleaned = re.sub(r"^\s*(?:19\d{2}|20\d{2})\s*[-_.]\s*(?:\d{1,2}\.\s*)?", " ", cleaned)
     cleaned = re.sub(r"^\s*\d{1,2}\s+(?=[A-ZČĆŽŠĐ])", " ", cleaned)
-    # Odreži sve nakon godine izdanja ili prvog tehničkog taga (1080p, BluRay, DTS, 5.1, 7.1, 4K80...)
+    # Odreži sve nakon godine izdanja ili prvog tehničkog taga
     cleaned = re.split(
         r"(?i)(?:\b(?:19\d{2}|20\d{2})\b|\b(?:1080p|2160p|720p|480p|360p|4k\d*|bluray|blu-ray|bdrip|brrip|webrip|web-dl|dvdrip|hdtv|x264|x265|h264|h265|hevc|dts|ddp?|aac|ac3|truehd|atmos|10bit|8bit|remastered|restored|extended|unrated|redux|criterion)\b)",
         cleaned,
         maxsplit=1
     )[0]
-    cleaned = re.sub(r"(?i)\b(?:5|7|2)[\s._-]*1\b|\b2[\s._-]*0\b", " ", cleaned)
+    # Ukloni lažne okidače: audio kanale (5.1, 7.1), V.F. (Version Française), 3D, Y2Mate
+    cleaned = re.sub(r"(?i)\b(?:5|7|2)[\s._-]*1\b|\b2[\s._-]*0\b|\bv\.?\s*f\.?\b|\b3d\b|\by2mate\b", " ", cleaned)
 
     nums = set()
     for m in SEQUEL_TOKEN_RE.finditer(cleaned):
@@ -224,9 +225,19 @@ def has_sequel_number_mismatch(expected_titles, *candidate_texts):
     for t in (expected_titles or []):
         expected_nums |= extract_sequel_numbers(t)
 
+    # Ako jedan naslov ima '3D' a drugi '7' (Saw 3D = Slagalica strave 7), ne prijavljuj sukob
+    all_blob = " ".join(str(x) for x in list(expected_titles or []) + list(candidate_texts)).lower()
+    if "3d" in all_blob and 7 in expected_nums:
+        return False
+
     cand_nums = set()
     for ct in candidate_texts:
-        cand_nums |= extract_sequel_numbers(ct)
+        # Ignoriraj prefiks zbirke prije zareza (npr. '3-bad-men-1926_202607,tmdb-37347')
+        part = str(ct).split(",tmdb-")[0]
+        if "/" not in part and not part.startswith("http") and "," not in str(ct):
+            cand_nums |= extract_sequel_numbers(part)
+        elif str(ct).startswith("http"):
+            cand_nums |= extract_sequel_numbers(os.path.basename(str(ct)))
 
     if expected_nums and cand_nums and not (expected_nums & cand_nums):
         return True
