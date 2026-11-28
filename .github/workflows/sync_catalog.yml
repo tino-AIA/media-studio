@@ -3,6 +3,7 @@ name: Sync Supabase Catalog
 on:
   schedule:
     - cron: '0 3 */3 * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
       target:
@@ -22,12 +23,16 @@ on:
           - franchises_search
           - export_layers
 
+concurrency:
+  group: sync-catalog-${{ github.event.schedule || github.event.inputs.target || 'default' }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   sync-authors:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'all' || github.event.inputs.target == 'authors'
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'authors'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -47,7 +52,7 @@ jobs:
         run: python scripts/sync_authors.py
 
   sync-movies:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'all' || github.event.inputs.target == 'movies'
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'movies'))
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -67,9 +72,9 @@ jobs:
         run: python scripts/sync_movies.py
 
   mine-hidden-hd-movies:
-    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'hidden_hd_movies')
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 * * * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'hidden_hd_movies'))
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -107,7 +112,7 @@ jobs:
         run: python scripts/mine_community_media.py
 
   sync-series-cartoons:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'all' || github.event.inputs.target == 'series_cartoons'
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'series_cartoons'))
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -127,7 +132,7 @@ jobs:
         run: python scripts/sync_series_and_cartoons.py
 
   sync-concerts:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'all' || github.event.inputs.target == 'concerts'
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'concerts'))
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
