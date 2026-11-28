@@ -6,7 +6,7 @@ import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import requests
 import requests.api
@@ -95,6 +95,133 @@ DEBUG_CANDIDATES = True
 
 _REJECTED_BATCH_BUFFER = []
 _REJECTED_BUFFER_SIZE = 100
+
+
+def direct_json_get(url, params=None, headers=None, timeout=(3, 4)):
+    """Direktan, neblokirajući HTTP GET bez čekanja na globalne rate-limit lockove."""
+    try:
+        hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        if headers:
+            hdrs.update(headers)
+        r = _HTTP_SESSION.get(url, params=params, headers=hdrs, timeout=timeout)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+
+def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
+    """
+    Traži film na TMDB-u (hr-HR + en-US, sa i bez godine, te bez teksta u zagradama),
+    a ako TMDB ne vrati pogodak, koristi IMDb Suggestion + Cinemeta + TMDB /find/{imdb_id}.
+    """
+    expanded_queries = []
+    for cand in title_candidates:
+        c1 = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", str(cand)).strip()
+        c1 = re.sub(r"\s+", " ", c1)
+        for q in (c1, str(cand).strip()):
+            if len(q) >= 2 and q.lower() not in {x.lower() for x in expanded_queries}:
+                expanded_queries.append(q)
+
+    cand_norms = {normalize_for_exact_title_compare(c) for c in expanded_queries}
+    cand_norms.discard("")
+
+    def pick_best_from_tmdb_results(results):
+        if not results:
+            return None
+        for hit in results[:6]:
+            if is_future_release(hit.get("release_date") or ""):
+                continue
+            hit_orig_norm = normalize_for_exact_title_compare(hit.get("original_title") or "")
+            hit_hr_norm = normalize_for_exact_title_compare(hit.get("title") or "")
+            hit_year = extract_year_from_text(hit.get("release_date") or "")
+            if parsed_y > 0 and hit_year > 0 and abs(hit_year - parsed_y) > 1:
+                continue
+            if cand_norms and (hit_orig_norm in cand_norms or hit_hr_norm in cand_norms):
+                return hit
+        first_hit = results[0]
+        first_year = extract_year_from_text(first_hit.get("release_date") or "")
+        if not is_future_release(first_hit.get("release_date") or "") and (
+            parsed_y == 0 or first_year == 0 or abs(first_year - parsed_y) <= 1
+        ):
+            return first_hit
+        return None
+
+    # 1. TMDB pretraga (en-US i hr-HR)
+    for q_text in expanded_queries[:2]:
+        for lang_code in ("en-US", "hr-HR"):
+            params = {
+                "api_key": TMDB_API_KEY,
+                "query": q_text,
+                "language": lang_code,
+                "include_adult": "false",
+            }
+            if parsed_y > 0:
+                params["year"] = parsed_y
+            res = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
+            chosen = pick_best_from_tmdb_results((res or {}).get("results", []))
+            if chosen:
+                return chosen, "TMDB"
+
+            # Pokušaj bez godine ako godina na Archive.org-u odstupa
+            if parsed_y > 0 and not (res or {}).get("results"):
+                params.pop("year", None)
+                res_noyear = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
+                chosen = pick_best_from_tmdb_results((res_noyear or {}).get("results", []))
+                if chosen:
+                    return chosen, "TMDB"
+
+    # 2. Alternativni izvor: IMDb Suggestion API -> TMDB /find/{imdb_id}
+    for q_text in expanded_queries[:2]:
+        slug = re.sub(r"[^a-z0-9]+", "_", q_text.lower()).strip("_")
+        if not slug:
+            continue
+        first_ch = slug[0] if "a" <= slug[0] <= "z" else "x"
+        imdb_data = direct_json_get(f"https://v3.sg.media-imdb.com/suggestion/{first_ch}/{quote(slug)}.json")
+        for item in (imdb_data or {}).get("d", [])[:6]:
+            imdb_id = str(item.get("id") or "")
+            if not imdb_id.startswith("tt"):
+                continue
+            qid = str(item.get("qid") or "").lower()
+            if qid not in ("movie", "feature", "tvmovie", "video"):
+                continue
+            iy = int(item.get("y") or 0)
+            if parsed_y > 0 and iy > 0 and abs(iy - parsed_y) > 2:
+                continue
+            item_norm = normalize_for_exact_title_compare(item.get("l") or "")
+            if cand_norms and item_norm and item_norm not in cand_norms:
+                continue
+            find_res = direct_json_get(
+                f"{TMDB_BASE}/find/{imdb_id}",
+                params={"api_key": TMDB_API_KEY, "external_source": "imdb_id", "language": "hr-HR"},
+            )
+            movie_hits = (find_res or {}).get("movie_results", [])
+            if movie_hits:
+                return movie_hits[0], f"IMDb:{imdb_id}"
+
+    # 3. Alternativni izvor: Cinemeta (Stremio IMDb katalog) -> TMDB /find/{imdb_id}
+    for q_text in expanded_queries[:1]:
+        cine_data = direct_json_get(f"https://v3-cinemeta.strem.io/catalog/movie/top/search={quote(q_text)}.json")
+        for meta in (cine_data or {}).get("metas", [])[:5]:
+            imdb_id = str(meta.get("imdb_id") or meta.get("id") or "")
+            if not imdb_id.startswith("tt"):
+                continue
+            rel_y = extract_year_from_text(str(meta.get("releaseInfo") or ""))
+            if parsed_y > 0 and rel_y > 0 and abs(rel_y - parsed_y) > 2:
+                continue
+            meta_norm = normalize_for_exact_title_compare(meta.get("name") or "")
+            if cand_norms and meta_norm and meta_norm not in cand_norms:
+                continue
+            find_res = direct_json_get(
+                f"{TMDB_BASE}/find/{imdb_id}",
+                params={"api_key": TMDB_API_KEY, "external_source": "imdb_id", "language": "hr-HR"},
+            )
+            movie_hits = (find_res or {}).get("movie_results", [])
+            if movie_hits:
+                return movie_hits[0], f"Cinemeta:{imdb_id}"
+
+    return None, ""
 
 
 def fast_verify_stream_playable(url):
@@ -694,7 +821,7 @@ def resolve_movie_genres(details, final_title, hint_genre=None):
 
 
 def fetch_child_collections(parent_col_id, rows=60):
-    data = safe_get(
+    data = direct_json_get(
         "https://archive.org/advancedsearch.php",
         params={
             "q": f"collection:{parent_col_id} AND mediatype:collection",
@@ -704,7 +831,7 @@ def fetch_child_collections(parent_col_id, rows=60):
             "page": 1,
             "output": "json",
         },
-        timeout=6,
+        timeout=(3, 5),
     )
     children = []
     for doc in (data or {}).get("response", {}).get("docs", []):
@@ -877,7 +1004,7 @@ CURATED_ARCHIVE_IDS = {
 }
 
 
-def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=6, batch_size=15, batch_timeout=25):
+def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=4, batch_size=12, batch_timeout=35):
     item_list = list(items)
     for start_idx in range(0, len(item_list), batch_size):
         if time.monotonic() > deadline_ts:
@@ -933,7 +1060,6 @@ def sync_curated_movie_exceptions(
     tmdb_best_tier,
     tmdb_has_mp4
 ):
-    # 1. Odmah očisti sve pogrešno povezane zapise Dine 2021/2024 koji su zapravo verzije iz 1984.
     for row in all_movie_rows:
         if not row.get("is_valid", True):
             continue
@@ -1007,7 +1133,7 @@ def sync_curated_movie_exceptions(
                 break
 
         if not resolved_ident:
-            data = safe_get(
+            data = direct_json_get(
                 "https://archive.org/advancedsearch.php",
                 params={
                     "q": item["archive_query"],
@@ -1124,7 +1250,7 @@ def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, 
             f'AND -title:"holiday special" AND -title:"making of" '
             f'AND -title:commentary AND -title:walkthrough AND -title:longplay AND -title:gameplay'
         )
-        data = safe_get(
+        data = direct_json_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": query,
@@ -1219,7 +1345,7 @@ def try_rematch_row_by_filename_and_year(row, expected_year):
         return None
 
     for lang_code in ("hr-HR", "en-US"):
-        res = safe_get(
+        res = direct_json_get(
             f"{TMDB_BASE}/search/movie",
             params={
                 "api_key": TMDB_API_KEY,
@@ -1390,7 +1516,7 @@ def audit_and_repair_existing_movies(
 
         arch_md = {}
         if not is_author_promoted and base_ident:
-            md_res = safe_get(f"https://archive.org/metadata/{base_ident}/metadata", timeout=5)
+            md_res = direct_json_get(f"https://archive.org/metadata/{base_ident}/metadata", timeout=(3, 4))
             arch_md = (md_res or {}).get("result") or {}
 
         details = get_tmdb_movie_details(tmdb_id) if tmdb_id > 0 else None
@@ -1459,7 +1585,7 @@ def audit_and_repair_existing_movies(
                     translated_count[0] += 1
             print(f"  🌐 Preveden naslov filma: {title} -> {details['hr_title']}", flush=True)
 
-    run_batched_with_deadline(sample_rows, inspect_movie_row, phase_deadline_ts, max_workers=6, batch_size=25, batch_timeout=25)
+    run_batched_with_deadline(sample_rows, inspect_movie_row, phase_deadline_ts, max_workers=4, batch_size=20, batch_timeout=30)
 
     for row in sample_rows:
         if not row.get("is_valid", True):
@@ -1528,7 +1654,7 @@ def audit_and_repair_existing_movies(
                 with state_lock:
                     hd_upgraded_count[0] += 1
 
-        run_batched_with_deadline(vhs_candidates, try_upgrade_vhs_row, phase_deadline_ts, max_workers=5, batch_size=10, batch_timeout=25)
+        run_batched_with_deadline(vhs_candidates, try_upgrade_vhs_row, phase_deadline_ts, max_workers=4, batch_size=10, batch_timeout=30)
 
     print(
         f"  Provjera završena: {rematched_count[0]} ispravljeno na pravi film, "
@@ -1684,7 +1810,7 @@ def mine_direct_movies_from_branches(
         if time.monotonic() > deadline_ts:
             return []
         query, sort_order, page, rows_cnt = task_item
-        data = safe_get(
+        data = direct_json_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": query,
@@ -1694,7 +1820,7 @@ def mine_direct_movies_from_branches(
                 "page": page,
                 "output": "json"
             },
-            timeout=6,
+            timeout=(3, 5),
         )
         return (data or {}).get("response", {}).get("docs", [])
 
@@ -1810,51 +1936,11 @@ def mine_direct_movies_from_branches(
         cand_tier = estimate_source_quality_tier(ident, "", str(raw_title))
         special_flag = is_special_or_remastered_edition(ident, "", str(raw_title))
 
-        cand_q = title_candidates[0]
-        tmdb_params = {
-            "api_key": TMDB_API_KEY,
-            "query": cand_q,
-            "language": "hr-HR",
-            "include_adult": "false",
-        }
-        if parsed_y > 0:
-            tmdb_params["year"] = parsed_y
-        res = safe_get(f"{TMDB_BASE}/search/movie", params=tmdb_params)
-        results = (res or {}).get("results", [])
-
-        if not results:
-            record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
-            inc_stat("no_tmdb_match")
-            log_skip(ident, f"{cand_q} ({parsed_y})", "nema na TMDB")
-            return
-
-        cand_norms = {normalize_for_exact_title_compare(c) for c in title_candidates}
-        cand_norms.discard("")
-        chosen_hit = None
-        for hit in results[:5]:
-            if is_future_release(hit.get("release_date") or ""):
-                continue
-            hit_orig_norm = normalize_for_exact_title_compare(hit.get("original_title") or "")
-            hit_hr_norm = normalize_for_exact_title_compare(hit.get("title") or "")
-            hit_year = extract_year_from_text(hit.get("release_date") or "")
-            if parsed_y > 0 and hit_year > 0 and abs(hit_year - parsed_y) > 1:
-                continue
-            if cand_norms and (hit_orig_norm in cand_norms or hit_hr_norm in cand_norms):
-                chosen_hit = hit
-                break
-
-        if chosen_hit is None:
-            first_hit = results[0]
-            first_year = extract_year_from_text(first_hit.get("release_date") or "")
-            if not is_future_release(first_hit.get("release_date") or "") and (
-                parsed_y == 0 or first_year == 0 or abs(first_year - parsed_y) <= 1
-            ):
-                chosen_hit = first_hit
-
+        chosen_hit, match_source = resolve_tmdb_hit_multi_source(title_candidates, parsed_y)
         if chosen_hit is None:
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             inc_stat("no_tmdb_match")
-            log_skip(ident, f"{cand_q} ({parsed_y})", "godina/naslov ne odgovara TMDB")
+            log_skip(ident, f"{title_candidates[0]} ({parsed_y})", "nema na TMDB/IMDb")
             return
 
         mid = int(chosen_hit["id"])
@@ -1869,7 +1955,7 @@ def mine_direct_movies_from_branches(
                 tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True
             ):
                 inc_stat("already_in_db")
-                log_skip(ident, f"{chosen_hit.get('title')} [tmdb:{mid}]", "već u bazi")
+                log_skip(ident, f"{chosen_hit.get('title')} [{match_source}]", "već u bazi")
                 return
 
         details = get_tmdb_movie_details(mid)
@@ -1960,59 +2046,57 @@ def mine_direct_movies_from_branches(
             with state_lock:
                 total_added[0] += 1
 
-    shared_pool = ThreadPoolExecutor(max_workers=10)
-    try:
-        while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
-            batch_num += 1
-            batch_slice = remaining_pool[cursor:cursor + BATCH_SIZE_CANDIDATES]
-            cursor += len(batch_slice)
+    # Koristimo 4 radnika kako ne bismo prekoračili TMDB/Archive ograničenja veza
+    while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
+        batch_num += 1
+        batch_slice = remaining_pool[cursor:cursor + BATCH_SIZE_CANDIDATES]
+        cursor += len(batch_slice)
+        print(
+            f"  ▶ Paket #{batch_num}: obrada {len(batch_slice)} kandidata (preostalo u redu: {len(remaining_pool) - cursor})...",
+            flush=True
+        )
+
+        before_cnt = total_added[0]
+        before_stats = dict(stats)
+        pool = ThreadPoolExecutor(max_workers=4)
+        futures = [pool.submit(process_archive_doc, entry) for entry in batch_slice]
+        timed_out_cnt = 0
+        try:
+            for fut in as_completed(futures, timeout=min(45, max(2.0, deadline_ts - time.monotonic()))):
+                try:
+                    fut.result(timeout=1)
+                except Exception:
+                    pass
+        except Exception:
+            timed_out_cnt = sum(1 for f in futures if not f.done())
+            for f in futures:
+                f.cancel()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        flush_rejected_buffer(force=True)
+        added_in_batch = total_added[0] - before_cnt
+        d_db = stats["already_in_db"] - before_stats["already_in_db"]
+        d_tmdb = stats["no_tmdb_match"] - before_stats["no_tmdb_match"]
+        d_vid = stats["no_video_file"] - before_stats["no_video_file"]
+        d_val = (stats["validation_rejected"] + stats["junk_recorded"]) - (before_stats["validation_rejected"] + before_stats["junk_recorded"])
+        print(
+            f"  ✓ Paket #{batch_num} ({len(batch_slice)}) završen: dodano {added_in_batch} "
+            f"| u bazi: {d_db}, bez TMDB/IMDb: {d_tmdb}, bez videa: {d_vid}, odbijeno: {d_val}, timeout: {timed_out_cnt} "
+            f"(ukupno dodano: {total_added[0]}).",
+            flush=True
+        )
+
+        remaining_secs = deadline_ts - time.monotonic()
+        if cursor >= len(remaining_pool):
+            break
+        if remaining_secs < MIN_REMAINING_SECONDS_FOR_NEXT_BATCH:
             print(
-                f"  ▶ Paket #{batch_num}: obrada {len(batch_slice)} kandidata (preostalo u redu: {len(remaining_pool) - cursor})...",
+                f"  ⏱ Dostignut vremenski budžet za korak 2/4 nakon {batch_num} paketa "
+                f"(dodano {total_added[0]} pojedinačnih filmova) — prijelaz na korak 3/4...",
                 flush=True
             )
-
-            before_cnt = total_added[0]
-            before_stats = dict(stats)
-            futures = [shared_pool.submit(process_archive_doc, entry) for entry in batch_slice]
-            timed_out_cnt = 0
-            try:
-                for fut in as_completed(futures, timeout=min(35, max(2.0, deadline_ts - time.monotonic()))):
-                    try:
-                        fut.result(timeout=1)
-                    except Exception:
-                        pass
-            except Exception:
-                timed_out_cnt = sum(1 for f in futures if not f.done())
-                for f in futures:
-                    f.cancel()
-                shared_pool.shutdown(wait=False, cancel_futures=True)
-                shared_pool = ThreadPoolExecutor(max_workers=10)
-
-            flush_rejected_buffer(force=True)
-            added_in_batch = total_added[0] - before_cnt
-            d_db = stats["already_in_db"] - before_stats["already_in_db"]
-            d_tmdb = stats["no_tmdb_match"] - before_stats["no_tmdb_match"]
-            d_vid = stats["no_video_file"] - before_stats["no_video_file"]
-            d_val = (stats["validation_rejected"] + stats["junk_recorded"]) - (before_stats["validation_rejected"] + before_stats["junk_recorded"])
-            print(
-                f"  ✓ Paket #{batch_num} ({len(batch_slice)}) završen: dodano {added_in_batch} "
-                f"| u bazi: {d_db}, bez TMDB: {d_tmdb}, bez videa: {d_vid}, odbijeno: {d_val}, timeout: {timed_out_cnt} "
-                f"(ukupno dodano: {total_added[0]}).",
-                flush=True
-            )
-
-            remaining_secs = deadline_ts - time.monotonic()
-            if cursor >= len(remaining_pool):
-                break
-            if remaining_secs < MIN_REMAINING_SECONDS_FOR_NEXT_BATCH:
-                print(
-                    f"  ⏱ Dostignut vremenski budžet za korak 2/4 nakon {batch_num} paketa "
-                    f"(dodano {total_added[0]} pojedinačnih filmova) — prijelaz na korak 3/4...",
-                    flush=True
-                )
-                break
-    finally:
-        shared_pool.shutdown(wait=False, cancel_futures=True)
+            break
 
     print(
         f"  Ukupno dodano iz pojedinačnih zapisa: {total_added[0]} filmova "
@@ -2041,7 +2125,7 @@ def sync_ex_yu_and_cult_movies(
     for base_q in EX_YU_ARCHIVE_QUERIES:
         if time.monotonic() > phase_deadline_ts:
             break
-        data = safe_get(
+        data = direct_json_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": base_q,
@@ -2051,7 +2135,7 @@ def sync_ex_yu_and_cult_movies(
                 "page": random.randint(1, 3),
                 "output": "json"
             },
-            timeout=6,
+            timeout=(3, 5),
         )
         for doc in (data or {}).get("response", {}).get("docs", []):
             ident = doc.get("identifier")
@@ -2078,57 +2162,7 @@ def sync_ex_yu_and_cult_movies(
             record_rejected_archive_id(ident, raw_title, doc.get("year"), existing_archive_ids)
             return
 
-        results = []
-        for cand_q in title_candidates[:2]:
-            if time.monotonic() > phase_deadline_ts:
-                return
-            for lang_code in ("hr-HR", "en-US"):
-                params = {
-                    "api_key": TMDB_API_KEY,
-                    "query": cand_q,
-                    "language": lang_code,
-                    "include_adult": "false"
-                }
-                if parsed_y > 0:
-                    params["year"] = parsed_y
-                res = safe_get(f"{TMDB_BASE}/search/movie", params=params)
-                results = (res or {}).get("results", [])
-                if not results and parsed_y > 0:
-                    params.pop("year")
-                    res = safe_get(f"{TMDB_BASE}/search/movie", params=params)
-                    results = (res or {}).get("results", [])
-                if results:
-                    break
-            if results:
-                break
-
-        if not results:
-            record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
-            return
-
-        cand_norms = {normalize_for_exact_title_compare(c) for c in title_candidates}
-        cand_norms.discard("")
-        chosen_hit = None
-        for hit in results[:5]:
-            if is_future_release(hit.get("release_date") or ""):
-                continue
-            hit_orig_norm = normalize_for_exact_title_compare(hit.get("original_title") or "")
-            hit_hr_norm = normalize_for_exact_title_compare(hit.get("title") or "")
-            hit_year = extract_year_from_text(hit.get("release_date") or "")
-            if parsed_y > 0 and hit_year > 0 and abs(hit_year - parsed_y) > 1:
-                continue
-            if cand_norms and (hit_orig_norm in cand_norms or hit_hr_norm in cand_norms):
-                chosen_hit = hit
-                break
-
-        if chosen_hit is None:
-            first_hit = results[0]
-            first_year = extract_year_from_text(first_hit.get("release_date") or "")
-            if not is_future_release(first_hit.get("release_date") or "") and (
-                parsed_y == 0 or first_year == 0 or abs(first_year - parsed_y) <= 1
-            ):
-                chosen_hit = first_hit
-
+        chosen_hit, _ = resolve_tmdb_hit_multi_source(title_candidates, parsed_y)
         if chosen_hit is None:
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             return
@@ -2205,7 +2239,7 @@ def sync_ex_yu_and_cult_movies(
         ex_yu_list = list(ex_yu_docs.values())[:60]
         print(f"  Provjera {len(ex_yu_list)} Ex-Yu Archive kandidata...", flush=True)
         run_batched_with_deadline(
-            ex_yu_list, process_ex_yu_doc, phase_deadline_ts, max_workers=6, batch_size=15, batch_timeout=25
+            ex_yu_list, process_ex_yu_doc, phase_deadline_ts, max_workers=4, batch_size=12, batch_timeout=30
         )
         flush_rejected_buffer(force=True)
 
@@ -2220,10 +2254,10 @@ def sync_ex_yu_and_cult_movies(
     def fetch_seed(seed_title):
         if time.monotonic() > phase_deadline_ts:
             return []
-        res = safe_get(f"{TMDB_BASE}/search/movie", {"api_key": TMDB_API_KEY, "query": seed_title, "language": "hr-HR", "include_adult": "false"})
+        res = direct_json_get(f"{TMDB_BASE}/search/movie", {"api_key": TMDB_API_KEY, "query": seed_title, "language": "hr-HR", "include_adult": "false"})
         return (res or {}).get("results", [])[:2]
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for res_list in pool.map(fetch_seed, sampled_seeds):
             for m in res_list:
                 mid = int(m["id"])
@@ -2234,7 +2268,7 @@ def sync_ex_yu_and_cult_movies(
     for tmdb_genre_id, hr_genre_label, min_votes in random.sample(TMDB_DISCOVER_GENRE_SEEDS, k=3):
         if time.monotonic() > phase_deadline_ts:
             break
-        data = safe_get(
+        data = direct_json_get(
             f"{TMDB_BASE}/discover/movie",
             {
                 "api_key": TMDB_API_KEY,
@@ -2292,7 +2326,7 @@ def sync_ex_yu_and_cult_movies(
                     added_tmdb[0] += 1
 
     run_batched_with_deadline(
-        cand_items, process_tmdb_cand, phase_deadline_ts, max_workers=6, batch_size=15, batch_timeout=25
+        cand_items, process_tmdb_cand, phase_deadline_ts, max_workers=4, batch_size=12, batch_timeout=30
     )
 
     print(f"  Dodano {added_ex_yu[0]} Ex-Yu i {added_tmdb[0]} kultnih/žanrovskih filmova.", flush=True)
@@ -2317,7 +2351,7 @@ def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadli
             f'AND item_size:[4500000000 TO 150000000000] '
             f'AND -subject:"tv series" AND -subject:television AND -subject:news AND -subject:sports AND -subject:music'
         )
-        data = safe_get(
+        data = direct_json_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": q,
@@ -2327,7 +2361,7 @@ def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadli
                 "page": random.randint(1, 3),
                 "output": "json",
             },
-            timeout=6,
+            timeout=(3, 5),
         )
         for doc in (data or {}).get("response", {}).get("docs", []):
             ident = (doc.get("identifier") or "").strip()
@@ -2437,48 +2471,7 @@ def sync_multi_file_movie_bundles(
                     return
 
                 search_y = parsed_y if parsed_y > 0 else (bundle_year if 1900 <= bundle_year <= 2020 else 0)
-                results = []
-                for lang_code in ("hr-HR", "en-US"):
-                    params = {
-                        "api_key": TMDB_API_KEY,
-                        "query": clean_t,
-                        "language": lang_code,
-                        "include_adult": "false"
-                    }
-                    if search_y > 0:
-                        params["year"] = search_y
-                    res = safe_get(f"{TMDB_BASE}/search/movie", params=params)
-                    results = (res or {}).get("results", [])
-                    if not results and search_y > 0 and parsed_y == 0:
-                        params.pop("year")
-                        res = safe_get(f"{TMDB_BASE}/search/movie", params=params)
-                        results = (res or {}).get("results", [])
-                    if results:
-                        break
-
-                if not results:
-                    return
-
-                clean_norm = normalize_for_exact_title_compare(clean_t)
-                chosen_hit = None
-                for hit in results[:5]:
-                    if is_future_release(hit.get("release_date") or ""):
-                        continue
-                    hit_orig_norm = normalize_for_exact_title_compare(hit.get("original_title") or "")
-                    hit_hr_norm = normalize_for_exact_title_compare(hit.get("title") or "")
-                    hit_year = extract_year_from_text(hit.get("release_date") or "")
-                    if parsed_y > 0 and hit_year > 0 and abs(hit_year - parsed_y) > 1:
-                        continue
-                    if bundle_year > 0 and parsed_y == 0 and hit_year > 0 and abs(hit_year - bundle_year) > 3:
-                        continue
-                    if clean_norm and (
-                        clean_norm == hit_orig_norm
-                        or clean_norm == hit_hr_norm
-                        or (len(clean_norm) >= 5 and (clean_norm in hit_orig_norm or hit_orig_norm in clean_norm))
-                    ):
-                        chosen_hit = hit
-                        break
-
+                chosen_hit, _ = resolve_tmdb_hit_multi_source([clean_t], search_y)
                 if chosen_hit is None:
                     return
                 mid = int(chosen_hit["id"])
@@ -2548,7 +2541,7 @@ def sync_multi_file_movie_bundles(
                     added_total[0] += 1
 
         timed_out = run_batched_with_deadline(
-            sorted_entries, process_bundle_entry, deadline_ts, max_workers=6, batch_size=15, batch_timeout=25
+            sorted_entries, process_bundle_entry, deadline_ts, max_workers=4, batch_size=12, batch_timeout=30
         )
         print(f"    ✓ {bundle_ident}: dodano {bundle_added[0]} filmova.", flush=True)
         if not is_pinned and not timed_out:
