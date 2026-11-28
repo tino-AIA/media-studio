@@ -59,7 +59,6 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
-    safe_get,
     state_lock,
     supabase_patch_row,
     supabase_upsert,
@@ -82,7 +81,7 @@ MAX_MOVIE_YEAR = 2026
 MAX_MOVIES_SYNC_SECONDS = 34 * 60
 PHASE1_AUDIT_MAX_SECONDS = 3 * 60
 PHASE2_DIRECT_MOVIES_MAX_SECONDS = 18 * 60
-PHASE3_CURATED_AND_EXYU_MAX_SECONDS = 6 * 60
+PHASE3_CURATED_AND_EXYU_MAX_SECONDS = 8 * 60
 
 BATCH_SIZE_CANDIDATES = 12
 MIN_REMAINING_SECONDS_FOR_NEXT_BATCH = 45
@@ -90,9 +89,9 @@ MIN_REMAINING_SECONDS_FOR_NEXT_BATCH = 45
 MAX_VERSIONS_PER_MOVIE = 2
 MAX_AUDIT_SAMPLE_PER_RUN = 300
 MAX_VHS_UPGRADE_CHECKS_PER_RUN = 10
-MAX_DYNAMIC_BUNDLES_PER_RUN = 15
+MAX_DYNAMIC_BUNDLES_PER_RUN = 25
 MAX_VIDEOS_PER_BUNDLE = 75
-TMDB_SEED_SAMPLE_PER_RUN = 40
+TMDB_SEED_SAMPLE_PER_RUN = 90
 
 DEBUG_CANDIDATES = True
 
@@ -440,12 +439,14 @@ BAD_TITLE_MARKER_RE = re.compile(
     r"observational\s*series|persian\s*series|barney'?s?\s+|my\s*little\s*pony\s*live|"
     r"bear\s*in\s*the\s*big\s*blue\s*house\s*live|asian\s*beauties|krotoplaxx|^untitled\b|"
     r"mickey\s*mouse\s*club|hardy\s*boys|broncos\s*vs|seahawks?|soultrain|manlyphall|"
-    r"friday\s*night\s*videos|video\s*jukebox|evening\s*magazine|\blive\s+show\b)"
+    r"friday\s*night\s*videos|video\s*jukebox|evening\s*magazine|\blive\s+show\b|"
+    r"media\s*history|logo\s*history|in\s*different\s*countries|saturday\s*morning\s*cartoons|"
+    r"saturday\s*morning\s*simulator)"
 )
 
 NOISY_CANDIDATE_ID_RE = re.compile(
     r"(?i)(?:^(?:ace_\d|taboca_\d|waia_|dora[-_a-z]|bitbbh[-_]|the-wiggles|elmo|"
-    r"love-the-earth|fundamentals_|do-the-alphabet)|"
+    r"love-the-earth|fundamentals_|do-the-alphabet|iicadom_|vipernationtv)|"
     r"^(?:img|vid|mov|dsc|dcim)[-_]?\d+)"
 )
 
@@ -662,7 +663,6 @@ def verify_multilayer_title_and_file(chosen_filename, ident, arch_md, expected_t
     if not stem_tokens or GENERIC_CAMERA_OR_RIP_FILENAME_RE.match(stem):
         return item_meta_matches
 
-    # Podrska za scene release kratice/akronime u nazivu datoteke (npr. kaka-acc-1080p.mkv za A Christmas Carol)
     if item_meta_matches and expected_acronyms and (stem_tokens & expected_acronyms):
         return True
 
@@ -688,8 +688,6 @@ def verify_multilayer_title_and_file(chosen_filename, ident, arch_md, expected_t
     if stem_prefixes & ref_prefixes:
         return True
 
-    # Ako sam naslov predmeta na Archive.org vec sadrzi cijeli naslov filma i godinu,
-    # skraceni naziv datoteke unutar tog predmeta ne smije blokirati film
     if item_meta_matches and rel_year > 0 and str(rel_year) in f"{arch_title} {ident}":
         return True
 
@@ -1818,14 +1816,15 @@ def mine_direct_movies_from_branches(
     all_nodes = list(APPROVED_HIERARCHY_NODES) + extra_sub_cols
     noisy_vhs_tv_nodes = {
         "vhsmovies", "vhsmisc", "vhsvault_inbox", "televisionmovies",
-        "the-vista-group-video", "video-home-system", "popcornproject"
+        "the-vista-group-video", "video-home-system", "popcornproject",
+        "saturdaymorningcartoons"
     }
     clean_movie_nodes = [n for n in all_nodes if n[0] not in noisy_vhs_tv_nodes]
     vhs_tv_nodes = [n for n in all_nodes if n[0] in noisy_vhs_tv_nodes]
 
     collections_to_scan = (
-        random.sample(clean_movie_nodes, k=min(24, len(clean_movie_nodes)))
-        + random.sample(vhs_tv_nodes, k=min(3, len(vhs_tv_nodes)))
+        random.sample(clean_movie_nodes, k=min(25, len(clean_movie_nodes)))
+        + random.sample(vhs_tv_nodes, k=min(2, len(vhs_tv_nodes)))
     )
     archive_docs = {}
 
@@ -1859,11 +1858,11 @@ def mine_direct_movies_from_branches(
                 f'mediatype:movies AND collection:{col} '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-        p1 = random.randint(1, max(2, max_p + 2))
-        p2 = random.randint(max_p + 1, max_p + 8)
+        p1 = random.randint(1, max(3, max_p + 4))
+        p2 = random.randint(max_p + 5, max_p + 25)
         tasks.append((base_q, "downloads desc", p1, 100))
         tasks.append((base_q, "downloads desc", p2, 100))
-        tasks.append((base_q, "addeddate desc", random.randint(1, 3), 100))
+        tasks.append((base_q, "addeddate desc", random.randint(1, 5), 100))
 
     decade_title_clauses = [
         "title:(1970 OR 1971 OR 1972 OR 1973 OR 1974 OR 1975 OR 1976 OR 1977 OR 1978 OR 1979)",
@@ -1874,12 +1873,12 @@ def mine_direct_movies_from_branches(
         "title:(2020 OR 2021 OR 2022 OR 2023 OR 2024 OR 2025 OR 2026)",
     ]
     for flat_col in random.sample(LARGE_FLAT_BUCKETS, k=min(4, len(LARGE_FLAT_BUCKETS))):
-        for title_year_q in random.sample(decade_title_clauses, k=3):
+        for title_year_q in random.sample(decade_title_clauses, k=4):
             dec_q = (
                 f'mediatype:movies AND collection:{flat_col} AND {title_year_q} '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-            tasks.append((dec_q, "downloads desc", random.randint(1, 8), 100))
+            tasks.append((dec_q, "downloads desc", random.randint(1, 20), 100))
 
     random.shuffle(tasks)
 
@@ -2109,7 +2108,6 @@ def mine_direct_movies_from_branches(
             with state_lock:
                 total_added[0] += 1
 
-    # Koristimo JEDAN stabilan pool (4 radnika) bez gasenja/stvaranja po paketu
     shared_pool = ThreadPoolExecutor(max_workers=4)
     try:
         while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
@@ -2343,8 +2341,8 @@ def sync_ex_yu_and_cult_movies(
                 if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier) and mid not in candidates and not is_future_release(m.get("release_date") or ""):
                     candidates[mid] = (m, None)
 
-    discover_page = random.randint(1, 5)
-    for tmdb_genre_id, hr_genre_label, min_votes in random.sample(TMDB_DISCOVER_GENRE_SEEDS, k=3):
+    discover_page = random.randint(1, 8)
+    for tmdb_genre_id, hr_genre_label, min_votes in random.sample(TMDB_DISCOVER_GENRE_SEEDS, k=4):
         if time.monotonic() > phase_deadline_ts:
             break
         data = direct_json_get(
@@ -2367,7 +2365,7 @@ def sync_ex_yu_and_cult_movies(
                 if not contains_blocked_regional_or_arabic(m.get("original_title"), m.get("title"), orig_lang=m.get("original_language", "")):
                     candidates[mid] = (m, hr_genre_label)
 
-    cand_items = list(candidates.values())[:60]
+    cand_items = list(candidates.values())[:90]
     print(f"  Brza provjera uzorka od {len(cand_items)} TMDB kandidata na Archive.org...", flush=True)
     added_tmdb = [0]
 
@@ -2417,7 +2415,7 @@ def sync_ex_yu_and_cult_movies(
 def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadline_ts):
     ordered_collections = random.sample(
         APPROVED_NODE_IDS + [ident for ident, _ in sub_layers] + LARGE_FLAT_BUCKETS,
-        k=min(15, len(APPROVED_NODE_IDS))
+        k=min(20, len(APPROVED_NODE_IDS))
     )
 
     discovered = []
@@ -2438,8 +2436,8 @@ def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadli
                 "q": q,
                 "fl[]": ["identifier", "title", "downloads"],
                 "sort[]": random.choice(["downloads desc", "addeddate desc"]),
-                "rows": 25,
-                "page": random.randint(1, 3),
+                "rows": 30,
+                "page": random.randint(1, 5),
                 "output": "json",
             },
             timeout=(3, 5),
