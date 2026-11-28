@@ -194,11 +194,12 @@ TMDB_MOVIE_GENRE_MAP = {
 
 
 def extract_sequel_numbers(text):
-    """Izvlači isključivo stvarne brojeve nastavaka iz naslova (bez godina, 5.1/7.1, 3D, V.F. i rednih brojeva)."""
+    """Izvlači isključivo stvarne brojeve nastavaka iz naslova (bez godina, 5.1/7.1, 3D, V.F., Y2Mate i rednih brojeva)."""
     if not text:
         return set()
     cleaned = urllib.parse.unquote(str(text))
-    # Ukloni vodeću godinu ili redni broj datoteke u mapi (npr. '2000. The Corpse Grinders 2' ili '1957-2. Wild Strawberries')
+    # Ukloni Y2Mate / YouTube rip prefikse i vodeću godinu/redni broj
+    cleaned = re.sub(r"(?i)\by[\s._-]*2[\s._-]*mate(?:\.is)?\b", " ", cleaned)
     cleaned = re.sub(r"^\s*(?:19\d{2}|20\d{2})\s*[-_.]\s*(?:\d{1,2}\.\s*)?", " ", cleaned)
     cleaned = re.sub(r"^\s*\d{1,2}\s+(?=[A-ZČĆŽŠĐ])", " ", cleaned)
     # Odreži sve nakon godine izdanja ili prvog tehničkog taga
@@ -207,8 +208,7 @@ def extract_sequel_numbers(text):
         cleaned,
         maxsplit=1
     )[0]
-    # Ukloni lažne okidače: audio kanale (5.1, 7.1), V.F. (Version Française), 3D, Y2Mate
-    cleaned = re.sub(r"(?i)\b(?:5|7|2)[\s._-]*1\b|\b2[\s._-]*0\b|\bv\.?\s*f\.?\b|\b3d\b|\by2mate\b", " ", cleaned)
+    cleaned = re.sub(r"(?i)\b(?:5|7|2)[\s._-]*1\b|\b2[\s._-]*0\b|\bv\.?\s*f\.?\b|\b3d\b", " ", cleaned)
 
     nums = set()
     for m in SEQUEL_TOKEN_RE.finditer(cleaned):
@@ -220,24 +220,25 @@ def extract_sequel_numbers(text):
 
 
 def has_sequel_number_mismatch(expected_titles, *candidate_texts):
-    """Vraća True samo kad se stvarni brojevi nastavaka sukobljavaju (npr. Episode IV vs Episode V, ili Superman vs Superman 2)."""
+    """Vraća True samo kad se stvarni brojevi nastavaka međusobno sukobljavaju."""
     expected_nums = set()
     for t in (expected_titles or []):
         expected_nums |= extract_sequel_numbers(t)
 
-    # Ako jedan naslov ima '3D' a drugi '7' (Saw 3D = Slagalica strave 7), ne prijavljuj sukob
     all_blob = " ".join(str(x) for x in list(expected_titles or []) + list(candidate_texts)).lower()
     if "3d" in all_blob and 7 in expected_nums:
         return False
 
+    # Provjeravamo isključivo naziv datoteke / naslov zapisa (nikad slug zbirke ili identifier)
     cand_nums = set()
     for ct in candidate_texts:
-        # Ignoriraj prefiks zbirke prije zareza (npr. '3-bad-men-1926_202607,tmdb-37347')
-        part = str(ct).split(",tmdb-")[0]
-        if "/" not in part and not part.startswith("http") and "," not in str(ct):
-            cand_nums |= extract_sequel_numbers(part)
-        elif str(ct).startswith("http"):
-            cand_nums |= extract_sequel_numbers(os.path.basename(str(ct)))
+        s = str(ct or "").strip()
+        if not s:
+            continue
+        if s.startswith("http"):
+            cand_nums |= extract_sequel_numbers(os.path.basename(s))
+        elif "/" in s and "," not in s:
+            cand_nums |= extract_sequel_numbers(os.path.basename(s))
 
     if expected_nums and cand_nums and not (expected_nums & cand_nums):
         return True
