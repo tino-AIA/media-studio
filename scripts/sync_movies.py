@@ -4,6 +4,7 @@ import random
 import re
 import socket
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote, unquote
@@ -61,17 +62,19 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
-    state_lock,
     supabase_patch_row,
     supabase_upsert,
     validate_movie_match,
     verify_stream_url_playable,
 )
 
+# Lokalni RLock iskljucivo za zbirke u memoriji (nikada preko mreznih poziva!)
+mem_lock = threading.RLock()
+
 
 def _create_fresh_http_session():
     sess = requests.Session()
-    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=0)
+    adp = requests.adapters.HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=0)
     sess.mount("https://", adp)
     sess.mount("http://", adp)
     if hasattr(sc, "session"):
@@ -121,7 +124,8 @@ def direct_json_get(url, params=None, headers=None, timeout=(2.5, 4)):
 
 def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
     """
-    Traži film na TMDB-u (hr-HR + en-US, sa i bez godine, te bez teksta u zagradama),
+    Traži film na TMDB-u (en-US + hr-HR, sa i bez godine, +/- 2 godine tolerancije za festivalske premijere),
+    dajući prednost dugometražnim filmovima (veći vote_count/popularity) ispred kratkih filmova istog imena,
     a ako TMDB ne vrati pogodak, koristi IMDb Suggestion + Cinemeta + TMDB /find/{imdb_id}.
     """
     expanded_queries = []
@@ -138,7 +142,8 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
     def pick_best_from_tmdb_results(results):
         if not results:
             return None
-        for hit in results[:6]:
+        scored_hits = []
+        for hit in results[:8]:
             if is_future_release(hit.get("release_date") or ""):
                 continue
             hit_orig = hit.get("original_title") or ""
@@ -148,22 +153,24 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             hit_orig_norm = normalize_for_exact_title_compare(hit_orig)
             hit_hr_norm = normalize_for_exact_title_compare(hit_hr)
             hit_year = extract_year_from_text(hit.get("release_date") or "")
-            if parsed_y > 0 and hit_year > 0 and abs(hit_year - parsed_y) > 1:
+            if parsed_y > 0 and hit_year > 0 and abs(hit_year - parsed_y) > 2:
                 continue
-            if cand_norms and (hit_orig_norm in cand_norms or hit_hr_norm in cand_norms):
-                return hit
-        first_hit = results[0]
-        first_orig = first_hit.get("original_title") or ""
-        first_hr = first_hit.get("title") or ""
-        if has_sequel_number_mismatch([first_orig, first_hr], *expanded_queries):
+            exact_title = 1 if (cand_norms and (hit_orig_norm in cand_norms or hit_hr_norm in cand_norms)) else 0
+            year_diff = abs(hit_year - parsed_y) if (parsed_y > 0 and hit_year > 0) else 1
+            votes = int(hit.get("vote_count") or 0)
+            pop = float(hit.get("popularity") or 0.0)
+            # Prednost točnom naslovu + filmovima s pravim brojem glasova (izbjegava 20-minutne kratke filmove)
+            scored_hits.append((exact_title, 1 if votes >= 15 else 0, -year_diff, votes, pop, hit))
+
+        if not scored_hits:
             return None
-        first_year = extract_year_from_text(first_hit.get("release_date") or "")
-        if not is_future_release(first_hit.get("release_date") or "") and (
-            parsed_y == 0 or first_year == 0 or abs(first_year - parsed_y) <= 1
-        ):
-            return first_hit
+        scored_hits.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3], -x[4]))
+        best_tuple = scored_hits[0]
+        if best_tuple[0] == 1 or best_tuple[3] >= 10:
+            return best_tuple[5]
         return None
 
+    # 1. TMDB pretraga (en-US i hr-HR)
     for q_text in expanded_queries[:2]:
         for lang_code in ("en-US", "hr-HR"):
             params = {
@@ -179,13 +186,15 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             if chosen:
                 return chosen, "TMDB"
 
-            if parsed_y > 0 and not (res or {}).get("results"):
+            # Ako godina na Archive.org odstupa +/-1 god (npr. 186 Dollars to Freedom 2013 vs 2012), probaj bez year filtera
+            if parsed_y > 0:
                 params.pop("year", None)
                 res_noyear = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
                 chosen = pick_best_from_tmdb_results((res_noyear or {}).get("results", []))
                 if chosen:
                     return chosen, "TMDB"
 
+    # 2. Alternativni izvor: IMDb Suggestion API -> TMDB /find/{imdb_id}
     for q_text in expanded_queries[:2]:
         slug = re.sub(r"[^a-z0-9]+", "_", q_text.lower()).strip("_")
         if not slug:
@@ -215,6 +224,7 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             if movie_hits:
                 return movie_hits[0], f"IMDb:{imdb_id}"
 
+    # 3. Alternativni izvor: Cinemeta (Stremio IMDb katalog) -> TMDB /find/{imdb_id}
     for q_text in expanded_queries[:1]:
         cine_data = direct_json_get(f"https://v3-cinemeta.strem.io/catalog/movie/top/search={quote(q_text)}.json")
         for meta in (cine_data or {}).get("metas", [])[:5]:
@@ -262,14 +272,10 @@ def fast_verify_stream_playable(url):
 
 def flush_rejected_buffer(force=False):
     to_send = []
-    if not state_lock.acquire(timeout=2):
-        return
-    try:
+    with mem_lock:
         if len(_REJECTED_BATCH_BUFFER) >= _REJECTED_BUFFER_SIZE or (force and _REJECTED_BATCH_BUFFER):
             to_send = list(_REJECTED_BATCH_BUFFER)
             _REJECTED_BATCH_BUFFER.clear()
-    finally:
-        state_lock.release()
     if to_send:
         try:
             supabase_upsert("catalog_items", to_send, "archive_id")
@@ -287,18 +293,11 @@ def record_rejected_archive_id(ident, title, rel_year, existing_archive_ids):
     except (ValueError, TypeError):
         clean_year = 0
 
-    should_queue = False
-    if not state_lock.acquire(timeout=1.5):
-        return
-    try:
-        if ident not in existing_archive_ids:
-            existing_archive_ids.add(ident)
-            should_queue = True
-    finally:
-        state_lock.release()
-
-    if should_queue:
-        row = {
+    with mem_lock:
+        if ident in existing_archive_ids:
+            return
+        existing_archive_ids.add(ident)
+        _REJECTED_BATCH_BUFFER.append({
             "archive_id": ident,
             "tmdb_id": 0,
             "title": str(title or ident)[:180],
@@ -315,13 +314,8 @@ def record_rejected_archive_id(ident, title, rel_year, existing_archive_ids):
             "is_valid": False,
             "tmdb_runtime": 0,
             "archive_runtime": 0,
-        }
-        if state_lock.acquire(timeout=1.5):
-            try:
-                _REJECTED_BATCH_BUFFER.append(row)
-            finally:
-                state_lock.release()
-        flush_rejected_buffer(force=False)
+        })
+    flush_rejected_buffer(force=False)
 
 
 def queue_series_candidate_for_tv_sync(ident, raw_title):
@@ -444,7 +438,7 @@ BAD_TITLE_MARKER_RE = re.compile(
     r"mickey\s*mouse\s*club|hardy\s*boys|broncos\s*vs|seahawks?|soultrain|manlyphall|"
     r"friday\s*night\s*videos|video\s*jukebox|evening\s*magazine|\blive\s+show\b|"
     r"media\s*history|logo\s*history|in\s*different\s*countries|saturday\s*morning\s*cartoons|"
-    r"saturday\s*morning\s*simulator|holiday\s*special)"
+    r"saturday\s*morning\s*simulator|holiday\s*special|photocall|martin\s*ennals\s*award)"
 )
 
 NOISY_CANDIDATE_ID_RE = re.compile(
@@ -775,7 +769,7 @@ def retire_vhs_rows_for_tmdb(mid, new_arch_id, rel_year, all_movie_rows, tmdb_ve
     if mid <= 0 or (rel_year > 0 and rel_year < MIN_MOVIE_YEAR):
         return 0
     rows_to_retire = []
-    with state_lock:
+    with mem_lock:
         for row in all_movie_rows:
             if not row.get("is_valid", True):
                 continue
@@ -1022,7 +1016,7 @@ CURATED_ARCHIVE_IDS = {
 }
 
 
-def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=8, batch_size=12, batch_timeout=25):
+def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=6, batch_size=12, batch_timeout=25):
     item_list = list(items)
     pool = ThreadPoolExecutor(max_workers=max_workers)
     try:
@@ -1058,7 +1052,7 @@ def extract_archive_title_candidates(raw_title, ident):
 
     trimmed_sep = re.split(r"\s+(?:-|–|—|\||/)\s+", raw_str, maxsplit=1)[0].strip()
     trimmed_credit = re.split(
-        r"(?i)\s+(?:directed\s+by|dir\.?|starring|feat\.?|with)\b",
+        r"(?i)\s+(?:directed\s+by|dir\.?|starring|feat\.?|with|avec)\b",
         trimmed_sep,
         maxsplit=1
     )[0].strip()
@@ -1073,6 +1067,16 @@ def extract_archive_title_candidates(raw_title, ident):
             candidates.append(cleaned)
         if not year_in_title and y:
             year_in_title = y
+
+    # Ako je title bio ime glumca (npr. 'DANIEL DAY-LEWIS' za 'there-will-be-blood-2007-daniel-day-lewis...'),
+    # stavi ocisceni identifier na pocetak kandidata
+    if len(candidates) >= 2:
+        c0_low = candidates[0].lower()
+        c_ident_low = candidates[-1].lower()
+        if c0_low in c_ident_low and not c_ident_low.startswith(c0_low) and len(candidates[-1]) > len(candidates[0]):
+            ident_front = re.split(rf"(?i)\b{re.escape(candidates[0])}\b", candidates[-1], maxsplit=1)[0].strip(" -–—.")
+            if len(ident_front) >= 3 and ident_front not in candidates:
+                candidates.insert(0, ident_front)
 
     return candidates, year_in_title
 
@@ -1439,7 +1443,7 @@ def audit_and_repair_existing_movies(
         except Exception:
             pass
         row["is_valid"] = False
-        with state_lock:
+        with mem_lock:
             if tmdb_id > 0:
                 if tmdb_version_counts.get(tmdb_id, 0) > 0:
                     tmdb_version_counts[tmdb_id] -= 1
@@ -1506,7 +1510,7 @@ def audit_and_repair_existing_movies(
                             "tmdb_runtime": new_details["runtime"],
                         },
                     )
-                    with state_lock:
+                    with mem_lock:
                         seen_tmdb_ids.add(new_mid)
                         rematched_count[0] += 1
                     print(
@@ -1530,7 +1534,7 @@ def audit_and_repair_existing_movies(
         ):
             tag_to_add = "Ex-Yu crtići" if is_cartoon_row else "Ex-Yu filmovi"
             supabase_patch_row("catalog_items", row_id, {"genres": existing_genres + [tag_to_add]})
-            with state_lock:
+            with mem_lock:
                 ex_yu_tagged_count[0] += 1
 
         is_curated = base_ident in CURATED_ARCHIVE_IDS or "alternative-edition-redux" in base_ident.lower()
@@ -1584,13 +1588,13 @@ def audit_and_repair_existing_movies(
         actual_dub = is_foreign_dub_without_english(arch_md, base_ident, stream_url, orig_lang=orig_lang)
         if actual_dub:
             final_year = rel_year or extract_year_from_text(details["release_date"])
-            with state_lock:
+            with mem_lock:
                 exclude_snapshot = set(existing_archive_ids)
             replacement = find_best_archive_movie_match(details, final_year, exclude_snapshot, phase_deadline_ts)
             if replacement:
                 new_ident, new_file, new_mins, _ = replacement
                 can_use_new_id = False
-                with state_lock:
+                with mem_lock:
                     if new_ident not in existing_archive_ids:
                         existing_archive_ids.add(new_ident)
                         can_use_new_id = True
@@ -1606,7 +1610,7 @@ def audit_and_repair_existing_movies(
                         }
                     )
                     new_tier = estimate_source_quality_tier(new_ident, new_file["stream_url"], details["hr_title"])
-                    with state_lock:
+                    with mem_lock:
                         if new_tier > tmdb_best_tier.get(tmdb_id, -1):
                             tmdb_best_tier[tmdb_id] = new_tier
                         if str(new_file["stream_url"]).lower().split("?")[0].endswith((".mp4", ".m4v")):
@@ -1629,12 +1633,12 @@ def audit_and_repair_existing_movies(
             )
             norm_t = normalize_for_exact_title_compare(details["hr_title"])
             if norm_t:
-                with state_lock:
+                with mem_lock:
                     seen_title_years.add((norm_t, rel_year))
                     translated_count[0] += 1
             print(f"  🌐 Preveden naslov filma: {title} -> {details['hr_title']}", flush=True)
 
-    run_batched_with_deadline(sample_rows, inspect_movie_row, phase_deadline_ts, max_workers=8, batch_size=20, batch_timeout=25)
+    run_batched_with_deadline(sample_rows, inspect_movie_row, phase_deadline_ts, max_workers=6, batch_size=20, batch_timeout=25)
 
     for row in sample_rows:
         if not row.get("is_valid", True):
@@ -1662,7 +1666,7 @@ def audit_and_repair_existing_movies(
                 return
             mid = int(row.get("tmdb_id") or 0)
             rel_year = int(row.get("release_year") or 0)
-            with state_lock:
+            with mem_lock:
                 if not can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier, candidate_tier=1):
                     return
                 exclude_snapshot = set(existing_archive_ids)
@@ -1700,7 +1704,7 @@ def audit_and_repair_existing_movies(
                 size_mb=new_file.get("size_mb", 0),
                 mp4_alt_file=mp4_alt
             ):
-                with state_lock:
+                with mem_lock:
                     hd_upgraded_count[0] += 1
 
         run_batched_with_deadline(vhs_candidates, try_upgrade_vhs_row, phase_deadline_ts, max_workers=6, batch_size=10, batch_timeout=25)
@@ -1753,7 +1757,7 @@ def save_verified_movie_row(
     special_flag = is_special_or_remastered_edition(arch_id, stream_url, details["hr_title"])
     is_mp4_stream = str(stream_url).lower().split("?")[0].endswith((".mp4", ".m4v"))
 
-    with state_lock:
+    with mem_lock:
         if arch_id in existing_archive_ids:
             return False
         if not can_accept_movie_candidate(
@@ -1924,7 +1928,7 @@ def mine_direct_movies_from_branches(
 
     random.shuffle(tasks)
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for docs in pool.map(fetch_query_docs, tasks):
             for doc in docs:
                 ident = doc.get("identifier")
@@ -2000,7 +2004,7 @@ def mine_direct_movies_from_branches(
     }
 
     def inc_stat(key):
-        with state_lock:
+        with mem_lock:
             stats[key] += 1
 
     def log_skip(ident, title, reason):
@@ -2046,7 +2050,7 @@ def mine_direct_movies_from_branches(
             inc_stat("validation_rejected")
             log_skip(ident, raw_title, "pogrešna Dina")
             return
-        with state_lock:
+        with mem_lock:
             if not can_accept_movie_candidate(
                 mid, tmdb_version_counts, tmdb_best_tier, cand_tier, special_flag,
                 tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True
@@ -2111,7 +2115,7 @@ def mine_direct_movies_from_branches(
         final_tier = max(cand_tier, best.get("aspect_tier", 1), estimate_source_quality_tier(ident, best["stream_url"], str(raw_title)))
         final_special = special_flag or is_special_or_remastered_edition(ident, best["stream_url"], str(raw_title))
         is_mp4_only_fill = best["filename"].lower().endswith((".mp4", ".m4v"))
-        with state_lock:
+        with mem_lock:
             if not can_accept_movie_candidate(
                 mid, tmdb_version_counts, tmdb_best_tier, final_tier, final_special,
                 tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=is_mp4_only_fill
@@ -2146,10 +2150,11 @@ def mine_direct_movies_from_branches(
             tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4=tmdb_has_mp4,
             all_movie_rows=all_movie_rows, size_mb=best["size_mb"], mp4_alt_file=mp4_alt
         ):
-            with state_lock:
+            with mem_lock:
                 total_added[0] += 1
 
-    shared_pool = ThreadPoolExecutor(max_workers=12)
+    # 6 radnika po paketu od 12 (max 2 zadatka po dretvi -> manji pritisak na Archive.org i TMDB)
+    shared_pool = ThreadPoolExecutor(max_workers=6)
     try:
         while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
             batch_num += 1
@@ -2165,7 +2170,7 @@ def mine_direct_movies_from_branches(
             futures = [shared_pool.submit(process_archive_doc, entry) for entry in batch_slice]
             timed_out_cnt = 0
             try:
-                for fut in as_completed(futures, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(futures, timeout=min(30, max(2.0, deadline_ts - time.monotonic()))):
                     try:
                         fut.result(timeout=1)
                     except Exception:
@@ -2188,12 +2193,11 @@ def mine_direct_movies_from_branches(
                 flush=True
             )
 
-            # Ako su dretve u poolu zaglavile, odmah zamijeni pool i HTTP sesiju svjezim instancama
-            if timed_out_cnt >= 8:
+            if timed_out_cnt >= 6:
                 shared_pool.shutdown(wait=False, cancel_futures=True)
                 global _HTTP_SESSION
                 _HTTP_SESSION = _create_fresh_http_session()
-                shared_pool = ThreadPoolExecutor(max_workers=12)
+                shared_pool = ThreadPoolExecutor(max_workers=6)
 
             remaining_secs = deadline_ts - time.monotonic()
             if cursor >= len(remaining_pool):
@@ -2280,7 +2284,7 @@ def sync_ex_yu_and_cult_movies(
         mid = int(chosen_hit["id"])
         cand_tier = estimate_source_quality_tier(ident, "", str(raw_title))
         special_flag = is_special_or_remastered_edition(ident, "", str(raw_title))
-        with state_lock:
+        with mem_lock:
             if not can_accept_movie_candidate(
                 mid, tmdb_version_counts, tmdb_best_tier, cand_tier, special_flag,
                 tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True
@@ -2346,14 +2350,14 @@ def sync_ex_yu_and_cult_movies(
             hint_genre=hint, all_movie_rows=all_movie_rows, size_mb=best["size_mb"],
             mp4_alt_file=mp4_alt
         ):
-            with state_lock:
+            with mem_lock:
                 added_ex_yu[0] += 1
 
     if ex_yu_docs and time.monotonic() < phase_deadline_ts:
         ex_yu_list = list(ex_yu_docs.values())[:60]
         print(f"  Provjera {len(ex_yu_list)} Ex-Yu Archive kandidata...", flush=True)
         run_batched_with_deadline(
-            ex_yu_list, process_ex_yu_doc, phase_deadline_ts, max_workers=8, batch_size=12, batch_timeout=25
+            ex_yu_list, process_ex_yu_doc, phase_deadline_ts, max_workers=6, batch_size=12, batch_timeout=25
         )
         flush_rejected_buffer(force=True)
 
@@ -2371,7 +2375,7 @@ def sync_ex_yu_and_cult_movies(
         res = direct_json_get(f"{TMDB_BASE}/search/movie", {"api_key": TMDB_API_KEY, "query": seed_title, "language": "hr-HR", "include_adult": "false"})
         return (res or {}).get("results", [])[:2]
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for res_list in pool.map(fetch_seed, sampled_seeds):
             for m in res_list:
                 mid = int(m["id"])
@@ -2414,7 +2418,7 @@ def sync_ex_yu_and_cult_movies(
             return
         m, hint_genre = item
         mid = int(m["id"])
-        with state_lock:
+        with mem_lock:
             if not can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier):
                 return
             min_req_tier = 1 if tmdb_best_tier.get(mid, -1) == 0 else (2 if tmdb_version_counts.get(mid, 0) > 0 else 0)
@@ -2429,7 +2433,7 @@ def sync_ex_yu_and_cult_movies(
         if details["runtime"] > 0 and details["runtime"] < 55:
             return
 
-        with state_lock:
+        with mem_lock:
             exclude_snapshot = set(existing_archive_ids)
         match = find_best_archive_movie_match(details, year, exclude_snapshot, phase_deadline_ts, min_aspect_tier=min_req_tier)
         if match:
@@ -2442,11 +2446,11 @@ def sync_ex_yu_and_cult_movies(
                 hint_genre=hint_genre, all_movie_rows=all_movie_rows,
                 size_mb=best_file.get("size_mb", 0), mp4_alt_file=mp4_alt
             ):
-                with state_lock:
+                with mem_lock:
                     added_tmdb[0] += 1
 
     run_batched_with_deadline(
-        cand_items, process_tmdb_cand, phase_deadline_ts, max_workers=8, batch_size=12, batch_timeout=25
+        cand_items, process_tmdb_cand, phase_deadline_ts, max_workers=6, batch_size=12, batch_timeout=25
     )
 
     print(f"  Dodano {added_ex_yu[0]} Ex-Yu i {added_tmdb[0]} kultnih/žanrovskih filmova.", flush=True)
@@ -2603,7 +2607,7 @@ def sync_multi_file_movie_bundles(
             cand_tier = max(int(v.get("aspect_tier", 1)), estimate_source_quality_tier(fname, stream_url, clean_t))
             special_flag = is_special_or_remastered_edition(fname, stream_url, clean_t)
 
-            with state_lock:
+            with mem_lock:
                 if catalog_arch_id in existing_archive_ids:
                     return
                 if not can_accept_movie_candidate(
@@ -2662,12 +2666,12 @@ def sync_multi_file_movie_bundles(
                 all_movie_rows=all_movie_rows,
                 size_mb=v.get("size_mb", 0)
             ):
-                with state_lock:
+                with mem_lock:
                     bundle_added[0] += 1
                     added_total[0] += 1
 
         timed_out = run_batched_with_deadline(
-            sorted_entries, process_bundle_entry, deadline_ts, max_workers=8, batch_size=12, batch_timeout=25
+            sorted_entries, process_bundle_entry, deadline_ts, max_workers=6, batch_size=12, batch_timeout=25
         )
         print(f"    ✓ {bundle_ident}: dodano {bundle_added[0]} filmova.", flush=True)
         if not is_pinned and not timed_out:
