@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote
 import requests
 import requests.api
 
-socket.setdefaulttimeout(6)
+socket.setdefaulttimeout(5)
 
 _ORIG_SESSION_REQUEST = requests.Session.request
 _ORIG_API_REQUEST = requests.api.request
@@ -19,15 +19,15 @@ _ORIG_API_REQUEST = requests.api.request
 
 def _enforced_timeout_request(self, method, url, *args, **kwargs):
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 6):
-        kwargs["timeout"] = (3, 4)
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
     return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
 
 
 def _enforced_api_request(method, url, **kwargs):
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 6):
-        kwargs["timeout"] = (3, 4)
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
     return _ORIG_API_REQUEST(method, url, **kwargs)
 
 
@@ -68,14 +68,18 @@ from sync_common import (
     verify_stream_url_playable,
 )
 
-# Recikliranje HTTP/TLS konekcija (Keep-Alive) bez ponavljanja sporih zahtjeva
-_HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=0)
-_HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
-_HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
-if hasattr(sc, "session"):
-    sc.session = _HTTP_SESSION
+def _create_fresh_http_session():
+    sess = requests.Session()
+    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=0)
+    sess.mount("https://", adp)
+    sess.mount("http://", adp)
+    if hasattr(sc, "session"):
+        sc.session = sess
+    return sess
+
+
+_HTTP_SESSION = _create_fresh_http_session()
 
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
@@ -101,7 +105,7 @@ _REJECTED_BATCH_BUFFER = []
 _REJECTED_BUFFER_SIZE = 100
 
 
-def direct_json_get(url, params=None, headers=None, timeout=(3, 4)):
+def direct_json_get(url, params=None, headers=None, timeout=(2.5, 4)):
     """Direktan, neblokirajući HTTP GET bez čekanja na globalne rate-limit lockove."""
     try:
         hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -160,7 +164,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             return first_hit
         return None
 
-    # 1. TMDB pretraga (en-US i hr-HR)
     for q_text in expanded_queries[:2]:
         for lang_code in ("en-US", "hr-HR"):
             params = {
@@ -183,7 +186,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
                 if chosen:
                     return chosen, "TMDB"
 
-    # 2. Alternativni izvor: IMDb Suggestion API -> TMDB /find/{imdb_id}
     for q_text in expanded_queries[:2]:
         slug = re.sub(r"[^a-z0-9]+", "_", q_text.lower()).strip("_")
         if not slug:
@@ -213,7 +215,6 @@ def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
             if movie_hits:
                 return movie_hits[0], f"IMDb:{imdb_id}"
 
-    # 3. Alternativni izvor: Cinemeta (Stremio IMDb katalog) -> TMDB /find/{imdb_id}
     for q_text in expanded_queries[:1]:
         cine_data = direct_json_get(f"https://v3-cinemeta.strem.io/catalog/movie/top/search={quote(q_text)}.json")
         for meta in (cine_data or {}).get("metas", [])[:5]:
@@ -246,7 +247,7 @@ def fast_verify_stream_playable(url):
     if "archive.org/download/" in low and (low.endswith(".mp4") or low.endswith(".m4v")):
         return True
     try:
-        resp = _HTTP_SESSION.head(url, allow_redirects=True, timeout=(3, 4))
+        resp = _HTTP_SESSION.head(url, allow_redirects=True, timeout=(2.5, 4))
         if resp.status_code in (200, 206):
             ct = (resp.headers.get("Content-Type") or "").lower()
             if "text/html" in ct:
@@ -261,7 +262,7 @@ def fast_verify_stream_playable(url):
 
 def flush_rejected_buffer(force=False):
     to_send = []
-    if not state_lock.acquire(timeout=3):
+    if not state_lock.acquire(timeout=2):
         return
     try:
         if len(_REJECTED_BATCH_BUFFER) >= _REJECTED_BUFFER_SIZE or (force and _REJECTED_BATCH_BUFFER):
@@ -287,7 +288,7 @@ def record_rejected_archive_id(ident, title, rel_year, existing_archive_ids):
         clean_year = 0
 
     should_queue = False
-    if not state_lock.acquire(timeout=2):
+    if not state_lock.acquire(timeout=1.5):
         return
     try:
         if ident not in existing_archive_ids:
@@ -315,7 +316,7 @@ def record_rejected_archive_id(ident, title, rel_year, existing_archive_ids):
             "tmdb_runtime": 0,
             "archive_runtime": 0,
         }
-        if state_lock.acquire(timeout=2):
+        if state_lock.acquire(timeout=1.5):
             try:
                 _REJECTED_BATCH_BUFFER.append(row)
             finally:
@@ -352,9 +353,6 @@ def queue_series_candidate_for_tv_sync(ident, raw_title):
         pass
 
 
-# ==============================================================================
-# HIJERARHIJSKO STABLO (fokus na 1970.–2026., bez nijemih i pre-1970 arhiva)
-# ==============================================================================
 APPROVED_HIERARCHY_NODES = [
     ("moviesandfilms", 4),
     ("feature_films", 5),
@@ -412,15 +410,6 @@ LARGE_FLAT_BUCKETS = [
     "moviesandfilms",
     "feature_films",
     "dvdtray",
-]
-
-DECADE_RANGES = [
-    (1970, 1979),
-    (1980, 1989),
-    (1990, 1999),
-    (2000, 2009),
-    (2010, 2019),
-    (2020, 2026),
 ]
 
 EXCLUDED_SUBLAYER_RE = re.compile(
@@ -526,7 +515,8 @@ EXPLICIT_JUNK_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|camrip|telesync|telecine|"
     r"screener|dvdscr|workprint|featurette|parody|rifftrax|mockbuster|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|"
-    r"ps2|ps3|ps4|gamecube|xbox|nintendo|wii|pcsx2|dolphin|emulator)\b|"
+    r"ps2|ps3|ps4|gamecube|xbox|nintendo|wii|pcsx2|dolphin|emulator|"
+    r"handjob|blowjob|femdom|joi|cei|giantess)\b|"
     r"watch[\s._-]*along|audio[\s._-]*commentary|director'?s?[\s._-]*commentary|"
     r"holiday[\s._-]+special|making[\s._-]+of|"
     r"behind[\s._-]+the[\s._-]+scenes|fan[\s._-]*(?:film|edit)|"
@@ -865,7 +855,7 @@ def fetch_child_collections(parent_col_id, rows=60):
             "page": 1,
             "output": "json",
         },
-        timeout=(3, 5),
+        timeout=(2.5, 4),
     )
     children = []
     for doc in (data or {}).get("response", {}).get("docs", []):
@@ -893,7 +883,7 @@ def map_approved_movie_subtrees(deadline_ts):
     other_nodes = [n for n in APPROVED_NODE_IDS if n not in core_parents]
     parents_to_query = core_parents + random.sample(other_nodes, k=min(6, len(other_nodes)))
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for children in pool.map(lambda cid: fetch_child_collections(cid, rows=50), parents_to_query):
             for ident, title in children:
                 low = ident.lower()
@@ -1032,7 +1022,7 @@ CURATED_ARCHIVE_IDS = {
 }
 
 
-def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=4, batch_size=12, batch_timeout=35):
+def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=8, batch_size=12, batch_timeout=25):
     item_list = list(items)
     pool = ThreadPoolExecutor(max_workers=max_workers)
     try:
@@ -1041,6 +1031,7 @@ def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=4, batc
                 return True
             chunk = item_list[start_idx:start_idx + batch_size]
             futures = [pool.submit(worker_fn, x) for x in chunk]
+            timed_out = 0
             try:
                 for fut in as_completed(futures, timeout=min(batch_timeout, max(1.5, deadline_ts - time.monotonic()))):
                     try:
@@ -1048,8 +1039,14 @@ def run_batched_with_deadline(items, worker_fn, deadline_ts, max_workers=4, batc
                     except Exception:
                         pass
             except Exception:
+                timed_out = sum(1 for f in futures if not f.done())
                 for f in futures:
                     f.cancel()
+            if timed_out >= max(4, batch_size // 2):
+                pool.shutdown(wait=False, cancel_futures=True)
+                global _HTTP_SESSION
+                _HTTP_SESSION = _create_fresh_http_session()
+                pool = ThreadPoolExecutor(max_workers=max_workers)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     return time.monotonic() > deadline_ts
@@ -1405,7 +1402,6 @@ def audit_and_repair_existing_movies(
 ):
     valid_rows = [r for r in all_movie_rows if r.get("is_valid", True)]
 
-    # Uvijek provjeravamo sve filmove s vise verzija i sve nastavke (Epizoda IV, II, 2, 3...)
     priority_ids = set()
     priority_rows = []
     regular_rows = []
@@ -1471,7 +1467,6 @@ def audit_and_repair_existing_movies(
             mark_row_invalid(row, tmdb_id, f"  ✕ Uklonjen ne-filmski zapis: {title} ({ident})")
             return
 
-        # Provjera sukoba broja nastavka (npr. STAR WARS EPISODE V ili Holiday Special ispod Epizode IV)
         if tmdb_id > 0 and has_sequel_number_mismatch([title], base_ident, stream_url):
             mark_row_invalid(row, tmdb_id, f"  ✕ Uklonjen pogrešan nastavak/specijal pod filmom: {title} <- {os.path.basename(stream_url)} ({ident})")
             return
@@ -1570,7 +1565,7 @@ def audit_and_repair_existing_movies(
 
         arch_md = {}
         if not is_author_promoted and base_ident:
-            md_res = direct_json_get(f"https://archive.org/metadata/{base_ident}/metadata", timeout=(3, 4))
+            md_res = direct_json_get(f"https://archive.org/metadata/{base_ident}/metadata", timeout=(2.5, 4))
             arch_md = (md_res or {}).get("result") or {}
 
         details = get_tmdb_movie_details(tmdb_id) if tmdb_id > 0 else None
@@ -1639,7 +1634,7 @@ def audit_and_repair_existing_movies(
                     translated_count[0] += 1
             print(f"  🌐 Preveden naslov filma: {title} -> {details['hr_title']}", flush=True)
 
-    run_batched_with_deadline(sample_rows, inspect_movie_row, phase_deadline_ts, max_workers=4, batch_size=20, batch_timeout=30)
+    run_batched_with_deadline(sample_rows, inspect_movie_row, phase_deadline_ts, max_workers=8, batch_size=20, batch_timeout=25)
 
     for row in sample_rows:
         if not row.get("is_valid", True):
@@ -1708,7 +1703,7 @@ def audit_and_repair_existing_movies(
                 with state_lock:
                     hd_upgraded_count[0] += 1
 
-        run_batched_with_deadline(vhs_candidates, try_upgrade_vhs_row, phase_deadline_ts, max_workers=4, batch_size=10, batch_timeout=30)
+        run_batched_with_deadline(vhs_candidates, try_upgrade_vhs_row, phase_deadline_ts, max_workers=6, batch_size=10, batch_timeout=25)
 
     print(
         f"  Provjera završena: {rematched_count[0]} ispravljeno na pravi film, "
@@ -1889,7 +1884,7 @@ def mine_direct_movies_from_branches(
                 "page": page,
                 "output": "json"
             },
-            timeout=(3, 5),
+            timeout=(2.5, 4),
         )
         return (data or {}).get("response", {}).get("docs", [])
 
@@ -1929,7 +1924,7 @@ def mine_direct_movies_from_branches(
 
     random.shuffle(tasks)
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         for docs in pool.map(fetch_query_docs, tasks):
             for doc in docs:
                 ident = doc.get("identifier")
@@ -1996,7 +1991,6 @@ def mine_direct_movies_from_branches(
     total_added = [0]
     batch_num = 0
     cursor = 0
-    consecutive_high_timeouts = 0
     stats = {
         "no_tmdb_match": 0,
         "already_in_db": 0,
@@ -2155,7 +2149,7 @@ def mine_direct_movies_from_branches(
             with state_lock:
                 total_added[0] += 1
 
-    shared_pool = ThreadPoolExecutor(max_workers=4)
+    shared_pool = ThreadPoolExecutor(max_workers=12)
     try:
         while cursor < len(remaining_pool) and time.monotonic() < deadline_ts:
             batch_num += 1
@@ -2171,7 +2165,7 @@ def mine_direct_movies_from_branches(
             futures = [shared_pool.submit(process_archive_doc, entry) for entry in batch_slice]
             timed_out_cnt = 0
             try:
-                for fut in as_completed(futures, timeout=min(40, max(2.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(futures, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
                     try:
                         fut.result(timeout=1)
                     except Exception:
@@ -2194,13 +2188,12 @@ def mine_direct_movies_from_branches(
                 flush=True
             )
 
-            if timed_out_cnt >= 10:
-                consecutive_high_timeouts += 1
-                if consecutive_high_timeouts >= 2 and (deadline_ts - time.monotonic()) > 60:
-                    print("  ⏸ Privremeno usporavanje mreže/Archive.org — pauza 15s za oporavak konekcija...", flush=True)
-                    time.sleep(15)
-            else:
-                consecutive_high_timeouts = 0
+            # Ako su dretve u poolu zaglavile, odmah zamijeni pool i HTTP sesiju svjezim instancama
+            if timed_out_cnt >= 8:
+                shared_pool.shutdown(wait=False, cancel_futures=True)
+                global _HTTP_SESSION
+                _HTTP_SESSION = _create_fresh_http_session()
+                shared_pool = ThreadPoolExecutor(max_workers=12)
 
             remaining_secs = deadline_ts - time.monotonic()
             if cursor >= len(remaining_pool):
@@ -2252,7 +2245,7 @@ def sync_ex_yu_and_cult_movies(
                 "page": random.randint(1, 3),
                 "output": "json"
             },
-            timeout=(3, 5),
+            timeout=(2.5, 4),
         )
         for doc in (data or {}).get("response", {}).get("docs", []):
             ident = doc.get("identifier")
@@ -2360,7 +2353,7 @@ def sync_ex_yu_and_cult_movies(
         ex_yu_list = list(ex_yu_docs.values())[:60]
         print(f"  Provjera {len(ex_yu_list)} Ex-Yu Archive kandidata...", flush=True)
         run_batched_with_deadline(
-            ex_yu_list, process_ex_yu_doc, phase_deadline_ts, max_workers=4, batch_size=12, batch_timeout=30
+            ex_yu_list, process_ex_yu_doc, phase_deadline_ts, max_workers=8, batch_size=12, batch_timeout=25
         )
         flush_rejected_buffer(force=True)
 
@@ -2378,7 +2371,7 @@ def sync_ex_yu_and_cult_movies(
         res = direct_json_get(f"{TMDB_BASE}/search/movie", {"api_key": TMDB_API_KEY, "query": seed_title, "language": "hr-HR", "include_adult": "false"})
         return (res or {}).get("results", [])[:2]
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         for res_list in pool.map(fetch_seed, sampled_seeds):
             for m in res_list:
                 mid = int(m["id"])
@@ -2453,7 +2446,7 @@ def sync_ex_yu_and_cult_movies(
                     added_tmdb[0] += 1
 
     run_batched_with_deadline(
-        cand_items, process_tmdb_cand, phase_deadline_ts, max_workers=4, batch_size=12, batch_timeout=30
+        cand_items, process_tmdb_cand, phase_deadline_ts, max_workers=8, batch_size=12, batch_timeout=25
     )
 
     print(f"  Dodano {added_ex_yu[0]} Ex-Yu i {added_tmdb[0]} kultnih/žanrovskih filmova.", flush=True)
@@ -2487,7 +2480,7 @@ def discover_layered_multi_file_bundles(sub_layers, existing_archive_ids, deadli
                 "page": random.randint(1, 5),
                 "output": "json",
             },
-            timeout=(3, 5),
+            timeout=(2.5, 4),
         )
         for doc in (data or {}).get("response", {}).get("docs", []):
             ident = (doc.get("identifier") or "").strip()
@@ -2674,7 +2667,7 @@ def sync_multi_file_movie_bundles(
                     added_total[0] += 1
 
         timed_out = run_batched_with_deadline(
-            sorted_entries, process_bundle_entry, deadline_ts, max_workers=4, batch_size=12, batch_timeout=30
+            sorted_entries, process_bundle_entry, deadline_ts, max_workers=8, batch_size=12, batch_timeout=25
         )
         print(f"    ✓ {bundle_ident}: dodano {bundle_added[0]} filmova.", flush=True)
         if not is_pinned and not timed_out:
