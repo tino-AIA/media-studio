@@ -78,7 +78,7 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_MINE_DURATION_SECONDS = 28 * 60
+MAX_MINE_DURATION_SECONDS = 32 * 60
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
@@ -103,22 +103,28 @@ DEEP_HD_TARGET_COLLECTIONS = [
     "film_scifi",
 ]
 
-# Tehnički upiti koji pronalaze filmove po veličini i HD/4K/rip oznakama čak i kad je javni title šifriran
+# Tehnički upiti koji pronalaze filmove po veličini, boutique BluRay izdavačima i HD/4K oznakama
 HD_TECHNICAL_CLAUSES = [
     '(1080p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip)',
     '(WEB-DL OR WEBRip OR HDRip OR x265 OR HEVC OR REMUX)',
     '(x264 OR H264 OR AAC5.1 OR DTS OR TrueHD OR Atmos)',
+    '(Criterion OR Arrow OR Eureka OR "Kino Lorber" OR Imprint OR Radiance)',
+    '("Cinema Guild" OR "Disk Kino" OR BFI OR "Vinegar Syndrome" OR "Shout Factory" OR Indicator)',
+    '(Carlotta OR Capricci OR "Second Sight" OR "Twilight Time" OR "Film Movement" OR Koch)',
     '(2020 OR 2021 OR 2022 OR 2023 OR 2024 OR 2025 OR 2026)',
     '(2010 OR 2011 OR 2012 OR 2013 OR 2014 OR 2015 OR 2016 OR 2017 OR 2018 OR 2019)',
     '(2000 OR 2001 OR 2002 OR 2003 OR 2004 OR 2005 OR 2006 OR 2007 OR 2008 OR 2009)',
     '(1990 OR 1991 OR 1992 OR 1993 OR 1994 OR 1995 OR 1996 OR 1997 OR 1998 OR 1999)',
     '(1980 OR 1981 OR 1982 OR 1983 OR 1984 OR 1985 OR 1986 OR 1987 OR 1988 OR 1989)',
+    '(1970 OR 1971 OR 1972 OR 1973 OR 1974 OR 1975 OR 1976 OR 1977 OR 1978 OR 1979)',
 ]
 
 IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
 EPISODE_MARKER_RE = re.compile(
     r"(?i)(?:\b\d{1,2}x(?!264\b|265\b|480\b|540\b|576\b|720\b|1080\b)\d{2,3}\b|\bs\d{1,2}e\d{1,3}\b|\bseason\s*\d+\b|\bepisode\s*\d+\b)"
 )
+PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
+PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*1\b")
 JUNK_NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|camrip|telesync|featurette|parody|rifftrax|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|olympic|championship|"
@@ -251,10 +257,6 @@ def search_tmdb_by_filename_title(title_candidates, parsed_y):
 
 
 def extract_hidden_movie_candidates(ident, doc, videos, arch_md):
-    """
-    Izvlači IMDb ID i skrivene nazive filma iz imena same video datoteke (> 420 MB),
-    foldera unutar stavke, opisa i identifikatora — čak i kada je javni Archive title šifriran.
-    """
     meta_blob = " ".join(
         str(x) for x in [
             ident,
@@ -272,7 +274,6 @@ def extract_hidden_movie_candidates(ident, doc, videos, arch_md):
     title_candidates = []
     detected_year = 0
 
-    # 1) Prvo gledamo imena samih velikih video datoteka i njihovih nadređenih mapa
     sorted_vids = sorted(videos, key=lambda v: float(v.get("size_mb") or 0), reverse=True)
     for v in sorted_vids[:3]:
         fn = unquote(str(v.get("filename") or ""))
@@ -288,7 +289,6 @@ def extract_hidden_movie_candidates(ident, doc, videos, arch_md):
                 if not detected_year and y:
                     detected_year = y
 
-    # 2) Zatim javni naslov i identifier ako sadrže smislen tekst
     raw_title = arch_md.get("title") or doc.get("title") or ""
     if isinstance(raw_title, list):
         raw_title = raw_title[0]
@@ -314,18 +314,22 @@ def mine_hidden_hd_movies():
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     tmdb_counts = {}
     tmdb_has_mp4 = {}
+    tmdb_best_tier = {}
     for r in all_movie_rows:
         if not r.get("is_valid", True):
             continue
         mid = int(r.get("tmdb_id") or 0)
         if mid > 0:
             tmdb_counts[mid] = tmdb_counts.get(mid, 0) + 1
-            if str(r.get("stream_url") or "").lower().split("?")[0].endswith((".mp4", ".m4v")):
+            s_url = str(r.get("stream_url") or "")
+            if s_url.lower().split("?")[0].endswith((".mp4", ".m4v")):
                 tmdb_has_mp4[mid] = True
+            t_val = compute_aspect_tier(f"{r.get('archive_id') or ''} {s_url} {r.get('title') or ''}")
+            if t_val > tmdb_best_tier.get(mid, -1):
+                tmdb_best_tier[mid] = t_val
 
     print(f"  Trenutno u katalogu: {len(seen_tmdb_ids)} filmova ({sum(tmdb_counts.values())} verzija).", flush=True)
 
-    # 1. Generiranje tehničkih upita s minimalnom veličinom zapisa >= 500 MB i MP4/MKV formatom
     tasks = []
     for col in DEEP_HD_TARGET_COLLECTIONS:
         for clause in HD_TECHNICAL_CLAUSES:
@@ -336,11 +340,12 @@ def mine_hidden_hd_movies():
                 f'AND {clause} '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
-            tasks.append((q, "downloads desc", random.randint(1, 15), 80))
-            tasks.append((q, "addeddate desc", random.randint(1, 8), 80))
+            tasks.append((q, "downloads desc", random.randint(1, 35), 80))
+            tasks.append((q, "addeddate desc", random.randint(1, 15), 80))
+            tasks.append((q, "title asc", random.randint(1, 20), 80))
 
     random.shuffle(tasks)
-    tasks = tasks[:90]
+    tasks = tasks[:180]
 
     candidate_docs = {}
 
@@ -384,12 +389,11 @@ def mine_hidden_hd_movies():
         candidate_docs.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:1200]
+    )[:2400]
 
     print(f"2/2 Dubinska inspekcija metapodataka i datoteka za {len(cand_list)} HD/4K kandidata (paketi po 12)...", flush=True)
 
     added_count = [0]
-    checked_count = [0]
 
     def inspect_hd_candidate(doc):
         if time.monotonic() > deadline_ts:
@@ -399,23 +403,28 @@ def mine_hidden_hd_movies():
         if isinstance(raw_title, list):
             raw_title = raw_title[0]
 
-        with mem_lock:
-            checked_count[0] += 1
-
-        # Dohvaćamo stvarne datoteke >= 420 MB iz Archive.org stavke
         videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
         if not videos:
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
 
-        # Preskoči višedijelne TV sezone / pakete s puno zasebnih epizoda
         ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
         stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
         if ep_hits >= 2 or len(stems) > 4:
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
 
-        best = pick_best_video_file(videos)
+        # Ako stavka ima Part 1 i Part 2, preferiraj Part 1; ako ima samo Part 2/Disc 2 bez Part 1, odbaci
+        part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
+        if part1_videos:
+            best = pick_best_video_file(part1_videos)
+        else:
+            non_part2 = [v for v in videos if not PART2_ONLY_RE.search(v.get("filename") or "")]
+            if not non_part2:
+                mark_rejected(ident, raw_title, 0, existing_archive_ids)
+                return
+            best = pick_best_video_file(non_part2)
+
         if JUNK_NOISE_RE.search(best["filename"]):
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
@@ -436,10 +445,15 @@ def mine_hidden_hd_movies():
 
         mid = int(chosen_hit["id"])
         is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
+        tier = max(best.get("aspect_tier", 1), compute_aspect_tier(f"{ident} {best['filename']}"))
+
         with mem_lock:
             cnt_now = tmdb_counts.get(mid, 0)
-            if cnt_now >= 2 and not (is_mp4_only and not tmdb_has_mp4.get(mid, False) and cnt_now < 3):
-                return
+            if cnt_now >= 1:
+                needs_mp4_fb = is_mp4_only and not tmdb_has_mp4.get(mid, False)
+                upgrades_tier = tier > tmdb_best_tier.get(mid, 1)
+                if cnt_now >= 2 or (not needs_mp4_fb and not upgrades_tier):
+                    return
 
         details = get_tmdb_movie_details(mid)
         if not details or not details.get("poster_path"):
@@ -451,7 +465,6 @@ def mine_hidden_hd_movies():
             mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
             return
 
-        # Provjera trajanja (dugometražni filmovi)
         tmdb_rt = int(details.get("runtime") or 0)
         arch_rt = int(best.get("duration_mins") or 0)
         if tmdb_rt >= 65 and arch_rt > 0:
@@ -498,11 +511,18 @@ def mine_hidden_hd_movies():
             cnt_now = tmdb_counts.get(mid, 0)
             if cnt_now == 0 and norm_t and ty_key in seen_title_years:
                 return
+            if cnt_now >= 1:
+                needs_mp4_fb = is_mp4_only and not tmdb_has_mp4.get(mid, False)
+                upgrades_tier = tier > tmdb_best_tier.get(mid, 1)
+                if cnt_now >= 2 or (not needs_mp4_fb and not upgrades_tier):
+                    return
             existing_archive_ids.add(ident)
             seen_tmdb_ids.add(mid)
             tmdb_counts[mid] = cnt_now + 1
             if is_mp4_only:
                 tmdb_has_mp4[mid] = True
+            if tier > tmdb_best_tier.get(mid, -1):
+                tmdb_best_tier[mid] = tier
             if norm_t:
                 seen_title_years.add(ty_key)
 
@@ -515,7 +535,6 @@ def mine_hidden_hd_movies():
             None,
         )[:3]
 
-        tier = max(best.get("aspect_tier", 1), compute_aspect_tier(f"{ident} {best['filename']}"))
         pop_score = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (400.0 if tier == 2 else 0.0)
 
         rows = [{
@@ -537,7 +556,6 @@ def mine_hidden_hd_movies():
             "archive_runtime": arch_rt,
         }]
 
-        # Ako je glavni zapis MKV, automatski dodaj i MP4 fallback verziju ako postoji u stavci
         if not is_mp4_only:
             mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"])
             if mp4_alt and mp4_alt.get("stream_url") and f"{ident},mp4" not in existing_archive_ids:
