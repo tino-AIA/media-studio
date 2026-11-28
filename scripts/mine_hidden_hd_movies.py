@@ -92,6 +92,7 @@ TARGET_CANDIDATES_PER_RUN = 2200
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
+MAX_HD_FILE_SIZE_MB = 8500  # 8.5 GB gornji limit za glatki streaming bez REMUX gušenja
 MIN_ITEM_SIZE_BYTES = 500_000_000
 CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_monthly_v1"
 
@@ -131,7 +132,7 @@ EPISODE_MARKER_RE = re.compile(
 PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
 PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*1\b")
 JUNK_NOISE_RE = re.compile(
-    r"(?i)(?:\b(?:trailer|sample|teaser|camrip|telesync|featurette|parody|rifftrax|"
+    r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|olympic|championship|"
     r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|concert|live\s+at)\b|"
     r"making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
@@ -368,6 +369,19 @@ def extract_hidden_movie_candidates(ident, doc, videos, arch_md):
     return imdb_id, title_candidates, detected_year
 
 
+def choose_streamable_video_file(videos):
+    """Bira najbolji video <= 8.5 GB, uz prednost za nativni .mp4/.m4v spremnik."""
+    valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB]
+    if not valid_sized:
+        return None
+    mp4_vids = [v for v in valid_sized if str(v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
+    if mp4_vids:
+        best_mp4 = pick_best_video_file(mp4_vids)
+        if best_mp4:
+            return best_mp4
+    return pick_best_video_file(valid_sized)
+
+
 def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts):
     """Čita sve stranice od 1 do zadnje za zadani upit. Vraća (num_found, finished_all_pages)."""
     total_found = 0
@@ -418,7 +432,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
 def mine_hidden_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [EXHAUSTIVE HD MINER] Potpuno mjesečno rudarenje (2026 -> 2006 + po godini filma) ===", flush=True)
+    print("=== [EXHAUSTIVE HD MINER] Potpuno mjesečno rudarenje (420 MB – 8.5 GB, prednost MP4) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     existing_archive_ids.update({
@@ -491,7 +505,6 @@ def mine_hidden_hd_movies():
                 flush=True,
             )
     else:
-        # Nakon što prođe svih 252 mjeseca (2026 -> 2006), prolazi po godini samog filma (2026 -> 1990)
         all_film_years = list(range(2026, 1989, -1))
         pending_years = [y for y in all_film_years if y not in completed_film_years]
         if not pending_years:
@@ -560,13 +573,17 @@ def mine_hidden_hd_movies():
 
         part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
         if part1_videos:
-            best = pick_best_video_file(part1_videos)
+            best = choose_streamable_video_file(part1_videos)
         else:
             non_part2 = [v for v in videos if not PART2_ONLY_RE.search(v.get("filename") or "")]
             if not non_part2:
                 mark_rejected(ident, raw_title, 0, existing_archive_ids)
                 return
-            best = pick_best_video_file(non_part2)
+            best = choose_streamable_video_file(non_part2)
+
+        if not best or float(best.get("size_mb") or 0) > MAX_HD_FILE_SIZE_MB:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
 
         if JUNK_NOISE_RE.search(best["filename"]):
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
