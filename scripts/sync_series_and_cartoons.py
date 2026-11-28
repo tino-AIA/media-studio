@@ -6,11 +6,12 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import requests
 import requests.api
 
-socket.setdefaulttimeout(8)
+socket.setdefaulttimeout(6)
 
 _ORIG_SESSION_REQUEST = requests.Session.request
 _ORIG_API_REQUEST = requests.api.request
@@ -18,15 +19,15 @@ _ORIG_API_REQUEST = requests.api.request
 
 def _enforced_timeout_request(self, method, url, *args, **kwargs):
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 8):
-        kwargs["timeout"] = (4, 6)
+    if t is None or (isinstance(t, (int, float)) and t > 6):
+        kwargs["timeout"] = (3, 5)
     return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
 
 
 def _enforced_api_request(method, url, **kwargs):
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 8):
-        kwargs["timeout"] = (4, 6)
+    if t is None or (isinstance(t, (int, float)) and t > 6):
+        kwargs["timeout"] = (3, 5)
     return _ORIG_API_REQUEST(method, url, **kwargs)
 
 
@@ -56,7 +57,6 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
-    safe_get,
     state_lock,
     supabase_patch_row,
     supabase_upsert,
@@ -65,14 +65,14 @@ from sync_common import (
 )
 
 _HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=1)
+_HTTP_ADAPTER = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 _HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 if hasattr(sc, "session"):
     sc.session = _HTTP_SESSION
 
-MAX_SYNC_DURATION_SECONDS = 55 * 60
-MAX_REFRESH_SERIES_PER_RUN = 120
+MAX_SYNC_DURATION_SECONDS = 50 * 60
+MAX_REFRESH_SERIES_PER_RUN = 140
 MAX_NEW_SERIES_CANDIDATES_PER_RUN = 320
 
 # Svi TV i animirani čvorovi iz hijerarhijske karte
@@ -255,6 +255,107 @@ CLASSIC_TV_SEED_TITLES = EX_YU_TV_SEED_TITLES + [
 ]
 
 
+def direct_json_get(url, params=None, headers=None, timeout=(3, 5)):
+    """Direktan, neblokirajući HTTP GET bez čekanja na globalne rate-limit lockove."""
+    try:
+        hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        if headers:
+            hdrs.update(headers)
+        r = _HTTP_SESSION.get(url, params=params, headers=hdrs, timeout=timeout)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+
+def clean_tv_query_title(raw_title):
+    s = str(raw_title or "").strip()
+    s = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", s)
+    s = re.sub(r"(?i)\b(?:Season|Sezona|Series|Book|Part)\s*\d{1,2}(?:\s*[-–to]+\s*\d{1,2})?\b.*$", "", s)
+    s = re.sub(r"(?i)\bS\d{1,2}(?:\s*[-–to]+\s*S?\d{1,2})?\b.*$", "", s)
+    s = re.sub(r"(?i)\bComplete\s+(?:Series|Seasons?|Collection)\b.*$", "", s)
+    s = re.sub(r"\s+\d{1,2}\s*-\s*\d{1,2}\s*$", "", s)
+    s = re.sub(r"\s*[-–:]\s*(?:The|A|An)\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:The|A|An)\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def search_tmdb_tv_multi_source(seed_title):
+    cleaned = clean_tv_query_title(seed_title)
+    if len(cleaned) < 2:
+        return []
+
+    queries = [cleaned]
+    if not cleaned.lower().startswith("the "):
+        queries.append(f"The {cleaned}")
+
+    target_norm = normalize_for_exact_title_compare(cleaned)
+    matches = []
+    seen_ids = set()
+
+    for q in queries:
+        res = direct_json_get(
+            f"{TMDB_BASE}/search/tv",
+            params={"api_key": TMDB_API_KEY, "query": q, "language": "hr-HR"},
+        )
+        for idx, item in enumerate((res or {}).get("results") or []):
+            tid = item.get("id")
+            if not tid or tid in seen_ids:
+                continue
+            cand_norm = normalize_for_exact_title_compare(item.get("original_name") or item.get("name") or "")
+            if idx == 0 or (target_norm and cand_norm == target_norm):
+                seen_ids.add(tid)
+                matches.append(item)
+        if matches:
+            return matches
+
+    # Alternativni izvor 1: IMDb Suggestion API -> TMDB /find/{imdb_id}
+    slug = re.sub(r"[^a-z0-9]+", "_", cleaned.lower()).strip("_")
+    if slug:
+        first_ch = slug[0] if "a" <= slug[0] <= "z" else "x"
+        imdb_data = direct_json_get(f"https://v3.sg.media-imdb.com/suggestion/{first_ch}/{quote(slug)}.json")
+        for item in (imdb_data or {}).get("d", [])[:5]:
+            imdb_id = str(item.get("id") or "")
+            if not imdb_id.startswith("tt"):
+                continue
+            qid = str(item.get("qid") or "").lower()
+            if qid not in ("tvseries", "tvminiseries", "tvspecial", "series"):
+                continue
+            find_res = direct_json_get(
+                f"{TMDB_BASE}/find/{imdb_id}",
+                params={"api_key": TMDB_API_KEY, "external_source": "imdb_id", "language": "hr-HR"},
+            )
+            for tv_hit in (find_res or {}).get("tv_results", []):
+                tid = tv_hit.get("id")
+                if tid and tid not in seen_ids:
+                    seen_ids.add(tid)
+                    matches.append(tv_hit)
+            if matches:
+                return matches
+
+    # Alternativni izvor 2: Cinemeta (Stremio IMDb TV katalog) -> TMDB /find/{imdb_id}
+    cine_data = direct_json_get(f"https://v3-cinemeta.strem.io/catalog/series/top/search={quote(cleaned)}.json")
+    for meta in (cine_data or {}).get("metas", [])[:4]:
+        imdb_id = str(meta.get("imdb_id") or meta.get("id") or "")
+        if not imdb_id.startswith("tt"):
+            continue
+        find_res = direct_json_get(
+            f"{TMDB_BASE}/find/{imdb_id}",
+            params={"api_key": TMDB_API_KEY, "external_source": "imdb_id", "language": "hr-HR"},
+        )
+        for tv_hit in (find_res or {}).get("tv_results", []):
+            tid = tv_hit.get("id")
+            if tid and tid not in seen_ids:
+                seen_ids.add(tid)
+                matches.append(tv_hit)
+        if matches:
+            return matches
+
+    return matches
+
+
 def looks_like_english_text(text):
     if not text or len(text.strip()) < 12:
         return False
@@ -273,7 +374,7 @@ def looks_like_english_text(text):
 def ensure_croatian_overview(text, tmdb_id=0):
     cleaned = (text or "").strip()
     if not cleaned and tmdb_id:
-        en_tv = safe_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
+        en_tv = direct_json_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
         cleaned = ((en_tv or {}).get("overview") or "").strip()
     if not cleaned:
         return ""
@@ -340,6 +441,7 @@ def extract_series_core_title(raw_title):
     s = re.sub(r"[^\w\s]", " ", s.lower())
     s = re.sub(r"\s+", " ", s).strip()
     s = re.sub(r"^(the|a|an)\s+", "", s).strip()
+    s = re.sub(r"\s+(the|a|an)$", "", s).strip()
     return s
 
 
@@ -415,7 +517,7 @@ def parse_season_and_episodes(item_title, filename, total_seasons_hint=0):
 
 def fetch_tmdb_series_guide(tmdb_id, season_numbers, tv_details=None):
     if tv_details is None:
-        tv_details = safe_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "hr-HR"})
+        tv_details = direct_json_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "hr-HR"})
     if not tv_details:
         return {}, {}, 0, "", 1
 
@@ -431,8 +533,8 @@ def fetch_tmdb_series_guide(tmdb_id, season_numbers, tv_details=None):
     seasons_to_fetch = sorted({s for s in (set(season_numbers) | {1}) if 1 <= s <= num_seasons})
 
     for s_num in seasons_to_fetch:
-        hr_season = safe_get(f"{TMDB_BASE}/tv/{tmdb_id}/season/{s_num}", {"api_key": TMDB_API_KEY, "language": "hr-HR"})
-        en_season = safe_get(f"{TMDB_BASE}/tv/{tmdb_id}/season/{s_num}", {"api_key": TMDB_API_KEY, "language": "en-US"})
+        hr_season = direct_json_get(f"{TMDB_BASE}/tv/{tmdb_id}/season/{s_num}", {"api_key": TMDB_API_KEY, "language": "hr-HR"})
+        en_season = direct_json_get(f"{TMDB_BASE}/tv/{tmdb_id}/season/{s_num}", {"api_key": TMDB_API_KEY, "language": "en-US"})
 
         en_map = {}
         aired_set = set()
@@ -470,6 +572,11 @@ def fetch_tmdb_series_guide(tmdb_id, season_numbers, tv_details=None):
 
 
 def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season):
+    """
+    Vraća isključivo uzastopne 100% potpune sezone počevši od Sezone 1.
+    Ako Sezona 1 nije 100% potpuna, vraća praznu listu [].
+    Ako su Sezona 1 i 2 potpune, a Sezona 3 je djelomična, vraća samo Sezonu 1 i 2.
+    """
     s1_required = aired_eps_by_season.get(1) or set()
     if not s1_required:
         return []
@@ -541,7 +648,7 @@ def aggregate_series_from_archive(
         return []
 
     if tv_basic is None:
-        tv_basic = safe_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
+        tv_basic = direct_json_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
 
     first_air_year = extract_year_from_text((tv_basic or {}).get("first_air_date") or "")
     last_air_year = 2026 if (tv_basic or {}).get("in_production") else extract_year_from_text((tv_basic or {}).get("last_air_date") or "")
@@ -595,7 +702,7 @@ def aggregate_series_from_archive(
 
     docs_by_id = {}
     for q, rows_limit in queries:
-        data = safe_get(
+        data = direct_json_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": q,
@@ -754,8 +861,6 @@ def aggregate_series_from_archive(
             if total_expected_rt > 0 and (dur < int(total_expected_rt * 0.65) or dur > int(total_expected_rt * 1.80)):
                 continue
 
-        # Izvorna 1080p kvaliteta (MKV i MP4) ima prednost jer ExoPlayer + FFmpeg dekodira AC3/EAC3/DTS,
-        # a najbolji MP4 sprema se i kao fallback_url unutar epizode
         fn_lower = cand["filename"].lower()
         is_mp4 = fn_lower.endswith((".mp4", ".m4v"))
         aspect_bonus = cand.get("aspect_tier", 1) * 3000.0
@@ -862,19 +967,50 @@ def audit_and_restore_short_cartoons(all_movie_rows, deadline_ts):
         with state_lock:
             restored[0] += 1
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(restore_one, hidden_cartoons))
 
     print(f"  Vraćeno {restored[0]} kratkometražnih crtića u katalog.", flush=True)
 
 
 def refresh_incomplete_series(existing_series_rows, deadline_ts):
+    """
+    Nastavlja prikupljati nedostajuće epizode za sve serije:
+    1) Prioritetno obrađuje serije u pripremi (is_valid=False s prikupljenim epizodama)
+       i serije koje imaju .mkv epizode bez .mp4 fallback_url-a.
+    2) Uvijek objavljuje (is_valid=True) isključivo serije kojima je Sezona 1 100% potpuna,
+       a višu sezonu (S02, S03...) prikazuje tek kada ta konkretna sezona postane 100% potpuna.
+    """
     all_candidates = [
         r for r in existing_series_rows
         if (r.get("tmdb_id") or 0) > 0 and not str(r.get("archive_id") or "").startswith("tv_queue")
     ]
-    candidates = random.sample(all_candidates, k=min(MAX_REFRESH_SERIES_PER_RUN, len(all_candidates)))
-    print(f"2/4 Provjera jezika, sezona i opisa za uzorak od {len(candidates)}/{len(all_candidates)} postojećih serija...", flush=True)
+
+    staging_or_mkv_priority = []
+    regular_pool = []
+    for r in all_candidates:
+        eps = r.get("episodes") or []
+        is_staging = (not r.get("is_valid", True)) and len(eps) > 0
+        has_mkv_no_fb = any(
+            isinstance(e, dict)
+            and str(e.get("url") or "").lower().split("?")[0].endswith(".mkv")
+            and not e.get("fallback_url")
+            for e in eps
+        )
+        if is_staging or has_mkv_no_fb:
+            staging_or_mkv_priority.append(r)
+        else:
+            regular_pool.append(r)
+
+    priority_slice = staging_or_mkv_priority[:80]
+    remaining_slots = max(0, MAX_REFRESH_SERIES_PER_RUN - len(priority_slice))
+    candidates = priority_slice + random.sample(regular_pool, k=min(remaining_slots, len(regular_pool)))
+
+    print(
+        f"2/4 Provjera jezika, sezona i opisa za {len(candidates)}/{len(all_candidates)} serija "
+        f"(prioritetno u pripremi / MKV dopuna: {len(priority_slice)})...",
+        flush=True
+    )
     updated_count = [0]
 
     def check_and_replenish(row):
@@ -888,6 +1024,8 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
         raw_eps = row.get("episodes") or []
         existing_map = {}
         season_counts = {}
+        missing_mp4_fallback = False
+
         if not has_dub:
             for ep in raw_eps:
                 if not isinstance(ep, dict):
@@ -897,8 +1035,10 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                 if s > 0 and e > 0 and ep.get("url"):
                     existing_map[(s, e)] = ep
                     season_counts[s] = season_counts.get(s, 0) + 1
+                    if str(ep.get("url") or "").lower().split("?")[0].endswith(".mkv") and not ep.get("fallback_url"):
+                        missing_mp4_fallback = True
 
-        tv_basic = safe_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
+        tv_basic = direct_json_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
         if not tv_basic:
             return None
 
@@ -926,7 +1066,7 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                 missing_seasons.append(s_no)
 
         merged_map = dict(existing_map)
-        if has_dub or missing_seasons:
+        if has_dub or missing_seasons or missing_mp4_fallback:
             fresh_episodes = aggregate_series_from_archive(
                 tmdb_id,
                 orig_name,
@@ -937,8 +1077,13 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             )
             for ep in fresh_episodes:
                 key = (int(ep["season"]), int(ep["episode"]))
-                if key not in merged_map and verify_stream_url_playable(ep["url"]):
-                    merged_map[key] = ep
+                if key not in merged_map:
+                    if verify_stream_url_playable(ep["url"]):
+                        merged_map[key] = ep
+                elif ep.get("fallback_url") and not merged_map[key].get("fallback_url"):
+                    updated_ep = dict(merged_map[key])
+                    updated_ep["fallback_url"] = ep["fallback_url"]
+                    merged_map[key] = updated_ep
 
         seasons_to_validate = sorted({s for (s, _) in merged_map.keys()} | {1})
         _, aired_eps_by_season, _, _, _ = fetch_tmdb_series_guide(tmdb_id, seasons_to_validate)
@@ -949,22 +1094,41 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                 return f"  ↻ Ažuriran opis/metapodaci serije: {desired_title}"
             return None
 
-        all_candidate_eps = [
+        all_collected_eps = [
             merged_map[k]
             for k in sorted(merged_map.keys(), key=lambda item: (item[0], item[1]))
         ]
-        valid_consecutive_eps = filter_consecutive_complete_seasons(all_candidate_eps, aired_eps_by_season)
+        # U aplikaciji se prikazuju iskljucivo uzastopne 100% potpune sezone (od S01 nadalje)
+        valid_consecutive_eps = filter_consecutive_complete_seasons(all_collected_eps, aired_eps_by_season)
 
         if not valid_consecutive_eps:
-            if row.get("is_valid", True) or meta_patch:
+            # Sezona 1 jos nije potpuna: zadrzi prikupljene epizode u bazi (is_valid=False) za sljedece runove!
+            old_count = len(raw_eps)
+            new_count = len(all_collected_eps)
+            if row.get("is_valid", True) or new_count > old_count or meta_patch:
                 patch_payload = dict(meta_patch)
+                patch_payload["episodes"] = all_collected_eps
+                if all_collected_eps:
+                    patch_payload["stream_url"] = all_collected_eps[0]["url"]
                 patch_payload["is_valid"] = False
                 supabase_patch_row("catalog_items", row["id"], patch_payload)
-                return f"  ✕ Skrivena nepotpuna serija (nedostaje cijela 1. sezona): {desired_title}"
+                if new_count > old_count:
+                    with state_lock:
+                        updated_count[0] += 1
+                    s1_need = len(aired_eps_by_season.get(1) or set())
+                    return f"  ⏳ Nadopunjena serija u pripremi: {desired_title} ({new_count}/{s1_need} ep. za S01 — čeka kompletiranje)"
+                if row.get("is_valid", True):
+                    return f"  ✕ Skrivena nepotpuna serija (nedostaje cijela 1. sezona): {desired_title}"
             return None
 
-        old_sig = [(int(e.get("season") or 0), int(e.get("episode") or 0), str(e.get("url") or "")) for e in raw_eps if isinstance(e, dict)]
-        new_sig = [(int(e["season"]), int(e["episode"]), str(e.get("url") or "")) for e in valid_consecutive_eps]
+        old_sig = [
+            (int(e.get("season") or 0), int(e.get("episode") or 0), str(e.get("url") or ""), str(e.get("fallback_url") or ""))
+            for e in raw_eps if isinstance(e, dict)
+        ]
+        new_sig = [
+            (int(e["season"]), int(e["episode"]), str(e.get("url") or ""), str(e.get("fallback_url") or ""))
+            for e in valid_consecutive_eps
+        ]
         was_invalid = not row.get("is_valid", True)
 
         if was_invalid or old_sig != new_sig or meta_patch:
@@ -976,16 +1140,20 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             supabase_patch_row("catalog_items", row["id"], patch_payload)
             with state_lock:
                 updated_count[0] += 1
-            return f"  ↻ Ažurirana serija: {desired_title} ({len(valid_consecutive_eps)} ep. / {seasons_now} kompletnih sez.)"
+            prefix_tag = "  + Objavljena kompletirana serija:" if was_invalid else "  ↻ Ažurirana serija:"
+            return f"{prefix_tag} {desired_title} ({len(valid_consecutive_eps)} ep. / {seasons_now} kompletnih sez.)"
 
         return None
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         futures = [pool.submit(check_and_replenish, r) for r in candidates]
         for fut in as_completed(futures):
-            msg = fut.result()
-            if msg:
-                print(msg, flush=True)
+            try:
+                msg = fut.result()
+                if msg:
+                    print(msg, flush=True)
+            except Exception:
+                pass
 
     print(f"  Ažurirano ukupno {updated_count[0]} postojećih serija.", flush=True)
 
@@ -1017,7 +1185,7 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
         else:
             query = f'title:"{cartoon_query}" AND mediatype:movies AND (subject:animation OR subject:cartoon OR {col_clause}) AND -subject:trailer'
 
-        data = safe_get(
+        data = direct_json_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": query,
@@ -1035,7 +1203,7 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
     for short_col in ["more_animation", "vintage_cartoons", "classic_cartoons", "saturdaymorningcartoons"]:
         if time.monotonic() > deadline_ts:
             break
-        data = safe_get(
+        data = direct_json_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": f"collection:{short_col} AND mediatype:movies AND -subject:trailer",
@@ -1155,7 +1323,7 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
             existing_archive_ids.add(f"{ident},mp4")
             added_counter[0] += 1
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(process_short_doc, candidate_docs.values()))
 
     print(f"  Dodano {added_counter[0]} novih Disney, Ex-Yu i klasičnih crtića.", flush=True)
@@ -1181,15 +1349,12 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
     candidate_shows = {}
     priority_ids = set()
 
-    def fetch_tv_seeds_all_versions(seed_title):
-        res = safe_get(f"{TMDB_BASE}/search/tv", {"api_key": TMDB_API_KEY, "query": seed_title, "language": "hr-HR"})
-        target_norm = normalize_for_exact_title_compare(seed_title)
-        matches = []
-        for idx, item in enumerate((res or {}).get("results") or []):
-            cand_norm = normalize_for_exact_title_compare(item.get("original_name") or item.get("name") or "")
-            if idx == 0 or (target_norm and cand_norm == target_norm):
-                matches.append(item)
-        return matches
+    # Sve serije koje su vec u bazi (bilo objavljene is_valid=True, bilo u pripremi is_valid=False)
+    known_db_tmdb_ids = {
+        int(r.get("tmdb_id") or 0)
+        for r in (existing_series_rows or [])
+        if int(r.get("tmdb_id") or 0) > 0
+    }
 
     queued_cores, queued_row_ids = pop_queued_series_from_movies(existing_series_rows or [])
     if queued_cores:
@@ -1198,12 +1363,13 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             f"{', '.join(list(queued_cores.values())[:10])}",
             flush=True
         )
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            for hits in pool.map(fetch_tv_seeds_all_versions, list(queued_cores.keys())):
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for hits in pool.map(search_tmdb_tv_multi_source, list(queued_cores.keys())):
                 for hit in hits:
-                    if hit and hit["id"] not in seen_tmdb_series:
-                        candidate_shows[hit["id"]] = hit
-                        priority_ids.add(hit["id"])
+                    tid = hit.get("id")
+                    if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids:
+                        candidate_shows[tid] = hit
+                        priority_ids.add(tid)
         for q_id in queued_row_ids:
             supabase_patch_row("catalog_items", q_id, {"archive_id": f"tv_queue_done:{q_id}"})
 
@@ -1218,7 +1384,7 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
 
         pages_to_check = list(range(1, max_pages + 1)) + [random.randint(max_pages + 1, max_pages + 6)]
         for page in pages_to_check:
-            data = safe_get(
+            data = direct_json_get(
                 "https://archive.org/advancedsearch.php",
                 params={
                     "q": query,
@@ -1242,31 +1408,34 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
 
     print(f"  Otkriveno {len(discovered_cores)} jedinstvenih TV/anime naslova u Archive.org granama.", flush=True)
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for hits in pool.map(fetch_tv_seeds_all_versions, list(discovered_cores.keys())[:250]):
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for hits in pool.map(search_tmdb_tv_multi_source, list(discovered_cores.keys())[:250]):
             for hit in hits:
-                if hit and hit["id"] not in seen_tmdb_series:
-                    candidate_shows[hit["id"]] = hit
-                    priority_ids.add(hit["id"])
+                tid = hit.get("id")
+                if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids:
+                    candidate_shows[tid] = hit
+                    priority_ids.add(tid)
 
     sampled_tv_seeds = random.sample(CLASSIC_TV_SEED_TITLES, k=min(120, len(CLASSIC_TV_SEED_TITLES)))
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for hits in pool.map(fetch_tv_seeds_all_versions, sampled_tv_seeds):
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for hits in pool.map(search_tmdb_tv_multi_source, sampled_tv_seeds):
             for hit in hits:
-                if hit and hit["id"] not in seen_tmdb_series:
-                    candidate_shows[hit["id"]] = hit
-                    priority_ids.add(hit["id"])
+                tid = hit.get("id")
+                if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids:
+                    candidate_shows[tid] = hit
+                    priority_ids.add(tid)
 
     for endpoint in ["tv/popular", "tv/top_rated"]:
         page = random.randint(1, 6)
-        data = safe_get(f"{TMDB_BASE}/{endpoint}", {"api_key": TMDB_API_KEY, "language": "hr-HR", "page": page})
+        data = direct_json_get(f"{TMDB_BASE}/{endpoint}", {"api_key": TMDB_API_KEY, "language": "hr-HR", "page": page})
         for s in (data or {}).get("results", []):
-            if s["id"] not in seen_tmdb_series and s["id"] not in candidate_shows:
-                candidate_shows[s["id"]] = s
+            tid = s.get("id")
+            if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids and tid not in candidate_shows:
+                candidate_shows[tid] = s
 
     for tv_genre in random.sample(TMDB_TV_DISCOVER_GENRE_IDS, k=5):
         page = random.randint(1, 4)
-        data = safe_get(
+        data = direct_json_get(
             f"{TMDB_BASE}/discover/tv",
             {
                 "api_key": TMDB_API_KEY,
@@ -1280,8 +1449,9 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             }
         )
         for s in (data or {}).get("results", []):
-            if s["id"] not in seen_tmdb_series and s["id"] not in candidate_shows:
-                candidate_shows[s["id"]] = s
+            tid = s.get("id")
+            if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids and tid not in candidate_shows:
+                candidate_shows[tid] = s
 
     ordered_candidates = sorted(
         candidate_shows.items(),
@@ -1296,6 +1466,7 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
 
     checked_counter = [0]
     added_series_counter = [0]
+    staged_series_counter = [0]
     time_limit_notified = [False]
     stats = {
         "no_archive_match": 0,
@@ -1321,8 +1492,12 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             checked_counter[0] += 1
             c_now = checked_counter[0]
             if c_now % 50 == 0:
-                print(f"  ... Provjereno {c_now}/{total_candidates} kandidata (dodano {added_series_counter[0]} serija)...", flush=True)
-            if tv_id in seen_tmdb_series:
+                print(
+                    f"  ... Provjereno {c_now}/{total_candidates} kandidata "
+                    f"(objavljeno {added_series_counter[0]}, u pripremi {staged_series_counter[0]})...",
+                    flush=True
+                )
+            if tv_id in seen_tmdb_series or tv_id in known_db_tmdb_ids:
                 return None
 
         orig_name = s.get("original_name") or s.get("name") or ""
@@ -1337,26 +1512,45 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
         first_air = s.get("first_air_date") or ""
         year = int(first_air[:4]) if len(first_air) >= 4 and first_air[:4].isdigit() else 0
 
+        # Prvo prikupljamo sve raspolozive epizode (require_complete_s1=False) kako bismo ih sacuvali
+        # cak i ako S01 jos nije 100% potpuna
         reason_holder = ["no_archive_match"]
-        episodes = aggregate_series_from_archive(
-            tv_id, orig_name, hr_name, require_complete_s1=True, reject_reason_out=reason_holder
+        all_found_episodes = aggregate_series_from_archive(
+            tv_id, orig_name, hr_name, require_complete_s1=False, reject_reason_out=reason_holder
         )
-        if not episodes:
+        if not all_found_episodes:
             inc_stat(reason_holder[0])
             return None
 
-        with state_lock:
-            if tv_id in seen_tmdb_series:
-                return None
-            seen_tmdb_series.add(tv_id)
-            added_series_counter[0] += 1
+        seasons_found_set = {int(ep["season"]) for ep in all_found_episodes}
+        _, aired_eps_by_season, _, overview_hr, _ = fetch_tmdb_series_guide(tv_id, seasons_found_set)
+        if not aired_eps_by_season or 1 not in aired_eps_by_season:
+            inc_stat("no_archive_match")
+            return None
 
-        overview_hr = ensure_croatian_overview(overview, tmdb_id=tv_id)
+        # Filtriramo iskljucivo uzastopne 100% potpune sezone pocevsi od S01
+        valid_consecutive_eps = filter_consecutive_complete_seasons(all_found_episodes, aired_eps_by_season)
+        is_ready_to_publish = len(valid_consecutive_eps) > 0
+
+        with state_lock:
+            if tv_id in seen_tmdb_series or tv_id in known_db_tmdb_ids:
+                return None
+            known_db_tmdb_ids.add(tv_id)
+            if is_ready_to_publish:
+                seen_tmdb_series.add(tv_id)
+                added_series_counter[0] += 1
+            else:
+                staged_series_counter[0] += 1
+                stats["incomplete_s1"] += 1
+
+        if not overview_hr:
+            overview_hr = ensure_croatian_overview(overview, tmdb_id=tv_id)
 
         g_ids = s.get("genre_ids", [])
         genres = determine_tv_primary_genres(g_ids, orig_name, hr_name)
-        seasons_found = len({ep["season"] for ep in episodes})
         final_title = format_series_display_title(hr_name, orig_name, year)
+
+        episodes_to_store = valid_consecutive_eps if is_ready_to_publish else all_found_episodes
 
         row = {
             "archive_id": f"tmdb-tv-{tv_id}",
@@ -1366,29 +1560,38 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             "genres": genres,
             "release_year": year,
             "rating": round(float(s.get("vote_average") or 0.0), 1),
-            "popularity_score": float(s.get("popularity") or 10.0) * 100.0 + (len(episodes) * 15),
+            "popularity_score": float(s.get("popularity") or 10.0) * 100.0 + (len(episodes_to_store) * 15),
             "description_hr": overview_hr,
             "poster_url": f"{TMDB_IMG_POSTER}{s['poster_path']}" if s.get("poster_path") else "",
             "backdrop_url": f"{TMDB_IMG_BACKDROP}{s['backdrop_path']}" if s.get("backdrop_path") else "",
-            "stream_url": episodes[0]["url"],
-            "episodes": episodes,
-            "is_featured": float(s.get("vote_average") or 0) >= 8.0 and "Animirane serije" not in genres,
-            "is_valid": True,
+            "stream_url": episodes_to_store[0]["url"],
+            "episodes": episodes_to_store,
+            "is_featured": is_ready_to_publish and float(s.get("vote_average") or 0) >= 8.0 and "Animirane serije" not in genres,
+            "is_valid": is_ready_to_publish,
             "tmdb_runtime": 0,
             "archive_runtime": 0
         }
         supabase_upsert("catalog_items", [row], "archive_id")
-        return f"  + Serija: {row['title']} ({seasons_found} kompletnih sez. / {len(episodes)} ep.) -> {genres[0]}"
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+        if is_ready_to_publish:
+            seasons_found = len({ep["season"] for ep in valid_consecutive_eps})
+            return f"  + Serija: {row['title']} ({seasons_found} kompletnih sez. / {len(valid_consecutive_eps)} ep.) -> {genres[0]}"
+        else:
+            s1_need = len(aired_eps_by_season.get(1) or set())
+            return f"  ⏳ U pripremi (čeka kompletnu S01): {row['title']} (prikupljeno {len(all_found_episodes)} ep. / S01 treba {s1_need})"
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
         futures = [pool.submit(process_series, item) for item in ordered_candidates]
         for fut in as_completed(futures):
-            msg = fut.result()
-            if msg:
-                print(msg, flush=True)
+            try:
+                msg = fut.result()
+                if msg:
+                    print(msg, flush=True)
+            except Exception:
+                pass
 
     print(
-        f"  Dodano {added_series_counter[0]} novih serija "
+        f"  Objavljeno {added_series_counter[0]} novih kompletnih serija, spremljeno {staged_series_counter[0]} u bazen pripreme "
         f"(bez zapisa na Archive.org: {stats['no_archive_match']}, nepotpuna 1. sezona: {stats['incomplete_s1']}, "
         f"nedostupan stream: {stats['unplayable_stream']}).",
         flush=True
@@ -1412,3 +1615,6 @@ def run_series_and_cartoons_sync():
 
 if __name__ == "__main__":
     run_series_and_cartoons_sync()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
