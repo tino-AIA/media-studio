@@ -1,0 +1,472 @@
+import os
+import re
+import socket
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import unquote
+
+import requests
+import requests.api
+
+socket.setdefaulttimeout(15)
+
+_ORIG_SESSION_REQUEST = requests.Session.request
+_ORIG_API_REQUEST = requests.api.request
+
+
+def _enforced_timeout_request(self, method, url, *args, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
+    return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+
+
+def _enforced_api_request(method, url, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
+    return _ORIG_API_REQUEST(method, url, **kwargs)
+
+
+requests.Session.request = _enforced_timeout_request
+requests.api.request = _enforced_api_request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import sync_common as sc
+from sync_common import (
+    TMDB_API_KEY,
+    TMDB_BASE,
+    TMDB_IMG_BACKDROP,
+    TMDB_IMG_POSTER,
+    compute_true_quality_score,
+    determine_primary_genres,
+    extract_year_from_text,
+    fetch_existing_catalog_state,
+    get_archive_item_details,
+    get_tmdb_movie_details,
+    has_sequel_number_mismatch,
+    is_foreign_dub_without_english,
+    is_future_release,
+    normalize_for_exact_title_compare,
+    pick_best_mp4_alternative,
+    pick_best_video_file,
+    safe_get,
+    supabase_upsert,
+    validate_movie_match,
+    verify_stream_url_playable,
+)
+from sync_franchises import (
+    CURATED_FRANCHISES,
+    EXTRA_FRANCHISE_TMDB_IDS,
+    is_live_action_feature,
+    run_franchises_sync,
+)
+
+mem_lock = threading.RLock()
+
+MAX_MINE_DURATION_SECONDS = 25 * 60
+MIN_HD_FILE_SIZE_MB = 420
+MAX_HD_FILE_SIZE_MB = 8500
+MIN_ITEM_SIZE_BYTES = 450_000_000
+
+PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
+PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*1\b")
+EPISODE_MARKER_RE = re.compile(
+    r"(?i)(?:\b\d{1,2}x(?!264\b|265\b|480\b|540\b|576\b|720\b|1080\b)\d{2,3}\b|\bs\d{1,2}e\d{1,3}\b|\bseason\s*\d+\b|\bepisode\s*\d+\b)"
+)
+JUNK_NOISE_RE = re.compile(
+    r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
+    r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|podcast|vlog|karaoke|review|reaction|recap)\b|"
+    r"making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
+)
+EXPLICIT_DUB_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:lat|latino|castellano|doblado|espanol|español|audio[\s._-]*esp|"
+    r"dublado|vff|vfq|truefrench|italian[\s._-]*dub|german[\s._-]*dub|russian[\s._-]*dub|"
+    r"hindi[\s._-]*dub|lektor|dubbed)(?:$|[\s._)\]-])"
+)
+FOREIGN_TAG_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:esp|spa|spanish|french|fra|fre|italian|ita|german|ger|deu|deutsch|"
+    r"russian|rus|portuguese|por|pt[\s._-]*br|hindi|hin|tamil|telugu|turkish|tur|arabic|ara|"
+    r"polish|pol|pl|dutch|nld|swedish|swe|korean|kor|japanese|jap|jpn|chinese|chi|mandarin|cantonese)(?:$|[\s._)\]-])"
+)
+ENGLISH_OR_DUAL_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:eng|english|dual|dual[\s._-]*audio|multi|multi[\s._-]*audio|vostfr|ensub|ensubbed|subbed|subs|subtitles)(?:$|[\s._)\]-])"
+)
+
+
+def has_non_original_dub(arch_md, ident, filename, raw_title, orig_lang):
+    if is_foreign_dub_without_english(arch_md, ident, filename, orig_lang):
+        return True
+    fn_clean = unquote(str(filename or ""))
+    combined = f"{ident} {fn_clean} {raw_title}"
+    lang_norm = (orig_lang or "").lower()
+
+    if EXPLICIT_DUB_RE.search(combined) and not re.search(r"(?i)\b(?:dual|multi)\b", combined):
+        return True
+    if lang_norm == "en":
+        if FOREIGN_TAG_RE.search(combined) and not ENGLISH_OR_DUAL_RE.search(combined):
+            return True
+    elif lang_norm:
+        if lang_norm != "pl" and re.search(r"(?i)(?:^|[\s._(\[-])(?:pl|pol|polish)(?:$|[\s._)\]-])", combined):
+            if not ENGLISH_OR_DUAL_RE.search(combined):
+                return True
+        if lang_norm != "es" and re.search(r"(?i)(?:^|[\s._(\[-])(?:esp|spa|spanish|lat)(?:$|[\s._)\]-])", combined):
+            if not ENGLISH_OR_DUAL_RE.search(combined):
+                return True
+    return False
+
+
+def choose_streamable_video(videos):
+    valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB]
+    if not valid_sized:
+        return None
+    mp4_vids = [v for v in valid_sized if str(v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
+    if mp4_vids:
+        best_mp4 = pick_best_video_file(mp4_vids)
+        if best_mp4:
+            return best_mp4
+    return pick_best_video_file(valid_sized)
+
+
+def fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts):
+    """Prikuplja sve nedostajuće igrane dijelove iz svih kuriranih franšiza."""
+    unique_cids = []
+    seen_cids = set()
+    franchise_label_by_cid = {}
+    for cid, cname, _ in CURATED_FRANCHISES:
+        if cid not in seen_cids:
+            seen_cids.add(cid)
+            unique_cids.append(cid)
+            franchise_label_by_cid[cid] = cname
+
+    missing_targets = []
+    seen_target_mids = set()
+
+    def load_collection_parts(cid):
+        if time.monotonic() > deadline_ts:
+            return cid, []
+        data = safe_get(
+            f"{TMDB_BASE}/collection/{cid}",
+            {"api_key": TMDB_API_KEY, "language": "en-US"},
+        )
+        parts = (data or {}).get("parts") or []
+        mids = []
+        for p in parts:
+            if not is_future_release(p.get("release_date") or ""):
+                mids.append(int(p.get("id") or 0))
+        for em in EXTRA_FRANCHISE_TMDB_IDS.get(cid, []):
+            if em not in mids:
+                mids.append(em)
+        return cid, [m for m in mids if m > 0]
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for cid, mids in pool.map(load_collection_parts, unique_cids):
+            fname = franchise_label_by_cid.get(cid, f"Collection:{cid}")
+            for mid in mids:
+                if mid not in seen_tmdb_ids and mid not in seen_target_mids:
+                    seen_target_mids.add(mid)
+                    missing_targets.append((fname, mid))
+
+    return missing_targets
+
+
+def search_archive_candidates_for_movie(details, imdb_id):
+    """Traži kandidate na Archive.org-u po IMDb ID-u, izvornom naslovu i engleskom naslovu."""
+    rel_year = extract_year_from_text(details.get("release_date") or "")
+    orig_t = (details.get("orig_title") or "").strip()
+    en_t = (details.get("en_title") or "").strip()
+
+    queries = []
+    if imdb_id:
+        queries.append(
+            f'mediatype:movies AND "{imdb_id}" AND format:("MPEG4" OR "Matroska") '
+            f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] AND -subject:trailer'
+        )
+
+    title_variants = []
+    for t in (orig_t, en_t):
+        cleaned = re.sub(r"[^\w\s:'\-&]", " ", t).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if len(cleaned) >= 2 and cleaned.lower() not in {x.lower() for x in title_variants}:
+            title_variants.append(cleaned)
+
+    for tv in title_variants[:2]:
+        year_filter = f" AND year:[{rel_year - 1} TO {rel_year + 1}]" if rel_year > 0 else ""
+        queries.append(
+            f'mediatype:movies AND title:"{tv}"{year_filter} '
+            f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+            f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
+        )
+        if rel_year > 0:
+            queries.append(
+                f'mediatype:movies AND "{tv}" AND "{rel_year}" '
+                f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+                f'AND -subject:trailer AND -subject:news'
+            )
+
+    docs_by_ident = {}
+    for q in queries[:4]:
+        data = safe_get(
+            "https://archive.org/advancedsearch.php",
+            params={
+                "q": q,
+                "fl[]": ["identifier", "title", "year", "downloads", "subject"],
+                "sort[]": "downloads desc",
+                "rows": 12,
+                "output": "json",
+            },
+        )
+        for doc in (data or {}).get("response", {}).get("docs", []):
+            ident = (doc.get("identifier") or "").strip()
+            if ident and ident not in docs_by_ident:
+                docs_by_ident[ident] = doc
+
+    return sorted(
+        docs_by_ident.values(),
+        key=lambda d: float(d.get("downloads") or 0),
+        reverse=True,
+    )[:15]
+
+
+def mine_franchises():
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
+    print("=== [FRANCHISE MINER] Ciljano rudarenje nedostajućih dijelova iz 100 igranih franšiza ===", flush=True)
+
+    existing_archive_ids, seen_tmdb_ids, seen_title_years, _ = fetch_existing_catalog_state("movie")
+    missing_targets = fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts - 300)
+
+    print(
+        f"  Aktivnih filmova u bazi: {len(seen_tmdb_ids)} | "
+        f"Pronađeno {len(missing_targets)} nedostajućih nastavaka za pretragu.",
+        flush=True,
+    )
+
+    added_count = [0]
+
+    def mine_single_sequel(idx_target):
+        idx, (franchise_name, mid) = idx_target
+        if time.monotonic() > deadline_ts:
+            return
+
+        details = get_tmdb_movie_details(mid)
+        if not details or not details.get("poster_path"):
+            return
+        if not is_live_action_feature(details):
+            return
+        if is_future_release(details.get("release_date") or ""):
+            return
+
+        rel_year = extract_year_from_text(details.get("release_date") or "")
+        ext_data = safe_get(f"{TMDB_BASE}/movie/{mid}/external_ids", {"api_key": TMDB_API_KEY})
+        imdb_id = str((ext_data or {}).get("imdb_id") or "").strip().lower()
+
+        candidate_docs = search_archive_candidates_for_movie(details, imdb_id)
+        if not candidate_docs:
+            return
+
+        expected_titles = list({
+            details.get("orig_title") or "",
+            details.get("hr_title") or "",
+            details.get("en_title") or "",
+        } - {""})
+
+        best_candidate_bundle = None
+
+        for doc in candidate_docs:
+            if time.monotonic() > deadline_ts:
+                break
+            ident = doc.get("identifier") or ""
+            if not ident or ident in existing_archive_ids:
+                continue
+            if ident.lower().startswith(("youtube-", "yt-")):
+                continue
+
+            raw_title = doc.get("title") or ident
+            if isinstance(raw_title, list):
+                raw_title = raw_title[0]
+
+            blob = f"{ident} {raw_title} {doc.get('subject') or ''}"
+            if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob) or EXPLICIT_DUB_RE.search(blob):
+                continue
+
+            videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
+            if not videos:
+                continue
+
+            ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
+            stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
+            if ep_hits >= 2 or len(stems) > 4:
+                continue
+
+            part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
+            if part1_videos:
+                best = choose_streamable_video(part1_videos)
+            else:
+                non_part2 = [v for v in videos if not PART2_ONLY_RE.search(v.get("filename") or "")]
+                best = choose_streamable_video(non_part2) if non_part2 else None
+
+            if not best or float(best.get("size_mb") or 0) > MAX_HD_FILE_SIZE_MB:
+                continue
+            if JUNK_NOISE_RE.search(best["filename"]):
+                continue
+
+            arch_rt = int(best.get("duration_mins") or 0)
+            tmdb_rt = int(details.get("runtime") or 0)
+            if tmdb_rt >= 65 and arch_rt > 0:
+                if not (int(tmdb_rt * 0.78) <= arch_rt <= int(tmdb_rt * 1.28)):
+                    continue
+
+            if has_sequel_number_mismatch(expected_titles, ident, best["filename"], str(raw_title)):
+                continue
+
+            ok, _ = validate_movie_match(
+                ident,
+                arch_md,
+                arch_rt,
+                details,
+                expected_titles,
+                rel_year,
+                require_credits=True,
+                chosen_filename=best["filename"],
+                chosen_size_mb=best["size_mb"],
+            )
+            if not ok:
+                continue
+
+            if has_non_original_dub(arch_md, ident, best["filename"], str(raw_title), details.get("original_language", "")):
+                continue
+
+            if not verify_stream_url_playable(best["stream_url"]):
+                continue
+
+            q_score = best.get("quality_score") or compute_true_quality_score(
+                best["filename"],
+                best.get("size_mb", 0),
+                arch_rt,
+                best.get("width", 0),
+                best.get("height", 0),
+                best.get("is_derivative", False),
+            )
+            is_mp4 = 1 if best["filename"].lower().endswith((".mp4", ".m4v")) else 0
+            rank_key = (is_mp4, q_score, float(best.get("size_mb") or 0))
+
+            if best_candidate_bundle is None or rank_key > best_candidate_bundle[0]:
+                best_candidate_bundle = (rank_key, ident, best, videos, q_score, arch_rt)
+                if is_mp4 == 1 and q_score >= 75:
+                    break
+
+        if best_candidate_bundle is None:
+            return
+
+        _, ident, best, videos, q_score, arch_rt = best_candidate_bundle
+        norm_t = normalize_for_exact_title_compare(details["hr_title"])
+        ty_key = (norm_t, rel_year)
+
+        with mem_lock:
+            if ident in existing_archive_ids or mid in seen_tmdb_ids:
+                return
+            existing_archive_ids.add(ident)
+            seen_tmdb_ids.add(mid)
+            if norm_t:
+                seen_title_years.add(ty_key)
+
+        genres = determine_primary_genres(
+            details["genre_ids"],
+            details["companies"],
+            details["orig_title"],
+            details["hr_title"],
+            details["overview_hr"],
+            None,
+        )[:3]
+
+        tmdb_rt = int(details.get("runtime") or 0)
+        pop_score = max(float(details["popularity"]) * 100.0, 2800.0) + (rel_year * 2) + (q_score * 10.0)
+        is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
+
+        rows = [{
+            "archive_id": ident,
+            "tmdb_id": mid,
+            "title": details["hr_title"],
+            "media_type": "movie",
+            "genres": genres,
+            "release_year": rel_year,
+            "rating": round(details["vote_average"], 1),
+            "popularity_score": pop_score,
+            "description_hr": details["overview_hr"],
+            "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+            "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+            "stream_url": best["stream_url"],
+            "is_featured": details["vote_average"] >= 7.8,
+            "is_valid": True,
+            "tmdb_runtime": tmdb_rt,
+            "archive_runtime": arch_rt,
+        }]
+
+        if not is_mp4_only:
+            mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"])
+            if mp4_alt and mp4_alt.get("stream_url") and f"{ident},mp4" not in existing_archive_ids:
+                with mem_lock:
+                    existing_archive_ids.add(f"{ident},mp4")
+                alt_q = mp4_alt.get("quality_score") or max(10, q_score - 5)
+                rows.append({
+                    "archive_id": f"{ident},mp4",
+                    "tmdb_id": mid,
+                    "title": details["hr_title"],
+                    "media_type": "movie",
+                    "genres": genres,
+                    "release_year": rel_year,
+                    "rating": round(details["vote_average"], 1),
+                    "popularity_score": pop_score - 50.0,
+                    "description_hr": details["overview_hr"],
+                    "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+                    "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+                    "stream_url": mp4_alt["stream_url"],
+                    "is_featured": False,
+                    "is_valid": True,
+                    "tmdb_runtime": tmdb_rt,
+                    "archive_runtime": mp4_alt.get("duration_mins") or arch_rt,
+                })
+
+        supabase_upsert("catalog_items", rows, "archive_id")
+        with mem_lock:
+            added_count[0] += 1
+        res_lbl = f"{best['height']}p" if best.get("height") else "SD/HD"
+        print(
+            f"  + [{franchise_name} | {int(best['size_mb'])}MB | {res_lbl} | Q:{q_score}] "
+            f"{details['hr_title']} ({rel_year}) [{os.path.basename(best['filename'])}]",
+            flush=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        futures = [pool.submit(mine_single_sequel, item) for item in enumerate(missing_targets, start=1)]
+        for fut in as_completed(futures):
+            try:
+                fut.result()
+            except Exception:
+                pass
+
+    elapsed = (time.monotonic() - start_ts) / 60.0
+    print(
+        f"=== [FRANCHISE MINER] Završeno rudarenje za {elapsed:.1f} min! Pronađeno {added_count[0]} novih dijelova franšiza. ===",
+        flush=True,
+    )
+
+    # Odmah osvježavamo tablice franchises i franchise_movies u Supabaseu
+    run_franchises_sync()
+
+
+if __name__ == "__main__":
+    mine_franchises()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
