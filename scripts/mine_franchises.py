@@ -75,7 +75,8 @@ mem_lock = threading.RLock()
 
 MAX_MINE_DURATION_SECONDS = 30 * 60
 MIN_HD_FILE_SIZE_MB = 380
-MAX_HD_FILE_SIZE_MB = 8500
+DEFAULT_MAX_FILE_SIZE_MB = 12000
+EPIC_MAX_FILE_SIZE_MB = 38000
 MIN_ITEM_SIZE_BYTES = 400_000_000
 
 PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
@@ -85,8 +86,9 @@ EPISODE_MARKER_RE = re.compile(
 )
 JUNK_NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
-    r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|podcast|vlog|karaoke|review|reaction|recap)\b|"
-    r"making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
+    r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|podcast|vlog|karaoke|review|reaction|recap|"
+    r"appendices|book[\s._-]*edit|fan[\s._-]*edit)\b|"
+    r"making[\s._-]+of|making[\s._-]+off|behind[\s._-]+the[\s._-]+scenes)"
 )
 EXPLICIT_DUB_RE = re.compile(
     r"(?i)(?:^|[\s._(\[-])(?:lat|latino|castellano|doblado|espanol|español|audio[\s._-]*esp|"
@@ -96,11 +98,12 @@ EXPLICIT_DUB_RE = re.compile(
 FOREIGN_TAG_RE = re.compile(
     r"(?i)(?:^|[\s._(\[-])(?:esp|spa|spanish|french|fra|fre|italian|ita|german|ger|deu|deutsch|"
     r"russian|rus|portuguese|por|pt[\s._-]*br|hindi|hin|tamil|telugu|turkish|tur|arabic|ara|"
-    r"polish|pol|pl|dutch|nld|swedish|swe|korean|kor|japanese|jap|jpn|chinese|chi|mandarin|cantonese)(?:$|[\s._)\]-])"
+    r"polish|pol|pl|dutch|nld|swedish|swe|korean|kor|japanese|jap|jpn|chinese|chi|mandarin|cantonese|valencian|catalan)(?:$|[\s._)\]-])"
 )
 ENGLISH_OR_DUAL_RE = re.compile(
     r"(?i)(?:^|[\s._(\[-])(?:eng|english|dual|dual[\s._-]*audio|multi|multi[\s._-]*audio|vostfr|ensub|ensubbed|subbed|subs|subtitles)(?:$|[\s._)\]-])"
 )
+SITE_PREFIX_RE = re.compile(r"(?i)^(?:sanet\.st|www\.[a-z0-9\-]+\.[a-z]{2,4})[\s._-]+")
 
 
 def has_non_original_dub(arch_md, ident, filename, raw_title, orig_lang):
@@ -125,8 +128,8 @@ def has_non_original_dub(arch_md, ident, filename, raw_title, orig_lang):
     return False
 
 
-def choose_streamable_video(videos):
-    valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB]
+def choose_streamable_video(videos, max_size_mb):
+    valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= max_size_mb]
     if not valid_sized:
         return None
     mp4_vids = [v for v in valid_sized if str(v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
@@ -180,7 +183,7 @@ def fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts):
 
 
 def search_archive_candidates_for_movie(details, imdb_id):
-    """Proširena pretraga na Archive.org-u po IMDb ID-u, naslovu (bez obveznog year polja) i točkastim/slug varijantama."""
+    """Proširena pretraga na Archive.org-u po IMDb ID-u, naslovu, slug varijantama i Extended/UHD izdanjima."""
     rel_year = extract_year_from_text(details.get("release_date") or "")
     orig_t = (details.get("orig_title") or "").strip()
     en_t = (details.get("en_title") or "").strip()
@@ -205,13 +208,11 @@ def search_archive_candidates_for_movie(details, imdb_id):
 
     for tv in title_variants[:2]:
         slug_part = re.sub(r"[^a-z0-9]+", "*", tv.lower()).strip("*")
-        # 1. Pretraga po naslovu ili slug identifieru BEZ strogog year:[...] polja (jer uploaderi često stave godinu uploada)
         queries.append(
             f'mediatype:movies AND (title:"{tv}" OR identifier:*{slug_part}*) '
             f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
-        # 2. Pretraga po naslovu + godini bilo gdje u tekstu zapisa (npr. u imenu datoteke ili opisu)
         if rel_year > 0:
             queries.append(
                 f'mediatype:movies AND "{tv}" AND "{rel_year}" '
@@ -227,7 +228,7 @@ def search_archive_candidates_for_movie(details, imdb_id):
                 "q": q,
                 "fl[]": ["identifier", "title", "year", "downloads", "subject"],
                 "sort[]": "downloads desc",
-                "rows": 15,
+                "rows": 20,
                 "output": "json",
             },
         )
@@ -240,13 +241,13 @@ def search_archive_candidates_for_movie(details, imdb_id):
         docs_by_ident.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:20]
+    )[:25]
 
 
 def mine_franchises():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [FRANCHISE MINER v2] Ciljano rudarenje nedostajućih dijelova iz 100 igranih franšiza ===", flush=True)
+    print("=== [FRANCHISE MINER v3] Ciljano rudarenje nedostajućih dijelova (uključujući 4K/Extended spektakle) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, _ = fetch_existing_catalog_state("movie")
     missing_targets = fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts - 300)
@@ -274,6 +275,9 @@ def mine_franchises():
             return
 
         rel_year = extract_year_from_text(details.get("release_date") or "")
+        tmdb_rt = int(details.get("runtime") or 0)
+        max_size_for_movie = EPIC_MAX_FILE_SIZE_MB if tmdb_rt >= 145 else DEFAULT_MAX_FILE_SIZE_MB
+
         ext_data = safe_get(f"{TMDB_BASE}/movie/{mid}/external_ids", {"api_key": TMDB_API_KEY})
         imdb_id = str((ext_data or {}).get("imdb_id") or "").strip().lower()
 
@@ -309,8 +313,9 @@ def mine_franchises():
             raw_title = doc.get("title") or ident
             if isinstance(raw_title, list):
                 raw_title = raw_title[0]
+            clean_raw_title = SITE_PREFIX_RE.sub("", str(raw_title)).strip()
 
-            blob = f"{ident} {raw_title} {doc.get('subject') or ''}"
+            blob = f"{ident} {clean_raw_title} {doc.get('subject') or ''}"
             if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob) or EXPLICIT_DUB_RE.search(blob):
                 continue
 
@@ -324,34 +329,36 @@ def mine_franchises():
                 continue
 
             part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
-            if part1_videos:
-                best = choose_streamable_video(part1_videos)
+            is_part1 = bool(part1_videos)
+            if is_part1:
+                best = choose_streamable_video(part1_videos, max_size_for_movie)
             else:
                 non_part2 = [v for v in videos if not PART2_ONLY_RE.search(v.get("filename") or "")]
-                best = choose_streamable_video(non_part2) if non_part2 else None
+                best = choose_streamable_video(non_part2, max_size_for_movie) if non_part2 else None
 
-            if not best or float(best.get("size_mb") or 0) > MAX_HD_FILE_SIZE_MB:
+            if not best or float(best.get("size_mb") or 0) > max_size_for_movie:
                 continue
             if JUNK_NOISE_RE.search(best["filename"]):
                 continue
 
             arch_rt = int(best.get("duration_mins") or 0)
-            tmdb_rt = int(details.get("runtime") or 0)
             if tmdb_rt >= 65 and arch_rt > 0:
-                if not (int(tmdb_rt * 0.78) <= arch_rt <= int(tmdb_rt * 1.28)):
+                min_ratio = 0.44 if is_part1 else 0.78
+                max_ratio = 1.45  # dopušta Extended Edition verzije (+30–40 min dulje od kino verzije)
+                if not (int(tmdb_rt * min_ratio) <= arch_rt <= int(tmdb_rt * max_ratio)):
                     continue
 
-            if has_sequel_number_mismatch(expected_titles, ident, best["filename"], str(raw_title)):
+            clean_fn = SITE_PREFIX_RE.sub("", os.path.basename(best["filename"])).strip()
+            if has_sequel_number_mismatch(expected_titles, ident, clean_fn, clean_raw_title):
                 continue
 
-            # Ako godina piše u nazivu datoteke ili identifieru, mora odgovarati godini filma (±1)
-            _, file_year = clean_filename_to_title(best["filename"], fallback_to_stem=True)
+            _, file_year = clean_filename_to_title(clean_fn, fallback_to_stem=True)
             if not file_year:
-                file_year = extract_year_from_text(f"{ident} {best['filename']}")
+                file_year = extract_year_from_text(f"{ident} {clean_fn}")
             if rel_year > 0 and file_year > 0 and abs(file_year - rel_year) > 1:
                 continue
 
-            ok, reason = validate_movie_match(
+            ok, _ = validate_movie_match(
                 ident,
                 arch_md,
                 arch_rt,
@@ -359,13 +366,13 @@ def mine_franchises():
                 expected_titles,
                 rel_year,
                 require_credits=False,
-                chosen_filename=best["filename"],
+                chosen_filename=clean_fn,
                 chosen_size_mb=best["size_mb"],
             )
             if not ok:
                 continue
 
-            if has_non_original_dub(arch_md, ident, best["filename"], str(raw_title), details.get("original_language", "")):
+            if has_non_original_dub(arch_md, ident, clean_fn, clean_raw_title, details.get("original_language", "")):
                 continue
 
             if not verify_stream_url_playable(best["stream_url"]):
@@ -411,7 +418,6 @@ def mine_franchises():
             None,
         )[:3]
 
-        tmdb_rt = int(details.get("runtime") or 0)
         pop_score = max(float(details["popularity"]) * 100.0, 2800.0) + (rel_year * 2) + (q_score * 10.0)
         is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
 
@@ -478,7 +484,7 @@ def mine_franchises():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [FRANCHISE MINER v2] Završeno rudarenje za {elapsed:.1f} min! Pronađeno {added_count[0]} novih dijelova franšiza. ===",
+        f"=== [FRANCHISE MINER v3] Završeno rudarenje za {elapsed:.1f} min! Pronađeno {added_count[0]} novih dijelova franšiza. ===",
         flush=True,
     )
 
