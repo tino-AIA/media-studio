@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import socket
@@ -29,11 +30,11 @@ def _enforced_timeout_request(self, method, url, *args, **kwargs):
 def _enforced_api_request(method, url, **kwargs):
     if "supabase.co" in str(url):
         kwargs["timeout"] = (5, 25)
-        return _ORIG_API_REQUEST(self, method, url, **kwargs)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
     t = kwargs.get("timeout")
     if t is None or (isinstance(t, (int, float)) and t > 5):
         kwargs["timeout"] = (2.5, 4)
-    return _ORIG_API_REQUEST(self, method, url, **kwargs)
+    return _ORIG_API_REQUEST(method, url, **kwargs)
 
 
 requests.Session.request = _enforced_timeout_request
@@ -42,6 +43,8 @@ requests.api.request = _enforced_api_request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
     TMDB_API_KEY,
     TMDB_BASE,
     TMDB_IMG_BACKDROP,
@@ -66,6 +69,10 @@ from sync_common import (
 
 mem_lock = threading.RLock()
 
+MAX_DURATION_SECONDS = 25 * 60
+BATCH_MOVIES_PER_RUN = 1800
+CHECKPOINT_ARCHIVE_ID = "checkpoint:fix_mixups_v1"
+
 CURATED_ARCHIVE_IDS = {
     "dune-david-lynch-1984",
     "dune-1984-alternative-edition-redux-fanedit-mkv-flac-subs",
@@ -78,7 +85,63 @@ PARODY_OR_SPOOF_RE = re.compile(
 )
 
 
+def load_checkpoint():
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}",
+                "limit": 1,
+            },
+            headers={
+                "apikey": SUPABASE_SERVICE_KEY,
+                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+            },
+            timeout=(5, 20),
+        )
+        if r.status_code == 200:
+            rows = r.json() or []
+            if rows and rows[0].get("description_hr"):
+                data = json.loads(rows[0]["description_hr"])
+                return set(int(x) for x in (data.get("checked_tmdb_ids") or []))
+    except Exception:
+        pass
+    return set()
+
+
+def save_checkpoint(checked_ids):
+    try:
+        supabase_upsert(
+            "catalog_items",
+            [{
+                "archive_id": CHECKPOINT_ARCHIVE_ID,
+                "tmdb_id": 0,
+                "title": "Fix Cartoon vs Live-Action Mixups Checkpoint v1",
+                "media_type": "movie",
+                "genres": [],
+                "release_year": 0,
+                "rating": 0.0,
+                "popularity_score": -9999.0,
+                "description_hr": json.dumps({"checked_tmdb_ids": sorted(checked_ids)}, ensure_ascii=False),
+                "poster_url": "",
+                "backdrop_url": "",
+                "stream_url": "",
+                "is_featured": False,
+                "is_valid": False,
+                "tmdb_runtime": 0,
+                "archive_runtime": 0,
+            }],
+            "archive_id",
+        )
+    except Exception:
+        pass
+
+
 def try_find_true_live_action_replacement(details, rel_year, existing_archive_ids):
+    if float(details.get("popularity") or 0.0) < 8.0:
+        return None, None, 0
+
     titles = []
     for t in (details.get("orig_title"), details.get("en_title"), details.get("hr_title")):
         if t and t not in titles:
@@ -100,11 +163,11 @@ def try_find_true_live_action_replacement(details, rel_year, existing_archive_id
                 "q": q,
                 "fl[]": ["identifier", "title", "year", "downloads"],
                 "sort[]": "downloads desc",
-                "rows": 15,
+                "rows": 10,
                 "page": 1,
                 "output": "json",
             },
-            timeout=5,
+            timeout=4,
         )
         docs = ((data or {}).get("response") or {}).get("docs") or []
         for doc in docs:
@@ -143,13 +206,39 @@ def try_find_true_live_action_replacement(details, rel_year, existing_archive_id
 
 def run_fix_cartoon_movie_mixups():
     start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_DURATION_SECONDS
     print("=== [FIX CARTOON / MOVIE MIXUPS] Čišćenje crtića pod igranim filmovima i razdvajanje žanrova ===", flush=True)
 
     existing_archive_ids, _, _, all_rows = fetch_existing_catalog_state(None)
     active_movies = [r for r in all_rows if r.get("is_valid", True) and r.get("media_type") == "movie"]
     active_series = [r for r in all_rows if r.get("is_valid", True) and r.get("media_type") == "series"]
+    checked_ids = load_checkpoint()
 
-    print(f"  Aktivnih filmova: {len(active_movies)} | Aktivnih serija/crtića: {len(active_series)}", flush=True)
+    by_tmdb_movies = {}
+    for r in active_movies:
+        mid = int(r.get("tmdb_id") or 0)
+        if mid > 0:
+            by_tmdb_movies.setdefault(mid, []).append(r)
+
+    pending_mids = [m for m in by_tmdb_movies if m not in checked_ids]
+    pending_mids.sort(
+        key=lambda m: max(float(x.get("popularity_score") or 0.0) for x in by_tmdb_movies[m]),
+        reverse=True,
+    )
+    if not pending_mids:
+        checked_ids.clear()
+        pending_mids = sorted(
+            by_tmdb_movies.keys(),
+            key=lambda m: max(float(x.get("popularity_score") or 0.0) for x in by_tmdb_movies[m]),
+            reverse=True,
+        )
+
+    batch_mids = pending_mids[:BATCH_MOVIES_PER_RUN]
+    print(
+        f"  Aktivnih filmova: {len(by_tmdb_movies)} | Već provjereno: {len(checked_ids)} | "
+        f"U ovom paketu: {len(batch_mids)} | Aktivnih serija/crtića: {len(active_series)}",
+        flush=True,
+    )
 
     stats = {
         "cartoon_removed_from_live_action": 0,
@@ -159,17 +248,15 @@ def run_fix_cartoon_movie_mixups():
         "series_fixed": 0,
     }
 
-    by_tmdb_movies = {}
-    for r in active_movies:
-        mid = int(r.get("tmdb_id") or 0)
-        if mid > 0:
-            by_tmdb_movies.setdefault(mid, []).append(r)
-
-    def process_movie_group(item):
-        mid, rows = item
+    def process_movie_group(mid):
+        if time.monotonic() > deadline_ts:
+            return False
+        rows = by_tmdb_movies.get(mid) or []
+        if not rows:
+            return True
         details = get_tmdb_movie_details(mid)
         if not details:
-            return
+            return False
 
         g_ids = set(details.get("genre_ids") or [])
         is_tmdb_anim = 16 in g_ids
@@ -240,14 +327,14 @@ def run_fix_cartoon_movie_mixups():
                     stats["retagged_to_animated"] += 1
                 print(f"  🎨 Prebačen iz Filmova u Animirane: {hr_title} ({rel_year}) -> {new_genres}", flush=True)
 
-        if not is_tmdb_anim and removed_any_for_live_action and remaining_valid == 0:
+        if not is_tmdb_anim and removed_any_for_live_action and remaining_valid == 0 and time.monotonic() < deadline_ts:
             with mem_lock:
                 snap_ids = set(existing_archive_ids)
             new_ident, best_vid, arch_rt = try_find_true_live_action_replacement(details, rel_year, snap_ids)
             if new_ident and best_vid:
                 with mem_lock:
                     if new_ident in existing_archive_ids:
-                        return
+                        return True
                     existing_archive_ids.add(new_ident)
 
                 t_cnt, _ = inspect_stream_audio_tracks(best_vid["stream_url"])
@@ -297,15 +384,37 @@ def run_fix_cartoon_movie_mixups():
                     stats["live_action_replaced_clean"] += 1
                 print(f"  + Pronađen pravi igrani film: {hr_title} ({rel_year}) [{new_ident}]", flush=True)
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        futures = [pool.submit(process_movie_group, item) for item in by_tmdb_movies.items()]
-        for fut in as_completed(futures):
+        return True
+
+    pool = ThreadPoolExecutor(max_workers=12)
+    try:
+        for start_i in range(0, len(batch_mids), 20):
+            if time.monotonic() > deadline_ts:
+                break
+            chunk = batch_mids[start_i:start_i + 20]
+            fut_map = {pool.submit(process_movie_group, m): m for m in chunk}
             try:
-                fut.result()
+                for fut in as_completed(fut_map, timeout=min(35, max(2.0, deadline_ts - time.monotonic()))):
+                    m_done = fut_map[fut]
+                    try:
+                        if fut.result(timeout=1):
+                            checked_ids.add(m_done)
+                    except Exception:
+                        pass
             except Exception:
-                pass
+                for f in fut_map:
+                    f.cancel()
+
+            if (start_i // 20 + 1) % 10 == 0:
+                save_checkpoint(checked_ids)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    save_checkpoint(checked_ids)
 
     def process_series_row(r):
+        if time.monotonic() > deadline_ts + 180:
+            return
         mid = int(r.get("tmdb_id") or 0)
         if mid <= 0:
             return
@@ -335,9 +444,9 @@ def run_fix_cartoon_movie_mixups():
                 stats["series_fixed"] += 1
             print(f"  🎨 Ispravljen žanr crtane serije: {title}", flush=True)
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = [pool.submit(process_series_row, r) for r in active_series]
-        for fut in as_completed(futures):
+    with ThreadPoolExecutor(max_workers=10) as pool_tv:
+        futures_tv = [pool_tv.submit(process_series_row, r) for r in active_series]
+        for fut in as_completed(futures_tv):
             try:
                 fut.result()
             except Exception:
@@ -346,6 +455,7 @@ def run_fix_cartoon_movie_mixups():
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
         f"=== [FIX CARTOON / MOVIE MIXUPS] Završeno za {elapsed:.1f} min! "
+        f"Provjereno ukupno: {len(checked_ids)}/{len(by_tmdb_movies)} | "
         f"Uklonjeno crtića iz igranih filmova: {stats['cartoon_removed_from_live_action']} | "
         f"Odmah zamijenjeno pravim igranim filmom: {stats['live_action_replaced_clean']} | "
         f"Prebačeno u Animirane: {stats['retagged_to_animated']} | "
