@@ -24,6 +24,7 @@ on:
           - directors_search
           - franchises_search
           - export_layers
+          - franchises
 
 concurrency:
   group: sync-catalog-${{ github.event.schedule || github.event.inputs.target || 'default' }}
