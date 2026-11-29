@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import struct
 import threading
 import time
 import urllib.parse
@@ -28,6 +29,7 @@ session.headers.update({
 
 state_lock = threading.RLock()
 _translation_cache = {}
+_audio_header_cache = {}
 
 SB_HEADERS = {
     "apikey": SUPABASE_SERVICE_KEY,
@@ -39,6 +41,38 @@ if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
 
 EX_YU_LANGUAGES = {"hr", "sr", "bs", "sl", "mk", "sh"}
 EX_YU_COUNTRIES = {"YU", "HR", "RS", "BA", "SI", "MK", "ME"}
+
+ISO_639_1_TO_2 = {
+    "en": {"eng"},
+    "ja": {"jpn"},
+    "fr": {"fre", "fra"},
+    "de": {"ger", "deu"},
+    "es": {"spa"},
+    "it": {"ita"},
+    "pt": {"por"},
+    "ru": {"rus"},
+    "ko": {"kor"},
+    "zh": {"chi", "zho", "cmn", "yue"},
+    "cn": {"chi", "zho", "yue"},
+    "hr": {"hrv", "scr"},
+    "sr": {"srp", "scc"},
+    "bs": {"bos"},
+    "sl": {"slv"},
+    "mk": {"mac", "mkd"},
+    "pl": {"pol"},
+    "cs": {"cze", "ces"},
+    "hu": {"hun"},
+    "sv": {"swe"},
+    "da": {"dan"},
+    "no": {"nor", "nob", "nno"},
+    "fi": {"fin"},
+    "nl": {"dut", "nld"},
+    "el": {"gre", "ell"},
+    "tr": {"tur"},
+    "he": {"heb"},
+    "th": {"tha"},
+    "vi": {"vie"},
+}
 
 EX_YU_KEYWORDS = [
     "yugoslavia", "jugoslavija", "jugoslavenski", "jugoslovenski",
@@ -488,26 +522,87 @@ def contains_blocked_regional_or_arabic(*texts, orig_lang=""):
     return any(re.search(rf"\b{re.escape(kw)}\b", blob_lower) for kw in BLOCKED_REGIONAL_AND_ARABIC_KEYWORDS)
 
 
-def _stream_has_english_or_multi_audio_track(stream_url):
-    """Provjerava prvih 128 KB MKV datoteke za englesku ili više audio traka putem HTTP Range zahtjeva."""
-    if not stream_url or ".mkv" not in stream_url.lower():
-        return False
+def _parse_mkv_audio_header(head):
+    """Parsira EBML TrackEntry blokove iz prvih 256 KB MKV datoteke -> (broj_audio_traka, set_iso_jezika)."""
+    audio_count = 0
+    langs = set()
+    # EBML TrackEntry element ID = 0xAE
+    for m in re.finditer(b"\xae", head):
+        pos = m.start()
+        chunk = head[pos:pos + 220]
+        # TrackType (0x83, len 0x81, value 0x02 = audio)
+        if b"\x83\x81\x02" in chunk or b"\x83\x02" in chunk:
+            audio_count += 1
+            lm = re.search(b"\x22\xb5\x9c[\x82-\x84]([a-z]{2,3})", chunk)
+            if lm:
+                langs.add(lm.group(1).decode("ascii", errors="ignore").lower())
+            else:
+                langs.add("und")
+    return audio_count, langs
+
+
+def _parse_mp4_audio_header(head):
+    """Parsira MP4 trak/hdlr/mdhd atome iz prvih 256 KB MP4 datoteke -> (broj_audio_traka, set_iso_jezika)."""
+    audio_count = 0
+    langs = set()
+    # Tražimo 'soun' unutar hdlr boxa za svaki audio track
+    for m in re.finditer(b"hdlr.{8}soun", head, flags=re.DOTALL):
+        start = max(0, m.start() - 220)
+        window = head[start:m.start() + 32]
+        audio_count += 1
+        md = re.search(b"mdhd(.{20})", window, flags=re.DOTALL)
+        if md:
+            body = md.group(1)
+            ver = body[0]
+            lang_offset = 24 if ver == 1 else 12
+            if len(body) >= lang_offset + 2:
+                packed = struct.unpack(">H", body[lang_offset:lang_offset + 2])[0]
+                c1 = ((packed >> 10) & 0x1F) + 0x60
+                c2 = ((packed >> 5) & 0x1F) + 0x60
+                c3 = (packed & 0x1F) + 0x60
+                if 97 <= c1 <= 122 and 97 <= c2 <= 122 and 97 <= c3 <= 122:
+                    langs.add(chr(c1) + chr(c2) + chr(c3))
+                    continue
+        langs.add("und")
+    return audio_count, langs
+
+
+def inspect_stream_audio_tracks(stream_url):
+    """
+    Čita prvih 256 KB video datoteke putem HTTP Range zahtjeva i vraća:
+    (broj_audio_traka, set_iso_jezika) — npr. (2, {'eng', 'jpn'}).
+    """
+    if not stream_url or not stream_url.startswith("http"):
+        return 0, set()
+    with state_lock:
+        if stream_url in _audio_header_cache:
+            return _audio_header_cache[stream_url]
+
+    low = stream_url.lower().split("?")[0]
+    audio_count = 0
+    langs = set()
     try:
         r = session.get(
             stream_url,
-            headers={"Range": "bytes=0-131071"},
+            headers={"Range": "bytes=0-262143"},
             allow_redirects=True,
-            timeout=(2.5, 4)
+            timeout=(2.5, 4),
         )
         if r.status_code in (200, 206) and r.content:
             head = r.content
-            if head.count(b"\x83\x02") >= 2:
-                return True
-            if b"\x22\xb5\x9c\x83eng" in head or b"\x22\xb5\x9c\x83und" in head:
-                return True
+            if low.endswith(".mkv"):
+                audio_count, langs = _parse_mkv_audio_header(head)
+            elif low.endswith((".mp4", ".m4v")):
+                audio_count, langs = _parse_mp4_audio_header(head)
     except Exception:
         pass
-    return False
+
+    result = (audio_count, langs)
+    with state_lock:
+        if len(_audio_header_cache) > 8000:
+            _audio_header_cache.clear()
+        _audio_header_cache[stream_url] = result
+    return result
 
 
 def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lang=""):
@@ -527,17 +622,31 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
             parts.append(str(val))
     blob = " ".join(parts).lower()
 
-    has_english_or_multi = bool(
+    has_english_or_multi_tag = bool(
         re.search(r"(?i)(?:^|[\W_])(eng|english|dual|multi|2audio|3audio|orig|original)(?:$|[\W_])", blob)
     )
-    if has_english_or_multi:
+
+    # Stvarna provjera audio traka iz zaglavlja datoteke (.mkv i .mp4)
+    if filename and filename.startswith("http"):
+        track_cnt, track_langs = inspect_stream_audio_tracks(filename)
+        if track_cnt >= 2:
+            # Multi-audio datoteka: provjeri sadrži li engleski, originalni jezik ili neoznačenu traku
+            allowed_iso = {"eng", "und"} | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
+            if track_langs & allowed_iso:
+                return False
+        elif track_cnt == 1 and track_langs:
+            single_lang = next(iter(track_langs))
+            if single_lang != "und":
+                allowed_iso = {"eng"} | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
+                if single_lang not in allowed_iso:
+                    return True
+                return False
+
+    if has_english_or_multi_tag:
         return False
 
     lang_field = archive_md.get("language")
     if isinstance(lang_field, list) and len(lang_field) >= 2:
-        return False
-
-    if filename and filename.startswith("http") and _stream_has_english_or_multi_audio_track(filename):
         return False
 
     if any(kw in blob for kw in EXPLICIT_DUB_KEYWORDS):
@@ -578,10 +687,18 @@ def compute_aspect_tier(filename, width=0, height=0):
     return 1
 
 
-def compute_true_quality_score(filename, size_mb=0.0, duration_mins=0, width=0, height=0, is_derivative=False):
+def compute_true_quality_score(
+    filename,
+    size_mb=0.0,
+    duration_mins=0,
+    width=0,
+    height=0,
+    is_derivative=False,
+    is_multi_audio=False,
+):
     """
-    Računa stvarni bodovni rang kvalitete (0 - 120) na temelju stvarnih Archive.org width/height
-    metapodataka, formata (.mp4 vs .mkv), izvora i bitratea (razotkriva lažne 1080p / VHS ripove).
+    Računa stvarni bodovni rang kvalitete (0 - 135) na temelju stvarnih Archive.org width/height
+    metapodataka, formata (.mp4 vs .mkv), multi-audio traka, izvora i bitratea.
     """
     fname_lower = urllib.parse.unquote(str(filename or "")).lower()
     score = 0
@@ -594,7 +711,11 @@ def compute_true_quality_score(filename, size_mb=0.0, duration_mins=0, width=0, 
     else:
         score += 4
 
-    # 2. Stvarna rezolucija iz Archive.org metapodataka (prioritet nad nazivom datoteke!)
+    # 2. Multi-Audio bonus (iz naziva ili potvrđeno iz MKV/MP4 zaglavlja)
+    if is_multi_audio or re.search(r"(?i)(?:^|[\W_])(?:dual[\s._-]*audio|multi[\s._-]*audio|2audio|3audio|dual|multi)(?:$|[\W_])", fname_lower):
+        score += 18
+
+    # 3. Stvarna rezolucija iz Archive.org metapodataka (prioritet nad nazivom datoteke!)
     if height > 0:
         if height >= 1000:
             score += 42
@@ -603,7 +724,7 @@ def compute_true_quality_score(filename, size_mb=0.0, duration_mins=0, width=0, 
         elif height >= 540:
             score += 14
         else:
-            score -= 10  # VHS / 480p ili niže čak i ako u nazivu piše 1080p
+            score -= 10
     else:
         if re.search(r"\b(?:2160p|4k|1080p)\b", fname_lower):
             score += 22
@@ -614,7 +735,7 @@ def compute_true_quality_score(filename, size_mb=0.0, duration_mins=0, width=0, 
         else:
             score += 8
 
-    # 3. Oznake izvora i ripa u nazivu
+    # 4. Oznake izvora i ripa u nazivu
     if re.search(r"\b(?:bluray|blu[\s._-]*ray|bdrip|brrip|web[\s._-]*dl|webdl|criterion|arrow|eureka|kino[\s._-]*lorber|remastered|restored)\b", fname_lower):
         score += 15
     elif re.search(r"\b(?:webrip|hdrip|yts|yify|rarbg)\b", fname_lower):
@@ -623,7 +744,7 @@ def compute_true_quality_score(filename, size_mb=0.0, duration_mins=0, width=0, 
     if re.search(r"\b(?:vhs|vhdrip|tvrip|cam|hdcam|ts|telesync|telecine|screener)\b", fname_lower):
         score -= 25
 
-    # 4. Optimalni bitrate (1.2 GB – 6.5 GB za dugometražni film daje čistu HD sliku bez preopterećenja)
+    # 5. Optimalni bitrate
     mb = float(size_mb or 0)
     if duration_mins > 0 and mb > 0:
         mb_per_min = mb / float(duration_mins)
@@ -638,11 +759,11 @@ def compute_true_quality_score(filename, size_mb=0.0, duration_mins=0, width=0, 
     elif 650 <= mb < 1200:
         score += 6
 
-    return max(0, min(120, int(score)))
+    return max(0, min(135, int(score)))
 
 
 def pick_best_video_file(video_files):
-    """Daje prioritet stvarnoj rezoluciji, nativnim .mp4 datotekama i čistom bitrateu."""
+    """Daje prioritet stvarnoj rezoluciji, nativnim .mp4 datotekama, multi-audiju i čistom bitrateu."""
     def sort_key(f):
         q_score = f.get("quality_score")
         if q_score is None:
@@ -774,7 +895,6 @@ def normalize_for_exact_title_compare(raw_title):
 
 
 def _expand_title_candidates(norm_candidates):
-    """Zadržava točne podnaslove nastavaka bez brisanja broja epizode (da se Episode IV i V nikada ne pomiješaju)."""
     expanded = set(norm_candidates)
     for cand in list(norm_candidates):
         m_ep = re.match(
@@ -789,8 +909,6 @@ def _expand_title_candidates(norm_candidates):
 
 
 def titles_match_flexibly(arch_norm, norm_candidates):
-    """Dopušta točno poklapanje ili poklapanje kad Archive naslov sadrži podnaslov / ime redatelja,
-    ali blokira TV/Holiday specijale, dokumentarce o snimanju, parodije i pogrešne nastavke."""
     if not arch_norm or not norm_candidates:
         return False
     if has_sequel_number_mismatch(norm_candidates, arch_norm):
@@ -855,7 +973,6 @@ def clean_filename_to_title(filename, fallback_to_stem=False):
 
 
 def _extract_popcorn_shotlist_videos(md, meta_runtime, min_size_mb, allow_mkv):
-    """Izvlači izravne archive.org/download/...mp4 linkove iz Popcorn Maker shotlist zapisa."""
     shotlist_raw = md.get("shotlist")
     if not shotlist_raw:
         return []
