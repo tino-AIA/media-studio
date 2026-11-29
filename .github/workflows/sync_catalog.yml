@@ -3,8 +3,6 @@ name: Sync Supabase Catalog
 on:
   schedule:
     - cron: '0 3 */3 * *'
-    - cron: '0 22,23,0,1,2,3,4,5,6,7,8,9,10,11 * * *'
-    - cron: '0 12 * * *'
   workflow_dispatch:
     inputs:
       target:
@@ -76,7 +74,7 @@ jobs:
         run: python scripts/sync_movies.py
 
   mine-hidden-hd-movies:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 22,23,0,1,2,3,4,5,6,7,8,9,10,11 * * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'hidden_hd_movies'))
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'hidden_hd_movies'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -96,7 +94,7 @@ jobs:
         run: python scripts/mine_hidden_hd_movies.py
 
   mine-adult-movies:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 22,23,0,1,2,3,4,5,6,7,8,9,10,11 * * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'adult_movies'))
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'adult_movies'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -116,7 +114,7 @@ jobs:
         run: python scripts/mine_adult_hd_movies.py
 
   repair-disabled-movies:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 12 * * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'repair_disabled'))
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'repair_disabled'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -136,7 +134,7 @@ jobs:
         run: python scripts/repair_disabled_movies.py
 
   audit-and-upgrade-catalog:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 12 * * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'audit_catalog'))
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'audit_catalog'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
