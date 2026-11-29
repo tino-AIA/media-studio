@@ -33,7 +33,23 @@ from sync_common import (
 
 author_enrich_cache = {}
 
-MAX_VERSIONS_PER_MOVIE = 2
+MAX_VERSIONS_PER_MOVIE = 3
+
+# Autori kojima uz režiju uključujemo i glavne scenarističke/producentske zasluge (npr. George Lucas za Star Wars V/VI i Indiana Jones)
+CREATOR_PRODUCER_JOBS = {"Director", "Producer", "Executive Producer", "Writer", "Screenplay", "Story"}
+CREATOR_AND_DIRECTOR_AUTHORS = {
+    "George Lucas",
+    "Tim Burton",
+    "Guillermo del Toro",
+    "Peter Jackson",
+    "Robert Zemeckis",
+    "Steven Spielberg",
+    "Ridley Scott",
+    "Francis Ford Coppola",
+    "James Cameron",
+    "Quentin Tarantino",
+    "Christopher Nolan",
+}
 
 AUTHORS = [
     ("Alfred Hitchcock", "filmography-alfred-hitchcock"),
@@ -636,9 +652,10 @@ def compute_credits_score(credits_list):
 
 
 def fetch_author_tmdb_profile(author_name, archive_id):
-    """Dohvaća portret, biografiju, TMDB indeks poznatosti i popis filmova iz filmografije autora."""
+    """Dohvaća portret, biografiju, TMDB indeks poznatosti i cjelokupnu filmografiju autora."""
     search_names = get_author_search_names(author_name)
     is_producer_author = author_name == "Jerry Bruckheimer"
+    include_creator_roles = author_name in CREATOR_AND_DIRECTOR_AUTHORS
     photo_url = ""
     bio_hr = ""
     fame_score = 0.0
@@ -682,6 +699,13 @@ def fetch_author_tmdb_profile(author_name, archive_id):
                 prod_score = compute_credits_score(produced)
                 fame_score = max(fame_score, (person_pop * 120.0) + prod_score)
                 raw_pool = produced
+            elif include_creator_roles:
+                directed = [c for c in crew_list if c.get("job") == "Director"]
+                creator_works = [c for c in crew_list if c.get("job") in CREATOR_PRODUCER_JOBS]
+                directing_score = compute_credits_score(directed)
+                creator_score = compute_credits_score(creator_works) * 0.85
+                fame_score = max(fame_score, (person_pop * 120.0) + max(directing_score, creator_score))
+                raw_pool = creator_works
             else:
                 directed = [c for c in crew_list if c.get("job") == "Director"]
                 directing_score = compute_credits_score(directed)
@@ -700,10 +724,10 @@ def fetch_author_tmdb_profile(author_name, archive_id):
                 if mid not in dedup_credits or vc > int(dedup_credits[mid].get("vote_count") or 0):
                     dedup_credits[mid] = c
 
-    filmography_credits = sorted(
+    all_filmography_credits = sorted(
         dedup_credits.values(),
         key=lambda x: (-int(x.get("vote_count") or 0), -float(x.get("popularity") or 0.0))
-    )[:35]
+    )
 
     if not bio_hr or not photo_url:
         wiki_bio, wiki_photo = fetch_wiki_bio_and_photo(author_name)
@@ -718,7 +742,8 @@ def fetch_author_tmdb_profile(author_name, archive_id):
         "photo_url": photo_url,
         "bio_hr": bio_hr,
         "fame_score": round(fame_score, 2),
-        "filmography_credits": filmography_credits
+        "all_filmography_credits": all_filmography_credits,
+        "filmography_credits": all_filmography_credits[:40],
     }
 
 
@@ -792,11 +817,23 @@ def run_authors_sync():
     existing_archive_ids, seen_tmdb_movies, _, all_rows = fetch_existing_catalog_state("movie")
     tmdb_version_counts, tmdb_best_tier = build_movie_version_maps(all_rows)
     author_promoted_rows = [r for r in all_rows if r.get("is_valid", True) and ",tmdb-" in (r.get("archive_id") or "")]
-    catalog_by_tmdb = {
-        int(r["tmdb_id"]): r
-        for r in all_rows
-        if r.get("is_valid", True) and (r.get("tmdb_id") or 0) > 0 and r.get("stream_url")
-    }
+
+    # Za svaki tmdb_id iz Supabasea biramo najkvalitetniji aktivni zapis (najviši popularity_score + MP4 prednost)
+    catalog_by_tmdb = {}
+    for r in all_rows:
+        if not r.get("is_valid", True):
+            continue
+        mid = int(r.get("tmdb_id") or 0)
+        s_url = str(r.get("stream_url") or "")
+        if mid <= 0 or not s_url:
+            continue
+        is_mp4 = 1 if s_url.lower().split("?")[0].endswith((".mp4", ".m4v")) else 0
+        rank_key = (is_mp4, float(r.get("popularity_score") or 0.0))
+        prev = catalog_by_tmdb.get(mid)
+        if prev is None or rank_key > prev[0]:
+            catalog_by_tmdb[mid] = (rank_key, r)
+    catalog_by_tmdb = {mid: item[1] for mid, item in catalog_by_tmdb.items()}
+
     promoted_counter = [0]
 
     with ThreadPoolExecutor(max_workers=12) as pool:
@@ -907,6 +944,7 @@ def run_authors_sync():
         unique_movie_rows = {}
         found_tmdb_ids = set()
         promoted_for_author = 0
+        from_catalog_count = 0
         extra_found_count = 0
         valid_catalog_arch_ids = set()
 
@@ -916,7 +954,7 @@ def run_authors_sync():
                 item["title"],
                 item["year"],
                 author_name,
-                filmography_credits=prof.get("filmography_credits")
+                filmography_credits=prof.get("all_filmography_credits")
             )
             base_title = enriched["title"] if enriched else item["title"]
             final_year = enriched["release_year"] if (enriched and enriched["release_year"]) else item["year"]
@@ -977,6 +1015,44 @@ def run_authors_sync():
                         catalog_arch_id, mid, tmdb_det, final_year, item["stream_url"], file_rt, item["filename"]
                     ):
                         promoted_for_author += 1
+
+        # Korak B0-DB: Povezivanje SVIH filmova iz cjelokupne filmografije autora koji već postoje u Supabase katalogu!
+        for credit in prof.get("all_filmography_credits") or []:
+            mid = int(credit.get("id") or 0)
+            if mid <= 0 or mid in found_tmdb_ids:
+                continue
+            existing_cat = catalog_by_tmdb.get(mid)
+            if not existing_cat:
+                continue
+
+            tmdb_det = get_tmdb_movie_details(mid)
+            final_year = (
+                extract_year_from_text(tmdb_det["release_date"])
+                if tmdb_det else int(existing_cat.get("release_year") or 0)
+            )
+            title_hr = (
+                (tmdb_det["hr_title"] or tmdb_det["orig_title"])
+                if tmdb_det else (existing_cat.get("title") or "")
+            )
+            if not title_hr:
+                continue
+
+            dedup_key = (title_hr.lower(), final_year)
+            if dedup_key in unique_movie_rows:
+                found_tmdb_ids.add(mid)
+                continue
+
+            found_tmdb_ids.add(mid)
+            poster_path = (tmdb_det or {}).get("poster_path") or ""
+            unique_movie_rows[dedup_key] = {
+                "author_id": author_db_id,
+                "title": title_hr,
+                "release_year": final_year,
+                "stream_url": existing_cat["stream_url"],
+                "poster_url": f"{TMDB_IMG_POSTER}{poster_path}" if poster_path else "",
+                "description_hr": (tmdb_det or {}).get("overview_hr") or (existing_cat.get("description_hr") or ""),
+            }
+            from_catalog_count += 1
 
         # Korak B0: Provjereni Archive.org zapisi iz tablica pretrage autora
         for verified_tmdb_id, verified_arch_id in VERIFIED_AUTHOR_ARCHIVE_ITEMS.get(author_name, []):
@@ -1072,7 +1148,7 @@ def run_authors_sync():
                 }
                 extra_found_count += 1
 
-        # Korak B2: Pretraga nedostajućih filmova autora u postojećoj bazi i na Archive.org-u
+        # Korak B2: Pretraga nedostajućih filmova autora na Archive.org-u izvan baze
         for credit in prof.get("filmography_credits") or []:
             mid = int(credit.get("id") or 0)
             if mid <= 0 or mid in found_tmdb_ids:
@@ -1095,20 +1171,6 @@ def run_authors_sync():
             dedup_key = (title_hr.lower(), final_year)
             if dedup_key in unique_movie_rows:
                 found_tmdb_ids.add(mid)
-                continue
-
-            existing_cat = catalog_by_tmdb.get(mid)
-            if existing_cat and verify_stream_url_playable(existing_cat["stream_url"]):
-                found_tmdb_ids.add(mid)
-                unique_movie_rows[dedup_key] = {
-                    "author_id": author_db_id,
-                    "title": title_hr,
-                    "release_year": final_year,
-                    "stream_url": existing_cat["stream_url"],
-                    "poster_url": f"{TMDB_IMG_POSTER}{tmdb_det['poster_path']}",
-                    "description_hr": tmdb_det["overview_hr"]
-                }
-                extra_found_count += 1
                 continue
 
             found_ext = search_archive_for_author_movie(author_name, tmdb_det, final_year, archive_id, existing_archive_ids)
@@ -1140,7 +1202,7 @@ def run_authors_sync():
 
         return (
             f"  [{idx}/{len(profiles)}] {author_name}: {len(movie_rows)} filmova "
-            f"(+{extra_found_count} pronađeno izvan kolekcije, +{promoted_for_author} u žanrove)"
+            f"(+{from_catalog_count} iz Supabase kataloga, +{extra_found_count} s Archive.org, +{promoted_for_author} u žanrove)"
         )
 
     with ThreadPoolExecutor(max_workers=10) as pool:
