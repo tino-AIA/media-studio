@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -112,6 +113,7 @@ fun HomeScreen(
     val seriesTabFR = remember { FocusRequester() }
     val concertsTabFR = remember { FocusRequester() }
     val favoritesTabFR = remember { FocusRequester() }
+    val firstGenreChipFR = remember { FocusRequester() }
     val heroPlayFocusRequester = remember { FocusRequester() }
     val heroDetailsFocusRequester = remember { FocusRequester() }
     val firstRowFocusRequester = remember { FocusRequester() }
@@ -165,6 +167,9 @@ fun HomeScreen(
 
     val isSeriesTab = selectedTab == ContentTab.SERIES
     val isDrawerOpen = drawerState.isOpen
+    val quickMovieGenres = remember(selectedTab, movieCategories) {
+        if (selectedTab == ContentTab.MOVIES) viewModel.getAvailableSidebarMovieGenres() else emptyList()
+    }
 
     LaunchedEffect(isLoading) {
         if (!isLoading && !isDrawerOpen && !hasRequestedInitialFocus && lastFocusedMovieId.isNullOrBlank()) {
@@ -221,7 +226,7 @@ fun HomeScreen(
     }
 
     val activeDrawerList = when (selectedTab) {
-        ContentTab.MOVIES -> viewModel.movieGenreDefinitions
+        ContentTab.MOVIES -> viewModel.getAvailableSidebarMovieGenres()
         ContentTab.ANIMATION -> viewModel.animationGenreDefinitions
         ContentTab.SERIES -> viewModel.seriesGenreDefinitions
         ContentTab.CONCERTS -> viewModel.concertGenreDefinitions
@@ -251,6 +256,15 @@ fun HomeScreen(
                         }
                         try {
                             firstFavoriteFocusRequester.requestFocus()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    true
+                }
+                selectedTab == ContentTab.MOVIES && quickMovieGenres.isNotEmpty() -> {
+                    scope.launch {
+                        try {
+                            firstGenreChipFR.requestFocus()
                         } catch (_: Exception) {
                         }
                     }
@@ -351,20 +365,18 @@ fun HomeScreen(
                             modifier = Modifier.padding(start = 10.dp, bottom = 4.dp)
                         )
 
-                        activeDrawerList
-                            .filterNot { it.title.startsWith("18+") }
-                            .forEach { genre ->
-                                DrawerFocusableItem(
-                                    title = genre.title,
-                                    isAdult = false,
-                                    onClick = {
-                                        scope.launch {
-                                            drawerState.close()
-                                            onGenreSelect(genre)
-                                        }
+                        activeDrawerList.forEach { genre ->
+                            DrawerFocusableItem(
+                                title = genre.title,
+                                isAdult = genre.isAdultCategory,
+                                onClick = {
+                                    scope.launch {
+                                        drawerState.close()
+                                        onGenreSelect(genre)
                                     }
-                                )
-                            }
+                                }
+                            )
+                        }
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Divider(color = Color.DarkGray)
@@ -528,6 +540,34 @@ fun HomeScreen(
                                     }
                             )
                         }
+
+                        if (quickMovieGenres.isNotEmpty()) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusGroup()
+                            ) {
+                                itemsIndexed(
+                                    items = quickMovieGenres,
+                                    key = { _, g -> "chip_${g.title}" }
+                                ) { idx, genre ->
+                                    GenreQuickChip(
+                                        title = genre.title,
+                                        isAdult = genre.isAdultCategory,
+                                        modifier = Modifier
+                                            .then(if (idx == 0) Modifier.focusRequester(firstGenreChipFR) else Modifier)
+                                            .focusProperties {
+                                                up = activeTabFR
+                                                if (idx == 0) left = FocusRequester.Cancel
+                                                if (hasHeroVisible) down = heroPlayFocusRequester
+                                            },
+                                        onClick = { onGenreSelect(genre) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 },
                 containerColor = Color.Transparent
@@ -645,7 +685,6 @@ fun HomeScreen(
                                     .height(156.dp)
                                     .background(Color(0xFF0A0A0A))
                             ) {
-                                // Ambijentalna pozadinska slika preko desnih 68% ekrana
                                 if (currentHeroBackdropUrl.isNotEmpty()) {
                                     Box(
                                         modifier = Modifier
@@ -699,7 +738,6 @@ fun HomeScreen(
                                 }
 
                                 currentHeroMovie?.let { (movie, isSeries) ->
-                                    // Centrirani blok u sredini ekrana: tekst lijevo + plakat odmah uz tekst desno
                                     Row(
                                         modifier = Modifier
                                             .align(Alignment.Center)
@@ -759,6 +797,7 @@ fun HomeScreen(
                                                     .focusGroup(),
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
+                                                val upTarget = if (quickMovieGenres.isNotEmpty()) firstGenreChipFR else activeTabFR
                                                 HeroButton(
                                                     text = "Gledaj odmah",
                                                     icon = Icons.Default.PlayArrow,
@@ -768,7 +807,7 @@ fun HomeScreen(
                                                         .focusProperties {
                                                             left = FocusRequester.Cancel
                                                             right = heroDetailsFocusRequester
-                                                            up = activeTabFR
+                                                            up = upTarget
                                                         }
                                                         .onFocusChanged { state ->
                                                             if (state.isFocused &&
@@ -791,7 +830,7 @@ fun HomeScreen(
                                                         .focusProperties {
                                                             left = heroPlayFocusRequester
                                                             right = FocusRequester.Cancel
-                                                            up = activeTabFR
+                                                            up = upTarget
                                                         }
                                                         .onFocusChanged { state ->
                                                             if (state.isFocused &&
@@ -924,6 +963,41 @@ fun HomeScreen(
                     onClick = { showExitDialog = false }
                 )
             }
+        )
+    }
+}
+
+@Composable
+private fun GenreQuickChip(
+    title: String,
+    isAdult: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = modifier
+            .background(
+                color = if (isFocused) Color.Red else Color(0xFF161616),
+                shape = RoundedCornerShape(14.dp)
+            )
+            .border(
+                width = if (isFocused) 1.5.dp else 0.7.dp,
+                color = if (isFocused) Color.White else if (isAdult) Color(0xFFFF6B6B).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(interactionSource = interactionSource, indication = null) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = title,
+            color = if (isFocused) Color.White else if (isAdult) Color(0xFFFF8A8A) else Color.LightGray,
+            fontSize = 10.5.sp,
+            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
         )
     }
 }
@@ -1493,41 +1567,63 @@ fun MovieCard(
     }
 
     val isAuthor = movie.identifier.startsWith("AUTHOR|")
+    val isFranchise = movie.identifier.startsWith("FRANCHISE|")
     var posterUrl by remember(movie.identifier) {
         mutableStateOf(
-            if (isAuthor) {
-                val authorName = movie.identifier.removePrefix("AUTHOR|")
-                SupabaseRepository.getAuthors()
-                    .find { it.name.equals(authorName, ignoreCase = true) }
-                    ?.photoUrl
-                    ?.takeIf { it.isNotBlank() }
-                    ?: viewModel.staticAuthorImages[authorName]
-                    ?: authorImages[authorName].orEmpty()
-            } else {
-                SupabaseRepository.getCatalogItem(movie.identifier)?.posterUrl.orEmpty()
+            when {
+                isAuthor -> {
+                    val authorName = movie.identifier.removePrefix("AUTHOR|")
+                    SupabaseRepository.getAuthors()
+                        .find { it.name.equals(authorName, ignoreCase = true) }
+                        ?.photoUrl
+                        ?.takeIf { it.isNotBlank() }
+                        ?: viewModel.staticAuthorImages[authorName]
+                        ?: authorImages[authorName].orEmpty()
+                }
+                isFranchise -> {
+                    val franchiseName = movie.identifier.removePrefix("FRANCHISE|")
+                    SupabaseRepository.getFranchises()
+                        .find { it.name.equals(franchiseName, ignoreCase = true) }
+                        ?.let { it.posterUrl.ifBlank { it.backdropUrl } }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: viewModel.staticFranchiseImages[franchiseName].orEmpty()
+                }
+                else -> SupabaseRepository.getCatalogItem(movie.identifier)?.posterUrl.orEmpty()
             }
         )
     }
 
     LaunchedEffect(movie.identifier, movie.title) {
-        if (isAuthor) {
-            val authorName = movie.identifier.removePrefix("AUTHOR|")
-            val resolved = SupabaseRepository.getAuthors()
-                .find { it.name.equals(authorName, ignoreCase = true) }
-                ?.photoUrl
-                ?.takeIf { it.isNotBlank() }
-                ?: viewModel.staticAuthorImages[authorName]
-                ?: authorImages[authorName].orEmpty()
-            posterUrl = resolved
-        } else {
-            val sbPoster = SupabaseRepository.getCatalogItem(movie.identifier)?.posterUrl.orEmpty()
-            if (sbPoster.isNotBlank()) {
-                posterUrl = sbPoster
-            } else {
-                val firstArchiveId = movie.identifier.split(",").first()
-                val fallbackUrl = "https://archive.org/services/img/$firstArchiveId"
-                val fetchedUrl = PosterFetcher.fetchPoster(movie.title, isSeries, movie.identifier)
-                posterUrl = fetchedUrl.ifBlank { fallbackUrl }
+        when {
+            isAuthor -> {
+                val authorName = movie.identifier.removePrefix("AUTHOR|")
+                val resolved = SupabaseRepository.getAuthors()
+                    .find { it.name.equals(authorName, ignoreCase = true) }
+                    ?.photoUrl
+                    ?.takeIf { it.isNotBlank() }
+                    ?: viewModel.staticAuthorImages[authorName]
+                    ?: authorImages[authorName].orEmpty()
+                posterUrl = resolved
+            }
+            isFranchise -> {
+                val franchiseName = movie.identifier.removePrefix("FRANCHISE|")
+                val resolved = SupabaseRepository.getFranchises()
+                    .find { it.name.equals(franchiseName, ignoreCase = true) }
+                    ?.let { it.posterUrl.ifBlank { it.backdropUrl } }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: viewModel.staticFranchiseImages[franchiseName].orEmpty()
+                posterUrl = resolved
+            }
+            else -> {
+                val sbPoster = SupabaseRepository.getCatalogItem(movie.identifier)?.posterUrl.orEmpty()
+                if (sbPoster.isNotBlank()) {
+                    posterUrl = sbPoster
+                } else {
+                    val firstArchiveId = movie.identifier.split(",").first()
+                    val fallbackUrl = "https://archive.org/services/img/$firstArchiveId"
+                    val fetchedUrl = PosterFetcher.fetchPoster(movie.title, isSeries, movie.identifier)
+                    posterUrl = fetchedUrl.ifBlank { fallbackUrl }
+                }
             }
         }
     }
@@ -1571,13 +1667,13 @@ fun MovieCard(
                         CircularProgressIndicator(color = Color.Gray, modifier = Modifier.size(18.dp))
                     }
                     if (painter.state is AsyncImagePainter.State.Error) {
-                        if (isAuthor) {
+                        if (isAuthor || isFranchise) {
                             Box(
                                 modifier = Modifier.fillMaxSize().background(Color(0xFF1F1F1F)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Person,
+                                    imageVector = if (isFranchise) Icons.Default.Movie else Icons.Default.Person,
                                     contentDescription = movie.title,
                                     tint = Color.Gray,
                                     modifier = Modifier.size(44.dp)
@@ -1612,13 +1708,13 @@ fun MovieCard(
                         )
                     }
                 }
-            } else if (isAuthor) {
+            } else if (isAuthor || isFranchise) {
                 Box(
                     modifier = Modifier.fillMaxSize().background(Color(0xFF1F1F1F)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Person,
+                        imageVector = if (isFranchise) Icons.Default.Movie else Icons.Default.Person,
                         contentDescription = movie.title,
                         tint = Color.Gray,
                         modifier = Modifier.size(44.dp)
