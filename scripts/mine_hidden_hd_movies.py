@@ -134,7 +134,8 @@ PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)
 JUNK_NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|olympic|championship|"
-    r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|concert|live\s+at|"
+    r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|"
+    r"wrestling|stardom|tjpw|seadlinnng|oz\s+academy|marvelous\s+10th|"
     r"formula\s*1|grand\s+prix|motogp|nascar|super\s+bowl|world\s+cup|uefa|fifa|highlights|full\s+race|full\s+match)\b|"
     r"tour\s+de\s+france|giro\s+d['\s]?italia|making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
 )
@@ -144,7 +145,6 @@ GENERIC_STEM_RE = re.compile(
     r"[0-9a-f]{12,}|[a-z0-9]{10,}|movie|film|output|final|encode)$"
 )
 
-# Stroga detekcija stranih sinkronizacija (španjolski, francuski, talijanski, njemački, ruski, hindi, portugalski...)
 EXPLICIT_DUB_RE = re.compile(
     r"(?i)(?:^|[\s._(\[-])(?:latino|castellano|doblado|espanol|español|audio[\s._-]*esp|"
     r"dublado|vff|vfq|truefrench|italian[\s._-]*dub|german[\s._-]*dub|russian[\s._-]*dub|"
@@ -159,7 +159,67 @@ ENGLISH_OR_DUAL_RE = re.compile(
     r"(?i)(?:^|[\s._(\[-])(?:eng|english|dual|dual[\s._-]*audio|multi|multi[\s._-]*audio|vostfr|ensub|ensubbed|subbed|subs|subtitles|altyaz[ıi])(?:$|[\s._)\]-])"
 )
 
+# TMDB igrani/animirani žanrovi (ako film ima samo Music 10402 ili Music + Documentary, radi se o koncertu)
+NARRATIVE_GENRE_IDS = {28, 12, 16, 35, 80, 18, 10751, 14, 36, 27, 9648, 10749, 878, 10770, 53, 10752, 37}
+
+CLASSICAL_JAZZ_RE = re.compile(
+    r"(?i)\b(?:symphon\w*|philharmon\w*|orchestra\w*|jazz|blues|opera|ballet|classical|concerto|sonata|"
+    r"quartet|quintet|chamber\s+music|mozart|beethoven|bach|chopin|tchaikovsky|vivaldi|verdi|puccini|"
+    r"mahler|brahms|debussy|stravinsky|miles\s+davis|john\s+coltrane|duke\s+ellington|louis\s+armstrong|"
+    r"ella\s+fitzgerald|bb\s+king|b\.b\.\s+king|eric\s+clapton.*blues|montreux\s+jazz)\b"
+)
+ROCK_METAL_RE = re.compile(
+    r"(?i)\b(?:rock|metal|heavy\s+metal|thrash|death\s+metal|black\s+metal|punk|hardcore|grunge|alternative|"
+    r"indie\s+rock|prog\s+rock|psychedelic|gwar|metallica|iron\s+maiden|megadeth|slayer|anthrax|pantera|"
+    r"slipknot|korn|system\s+of\s+a\s+down|tool|rammstein|ac/?dc|led\s+zeppelin|pink\s+floyd|queen|"
+    r"rolling\s+stones|the\s+who|black\s+sabbath|deep\s+purple|judas\s+priest|motorhead|motörhead|"
+    r"nirvana|pearl\s+jam|soundgarden|foo\s+fighters|red\s+hot\s+chili|green\s+day|blink[\s._-]*182|"
+    r"linkin\s+park|muse|radiohead|oasis|blur|u2|coldplay|depeche\s+mode|the\s+cure|jimi\s+hendrix|"
+    r"doors|bon\s+jovi|guns\s+n['\s]?roses|aerosmith|van\s+halen|kiss|rush|genesis|yes|king\s+crimson|"
+    r"dream\s+theater|nightwish|sepultura|gojira|mastodon|opeth|in\s+flames|wacken|download\s+festival|"
+    r"monsters\s+of\s+rock|woodstock|glastonbury|rock\s+in\s+rio)\b"
+)
+
 _REJECTED_BUFFER = []
+
+
+def classify_concert_route(details, arch_md, ident, filename, raw_title):
+    """
+    Ako je stavka koncert ili glazbeni film bez igranog žanra, vraća:
+    ('concert', ['Rock i Metal' | 'Pop glazba' | 'Klasika i Jazz'])
+    Inače vraća (None, None).
+    """
+    g_ids = set(details.get("genre_ids") or [])
+    blob = " ".join(
+        str(x) for x in [
+            ident,
+            filename,
+            raw_title,
+            details.get("orig_title") or "",
+            details.get("hr_title") or "",
+            details.get("overview_hr") or "",
+            arch_md.get("subject") or "",
+            arch_md.get("description") or "",
+        ] if x
+    )
+
+    is_concert = False
+    if 10402 in g_ids and not (g_ids & NARRATIVE_GENRE_IDS):
+        is_concert = True
+    elif 10402 in g_ids and re.search(
+        r"(?i)\b(?:live\s+at|live\s+in|live\s+from|concert|unplugged|mtv|world\s+tour|symphony|philharmonic|festival|ao\s+vivo)\b",
+        blob,
+    ):
+        is_concert = True
+
+    if not is_concert:
+        return None, None
+
+    if CLASSICAL_JAZZ_RE.search(blob):
+        return "concert", ["Klasika i Jazz"]
+    if ROCK_METAL_RE.search(blob):
+        return "concert", ["Rock i Metal"]
+    return "concert", ["Pop glazba"]
 
 
 def has_non_original_dub_audio(arch_md, ident, filename, raw_title, orig_lang):
@@ -171,19 +231,15 @@ def has_non_original_dub_audio(arch_md, ident, filename, raw_title, orig_lang):
     meta_lang = str(arch_md.get("language") or "").lower()
     combined = f"{ident} {fn_clean} {raw_title}"
 
-    # 1. Eksplicitne riječi za sinkronizaciju (Latino, Castellano, Doblado, Dublado, VFF, Dubbed...)
     if EXPLICIT_DUB_RE.search(combined):
         if not re.search(r"(?i)\b(?:dual|multi)\b", combined):
             return True
 
-    # 2. Ako je izvorni jezik filma engleski ('en'), svaka strana jezična oznaka bez ENG/DUAL/SUBS je sinkronizacija
     if (orig_lang or "").lower() == "en":
         if meta_lang and not any(k in meta_lang for k in ("eng", "en", "und", "mul")):
             return True
         if FOREIGN_TAG_RE.search(combined) and not ENGLISH_OR_DUAL_RE.search(combined):
             return True
-
-    # 3. Ako izvorni jezik NIJE engleski (npr. japanski, francuski, korejski), odbaci engleski/španjolski DUB bez originala
     elif orig_lang:
         if re.search(r"(?i)\b(?:dub|dubbed|eng[\s._-]*dub|english[\s._-]*dub|latino|castellano|doblado|dublado)\b", combined):
             if not re.search(r"(?i)\b(?:dual|multi)\b", combined):
@@ -416,7 +472,6 @@ def extract_hidden_movie_candidates(ident, doc, videos, arch_md):
 
 
 def choose_streamable_video_file(videos):
-    """Bira najbolji video <= 8.5 GB, uz prednost za nativni .mp4/.m4v spremnik."""
     valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB]
     if not valid_sized:
         return None
@@ -477,9 +532,14 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
 def mine_hidden_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [EXHAUSTIVE HD MINER] Potpuno mjesečno rudarenje (420 MB – 8.5 GB, MP4 + original audio) ===", flush=True)
+    print("=== [EXHAUSTIVE HD MINER] Potpuno mjesečno rudarenje (filmovi + koncerti po kategorijama) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
+    c_arch_ids, c_tmdb_ids, c_title_years, _ = fetch_existing_catalog_state("concert")
+    existing_archive_ids.update(c_arch_ids)
+    seen_concert_tmdb_ids = set(c_tmdb_ids)
+    seen_concert_title_years = set(c_title_years)
+
     existing_archive_ids.update({
         CHECKPOINT_ARCHIVE_ID,
         "checkpoint:hd_miner_state_v1",
@@ -512,8 +572,8 @@ def mine_hidden_hd_movies():
     pending_months = [w for w in all_months if w[0] not in completed_months]
 
     print(
-        f"  Trenutno u katalogu: {len(seen_tmdb_ids)} filmova ({sum(tmdb_counts.values())} verzija) | "
-        f"Dovršeno mjeseci (2006–2026): {len(completed_months)}/{len(all_months)}.",
+        f"  Trenutno u katalogu: {len(seen_tmdb_ids)} filmova ({sum(tmdb_counts.values())} verzija), "
+        f"{len(seen_concert_tmdb_ids)} koncerata | Dovršeno mjeseci (2006–2026): {len(completed_months)}/{len(all_months)}.",
         flush=True,
     )
 
@@ -595,6 +655,7 @@ def mine_hidden_hd_movies():
     print(f"2/3 Dubinska inspekcija svih {len(cand_list)} prikupljenih kandidata (0 preskočenih stranica)...", flush=True)
 
     added_count = [0]
+    added_concerts = [0]
     discovered_gold_uploaders = set()
 
     def inspect_hd_candidate(doc):
@@ -652,18 +713,25 @@ def mine_hidden_hd_movies():
         is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
         tier = max(best.get("aspect_tier", 1), compute_aspect_tier(f"{ident} {best['filename']}"))
 
-        with mem_lock:
-            cnt_now = tmdb_counts.get(mid, 0)
-            if cnt_now >= 1:
-                needs_mp4_fb = is_mp4_only and not tmdb_has_mp4.get(mid, False)
-                upgrades_tier = tier > tmdb_best_tier.get(mid, 1)
-                if cnt_now >= 2 or (not needs_mp4_fb and not upgrades_tier):
-                    return
-
         details = get_tmdb_movie_details(mid)
         if not details or not details.get("poster_path"):
             mark_rejected(ident, raw_title, parsed_y, existing_archive_ids)
             return
+
+        concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
+        target_media_type = concert_mtype or "movie"
+
+        with mem_lock:
+            if target_media_type == "concert":
+                if mid in seen_concert_tmdb_ids:
+                    return
+            else:
+                cnt_now = tmdb_counts.get(mid, 0)
+                if cnt_now >= 1:
+                    needs_mp4_fb = is_mp4_only and not tmdb_has_mp4.get(mid, False)
+                    upgrades_tier = tier > tmdb_best_tier.get(mid, 1)
+                    if cnt_now >= 2 or (not needs_mp4_fb and not upgrades_tier):
+                        return
 
         rel_year = extract_year_from_text(details.get("release_date") or "") or parsed_y
         if 0 < rel_year < MIN_MOVIE_YEAR:
@@ -676,7 +744,7 @@ def mine_hidden_hd_movies():
             if not (int(tmdb_rt * 0.72) <= arch_rt <= int(tmdb_rt * 1.30)):
                 mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
                 return
-        elif 0 < arch_rt < 50:
+        elif 0 < arch_rt < 45:
             mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
             return
 
@@ -700,9 +768,10 @@ def mine_hidden_hd_movies():
                 mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
                 return
 
-        if has_non_original_dub_audio(arch_md, ident, best["filename"], str(raw_title), details.get("original_language", "")):
-            mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
-            return
+        if target_media_type == "movie":
+            if has_non_original_dub_audio(arch_md, ident, best["filename"], str(raw_title), details.get("original_language", "")):
+                mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
+                return
 
         if not verify_stream_url_playable(best["stream_url"]):
             mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
@@ -713,23 +782,31 @@ def mine_hidden_hd_movies():
         with mem_lock:
             if ident in existing_archive_ids:
                 return
-            cnt_now = tmdb_counts.get(mid, 0)
-            if cnt_now == 0 and norm_t and ty_key in seen_title_years:
-                return
-            if cnt_now >= 1:
-                needs_mp4_fb = is_mp4_only and not tmdb_has_mp4.get(mid, False)
-                upgrades_tier = tier > tmdb_best_tier.get(mid, 1)
-                if cnt_now >= 2 or (not needs_mp4_fb and not upgrades_tier):
+            if target_media_type == "concert":
+                if mid in seen_concert_tmdb_ids or (norm_t and ty_key in seen_concert_title_years):
                     return
-            existing_archive_ids.add(ident)
-            seen_tmdb_ids.add(mid)
-            tmdb_counts[mid] = cnt_now + 1
-            if is_mp4_only:
-                tmdb_has_mp4[mid] = True
-            if tier > tmdb_best_tier.get(mid, -1):
-                tmdb_best_tier[mid] = tier
-            if norm_t:
-                seen_title_years.add(ty_key)
+                existing_archive_ids.add(ident)
+                seen_concert_tmdb_ids.add(mid)
+                if norm_t:
+                    seen_concert_title_years.add(ty_key)
+            else:
+                cnt_now = tmdb_counts.get(mid, 0)
+                if cnt_now == 0 and norm_t and ty_key in seen_title_years:
+                    return
+                if cnt_now >= 1:
+                    needs_mp4_fb = is_mp4_only and not tmdb_has_mp4.get(mid, False)
+                    upgrades_tier = tier > tmdb_best_tier.get(mid, 1)
+                    if cnt_now >= 2 or (not needs_mp4_fb and not upgrades_tier):
+                        return
+                existing_archive_ids.add(ident)
+                seen_tmdb_ids.add(mid)
+                tmdb_counts[mid] = cnt_now + 1
+                if is_mp4_only:
+                    tmdb_has_mp4[mid] = True
+                if tier > tmdb_best_tier.get(mid, -1):
+                    tmdb_best_tier[mid] = tier
+                if norm_t:
+                    seen_title_years.add(ty_key)
 
             upl = doc.get("uploader") or arch_md.get("uploader") or ""
             if isinstance(upl, list):
@@ -738,14 +815,17 @@ def mine_hidden_hd_movies():
             if upl and float(best.get("size_mb") or 0) >= 1200 and upl not in mined_uploaders:
                 discovered_gold_uploaders.add(upl)
 
-        genres = determine_primary_genres(
-            details["genre_ids"],
-            details["companies"],
-            details["orig_title"],
-            details["hr_title"],
-            details["overview_hr"],
-            None,
-        )[:3]
+        if target_media_type == "concert":
+            genres = concert_genres
+        else:
+            genres = determine_primary_genres(
+                details["genre_ids"],
+                details["companies"],
+                details["orig_title"],
+                details["hr_title"],
+                details["overview_hr"],
+                None,
+            )[:3]
 
         pop_score = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (400.0 if tier == 2 else 0.0)
 
@@ -753,7 +833,7 @@ def mine_hidden_hd_movies():
             "archive_id": ident,
             "tmdb_id": mid,
             "title": details["hr_title"],
-            "media_type": "movie",
+            "media_type": target_media_type,
             "genres": genres,
             "release_year": rel_year,
             "rating": round(details["vote_average"], 1),
@@ -762,7 +842,7 @@ def mine_hidden_hd_movies():
             "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
             "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
             "stream_url": best["stream_url"],
-            "is_featured": details["vote_average"] >= 7.8 and 16 not in details["genre_ids"],
+            "is_featured": target_media_type == "movie" and details["vote_average"] >= 7.8 and 16 not in details["genre_ids"],
             "is_valid": True,
             "tmdb_runtime": tmdb_rt,
             "archive_runtime": arch_rt,
@@ -773,12 +853,13 @@ def mine_hidden_hd_movies():
             if mp4_alt and mp4_alt.get("stream_url") and f"{ident},mp4" not in existing_archive_ids:
                 with mem_lock:
                     existing_archive_ids.add(f"{ident},mp4")
-                    tmdb_has_mp4[mid] = True
+                    if target_media_type == "movie":
+                        tmdb_has_mp4[mid] = True
                 rows.append({
                     "archive_id": f"{ident},mp4",
                     "tmdb_id": mid,
                     "title": details["hr_title"],
-                    "media_type": "movie",
+                    "media_type": target_media_type,
                     "genres": genres,
                     "release_year": rel_year,
                     "rating": round(details["vote_average"], 1),
@@ -795,9 +876,13 @@ def mine_hidden_hd_movies():
 
         supabase_upsert("catalog_items", rows, "archive_id")
         with mem_lock:
-            added_count[0] += 1
+            if target_media_type == "concert":
+                added_concerts[0] += 1
+            else:
+                added_count[0] += 1
+        tag = "KONCERT" if target_media_type == "concert" else "HD"
         print(
-            f"  + [HD {int(best['size_mb'])}MB | {match_via}] {details['hr_title']} ({rel_year}) "
+            f"  + [{tag} {int(best['size_mb'])}MB | {match_via}] {details['hr_title']} ({rel_year}) "
             f"[{os.path.basename(best['filename'])}] -> {', '.join(genres)}",
             flush=True,
         )
@@ -823,7 +908,7 @@ def mine_hidden_hd_movies():
                 if (start_i // 12 + 1) % 10 == 0:
                     print(
                         f"  ... Obrađeno {min(start_i + 12, len(items_to_inspect))}/{len(items_to_inspect)} kandidata "
-                        f"(pronađeno skrivenih HD filmova: {added_count[0]})...",
+                        f"(filmova: {added_count[0]}, koncerata: {added_concerts[0]})...",
                         flush=True,
                     )
         finally:
@@ -866,7 +951,8 @@ def mine_hidden_hd_movies():
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
         f"=== [EXHAUSTIVE HD MINER] Završeno za {elapsed:.1f} min! "
-        f"Pronađeno i dodano {added_count[0]} filmova | Ukupno u bazi: {len(seen_tmdb_ids)} | "
+        f"Dodano {added_count[0]} filmova i {added_concerts[0]} koncerata | "
+        f"Ukupno u bazi: {len(seen_tmdb_ids)} filmova, {len(seen_concert_tmdb_ids)} koncerata | "
         f"Mjeseci (2006–2026): {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
