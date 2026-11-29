@@ -187,7 +187,7 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
 def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_ids):
     """
     Otkriva dodatne igrane franšize iz baze kombinirajući najpopularnije filmove
-    i najnovije dodane filmove iz naknadnog rudarenja.
+    i zadnjih 1200 novododanih filmova iz naknadnog rudarenja.
     """
     popular_mids = sorted(
         catalog_by_tmdb.keys(),
@@ -199,7 +199,7 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
         catalog_by_tmdb.keys(),
         key=lambda m: int(catalog_by_tmdb[m].get("id") or 0),
         reverse=True,
-    )[:350]
+    )[:1200]
 
     combined_mids = []
     seen_m = set()
@@ -215,7 +215,7 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
         if not row:
             return None
         g_list = [g.lower() for g in (row.get("genres") or [])]
-        if any("animiran" in g or "crtić" in g or "dokumentar" in g for g in g_list):
+        if any("animiran" in g or "crtić" in g or "dokumentar" in g or "18+" in g for g in g_list):
             return None
         data = safe_get(
             f"{TMDB_BASE}/movie/{mid}",
@@ -235,7 +235,7 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
 
     discovered = [cid for cid, cnt in col_hits.items() if cnt >= MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE]
     discovered.sort(key=lambda c: col_hits[c], reverse=True)
-    return discovered[:40]
+    return discovered[:60]
 
 
 def run_franchises_sync():
