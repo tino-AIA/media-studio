@@ -382,6 +382,18 @@ def supabase_patch_row(table, row_id, payload):
         print(f"[Supabase PATCH iznimka] {e}", flush=True)
 
 
+def supabase_deactivate_archive_id(archive_id):
+    """Deaktivira najslabiju verziju po archive_id kada se zamijeni boljom verzijom."""
+    if not archive_id or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return
+    encoded_id = urllib.parse.quote(str(archive_id), safe="")
+    url = f"{SUPABASE_URL}/rest/v1/catalog_items?archive_id=eq.{encoded_id}"
+    try:
+        session.patch(url, headers=SB_HEADERS, json={"is_valid": False}, timeout=(3, 6))
+    except Exception:
+        pass
+
+
 def supabase_delete_author_movies(author_db_id):
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
@@ -409,7 +421,7 @@ def fetch_existing_catalog_state(media_type_filter=None):
         headers["Range"] = f"{offset}-{offset + page_size - 1}"
         query_url = (
             f"{SUPABASE_URL}/rest/v1/catalog_items"
-            f"?select=id,archive_id,tmdb_id,title,media_type,release_year,genres,description_hr,stream_url,episodes,is_valid"
+            f"?select=id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,description_hr,stream_url,episodes,is_valid"
             f"&order=id.asc"
         )
         try:
@@ -549,35 +561,101 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
 def compute_aspect_tier(filename, width=0, height=0):
     """2 = potvrđeni 16:9 / widescreen / HD, 1 = nepoznat omjer, 0 = potvrđeni 4:3 / fullscreen / VHS."""
     if width > 0 and height > 0:
+        if height < 540:
+            return 0
         ratio = width / float(height)
-        if ratio >= 1.55:
+        if ratio >= 1.55 and height >= 700:
             return 2
         if ratio < 1.48:
             return 0
+        return 1
 
     lower = (filename or "").lower()
-    if WIDESCREEN_TAG_RE.search(lower):
-        return 2
     if FULLSCREEN_4_3_TAG_RE.search(lower):
         return 0
+    if WIDESCREEN_TAG_RE.search(lower):
+        return 2
     return 1
 
 
-def pick_best_video_file(video_files):
-    """Daje snažan prioritet 16:9 / widescreen verzijama i izvornim 1080p datotekama (.mp4 i .mkv)."""
-    def sort_key(f):
-        fname_lower = f["filename"].lower()
-        is_deriv = f.get("is_derivative", False)
-        aspect_tier = f.get("aspect_tier", compute_aspect_tier(fname_lower, f.get("width", 0), f.get("height", 0)))
-        if not is_deriv and fname_lower.endswith((".mp4", ".m4v")):
-            format_tier = 0
-        elif not is_deriv and fname_lower.endswith(".mkv"):
-            format_tier = 1
-        elif fname_lower.endswith((".mp4", ".m4v")):
-            format_tier = 2
+def compute_true_quality_score(filename, size_mb=0.0, duration_mins=0, width=0, height=0, is_derivative=False):
+    """
+    Računa stvarni bodovni rang kvalitete (0 - 120) na temelju stvarnih Archive.org width/height
+    metapodataka, formata (.mp4 vs .mkv), izvora i bitratea (razotkriva lažne 1080p / VHS ripove).
+    """
+    fname_lower = urllib.parse.unquote(str(filename or "")).lower()
+    score = 0
+
+    # 1. Nativni format (MP4 radi bez transkodiranja na svim uređajima)
+    if fname_lower.endswith((".mp4", ".m4v")):
+        score += 30 if not is_derivative else 22
+    elif fname_lower.endswith(".mkv"):
+        score += 12
+    else:
+        score += 4
+
+    # 2. Stvarna rezolucija iz Archive.org metapodataka (prioritet nad nazivom datoteke!)
+    if height > 0:
+        if height >= 1000:
+            score += 42
+        elif height >= 700:
+            score += 30
+        elif height >= 540:
+            score += 14
         else:
-            format_tier = 3
-        return (-aspect_tier, format_tier, -f["size_mb"])
+            score -= 10  # VHS / 480p ili niže čak i ako u nazivu piše 1080p
+    else:
+        if re.search(r"\b(?:2160p|4k|1080p)\b", fname_lower):
+            score += 22
+        elif re.search(r"\b720p\b", fname_lower):
+            score += 15
+        elif re.search(r"\b(?:480p|360p|vhs|vhdrip|cam|ts)\b", fname_lower):
+            score -= 8
+        else:
+            score += 8
+
+    # 3. Oznake izvora i ripa u nazivu
+    if re.search(r"\b(?:bluray|blu[\s._-]*ray|bdrip|brrip|web[\s._-]*dl|webdl|criterion|arrow|eureka|kino[\s._-]*lorber|remastered|restored)\b", fname_lower):
+        score += 15
+    elif re.search(r"\b(?:webrip|hdrip|yts|yify|rarbg)\b", fname_lower):
+        score += 10
+
+    if re.search(r"\b(?:vhs|vhdrip|tvrip|cam|hdcam|ts|telesync|telecine|screener)\b", fname_lower):
+        score -= 25
+
+    # 4. Optimalni bitrate (1.2 GB – 6.5 GB za dugometražni film daje čistu HD sliku bez preopterećenja)
+    mb = float(size_mb or 0)
+    if duration_mins > 0 and mb > 0:
+        mb_per_min = mb / float(duration_mins)
+        if 12.0 <= mb_per_min <= 65.0:
+            score += 15
+        elif 7.0 <= mb_per_min < 12.0:
+            score += 8
+        elif mb_per_min > 85.0:
+            score -= 5
+    elif 1200 <= mb <= 6500:
+        score += 12
+    elif 650 <= mb < 1200:
+        score += 6
+
+    return max(0, min(120, int(score)))
+
+
+def pick_best_video_file(video_files):
+    """Daje prioritet stvarnoj rezoluciji, nativnim .mp4 datotekama i čistom bitrateu."""
+    def sort_key(f):
+        q_score = f.get("quality_score")
+        if q_score is None:
+            q_score = compute_true_quality_score(
+                f.get("filename", ""),
+                f.get("size_mb", 0),
+                f.get("duration_mins", 0),
+                f.get("width", 0),
+                f.get("height", 0),
+                f.get("is_derivative", False),
+            )
+        aspect_tier = f.get("aspect_tier", compute_aspect_tier(f.get("filename", ""), f.get("width", 0), f.get("height", 0)))
+        return (-q_score, -aspect_tier, -float(f.get("size_mb") or 0))
 
     ordered = sorted(video_files, key=sort_key)
     for candidate in ordered:
@@ -815,16 +893,20 @@ def _extract_popcorn_shotlist_videos(md, meta_runtime, min_size_mb, allow_mkv):
 
         ref_fname = unquoted_path.rsplit("/", 1)[-1]
         est_size_mb = max(min_size_mb + 200, 1400 if "1080p" in ref_fname.lower() else 850)
+        w = 1920 if "1080p" in ref_fname.lower() else (1280 if "720p" in ref_fname.lower() else 0)
+        h = 1080 if "1080p" in ref_fname.lower() else (720 if "720p" in ref_fname.lower() else 0)
+        is_deriv = ".ia.mp4" in ref_fname.lower()
         extracted.append({
             "filename": ref_fname,
             "size_mb": est_size_mb,
             "duration_mins": resolved_mins,
             "stream_url": encoded_url,
-            "is_derivative": ".ia.mp4" in ref_fname.lower(),
-            "width": 1920 if "1080p" in ref_fname.lower() else (1280 if "720p" in ref_fname.lower() else 0),
-            "height": 1080 if "1080p" in ref_fname.lower() else (720 if "720p" in ref_fname.lower() else 0),
-            "aspect_ratio": 1.778 if ("1080p" in ref_fname.lower() or "720p" in ref_fname.lower()) else 0.0,
-            "aspect_tier": compute_aspect_tier(ref_fname)
+            "is_derivative": is_deriv,
+            "width": w,
+            "height": h,
+            "aspect_ratio": 1.778 if w > 0 else 0.0,
+            "aspect_tier": compute_aspect_tier(ref_fname, w, h),
+            "quality_score": compute_true_quality_score(ref_fname, est_size_mb, resolved_mins, w, h, is_deriv),
         })
 
     return extracted
@@ -867,6 +949,7 @@ def get_archive_item_details(identifier, min_size_mb=35, allow_mkv=True):
         except (ValueError, TypeError):
             height = 0
         aspect_ratio = round(width / float(height), 3) if (width > 0 and height > 0) else 0.0
+        is_deriv = ".ia.mp4" in fname.lower() or f.get("source") == "derivative"
 
         file_mins = parse_duration_minutes(f.get("length")) or meta_runtime
         encoded_name = "/".join(urllib.parse.quote(p) for p in fname.split("/"))
@@ -876,11 +959,12 @@ def get_archive_item_details(identifier, min_size_mb=35, allow_mkv=True):
             "size_mb": size_mb,
             "duration_mins": file_mins,
             "stream_url": stream_url,
-            "is_derivative": ".ia.mp4" in fname.lower() or f.get("source") == "derivative",
+            "is_derivative": is_deriv,
             "width": width,
             "height": height,
             "aspect_ratio": aspect_ratio,
-            "aspect_tier": compute_aspect_tier(fname, width, height)
+            "aspect_tier": compute_aspect_tier(fname, width, height),
+            "quality_score": compute_true_quality_score(fname, size_mb, file_mins, width, height, is_deriv),
         })
 
     popcorn_videos = _extract_popcorn_shotlist_videos(md, meta_runtime, min_size_mb, allow_mkv)
