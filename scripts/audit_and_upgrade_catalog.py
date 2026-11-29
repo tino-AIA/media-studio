@@ -71,7 +71,7 @@ mem_lock = threading.RLock()
 
 def _create_fresh_http_session():
     sess = requests.Session()
-    adp = requests.adapters.HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=0)
+    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=0)
     sess.mount("https://", adp)
     sess.mount("http://", adp)
     if hasattr(sc, "session"):
@@ -81,8 +81,8 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_AUDIT_DURATION_SECONDS = 35 * 60
-BATCH_MOVIES_PER_RUN = 450
+MAX_AUDIT_DURATION_SECONDS = 48 * 60
+BATCH_MOVIES_PER_RUN = 1800
 CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v1"
 
 
@@ -221,7 +221,6 @@ def audit_and_upgrade_catalog():
         if mid > 0:
             by_tmdb.setdefault(mid, []).append(row)
 
-    # Prioritet: filmovi s više verzija ili neprevedenim opisom/naslovom
     def priority_key(m):
         rows = by_tmdb[m]
         has_untranslated = any(is_text_untranslated_to_croatian(r.get("description_hr") or "") for r in rows)
@@ -262,7 +261,7 @@ def audit_and_upgrade_catalog():
             return False
 
         orig_lang = (details.get("original_language") or "").lower()
-        allowed_iso = {"eng", "und"} | ISO_639_1_TO_2.get(orig_lang, set())
+        allowed_iso = {"eng", "und", "zxx"} | ISO_639_1_TO_2.get(orig_lang, set())
         rel_year = extract_year_from_text(details.get("release_date") or "") or int(rows[0].get("release_year") or 0)
         hr_title = (details.get("hr_title") or "").strip()
         hr_overview = (details.get("overview_hr") or "").strip()
@@ -282,7 +281,7 @@ def audit_and_upgrade_catalog():
             is_multi = track_cnt >= 2
 
             is_bad_dub = False
-            if track_cnt >= 1 and track_langs and "und" not in track_langs:
+            if track_cnt >= 1 and track_langs and not (track_langs & {"und", "zxx"}):
                 if not (track_langs & allowed_iso):
                     is_bad_dub = True
 
@@ -336,7 +335,6 @@ def audit_and_upgrade_catalog():
             if abs(new_pop - old_pop) >= 5.0:
                 patch_payload["popularity_score"] = new_pop
 
-            # Provjera i ažuriranje hrvatskog naslova i opisa ako su ostali neprevedeni
             title_updated = False
             if hr_title and hr_title != old_title and orig_lang != "en":
                 patch_payload["title"] = hr_title
@@ -419,12 +417,12 @@ def audit_and_upgrade_catalog():
 
         return True
 
-    pool = ThreadPoolExecutor(max_workers=6)
+    pool = ThreadPoolExecutor(max_workers=12)
     try:
-        for start_i in range(0, len(batch_mids), 12):
+        for start_i in range(0, len(batch_mids), 16):
             if time.monotonic() > deadline_ts:
                 break
-            chunk = batch_mids[start_i:start_i + 12]
+            chunk = batch_mids[start_i:start_i + 16]
             fut_map = {pool.submit(audit_single_movie, m): m for m in chunk}
             try:
                 for fut in as_completed(fut_map, timeout=min(35, max(2.0, deadline_ts - time.monotonic()))):
@@ -437,6 +435,15 @@ def audit_and_upgrade_catalog():
             except Exception:
                 for f in fut_map:
                     f.cancel()
+
+            if (start_i // 16 + 1) % 10 == 0:
+                save_audit_checkpoint(audited_ids)
+                print(
+                    f"  ... Revidirano ukupno {len(audited_ids)}/{len(by_tmdb)} | "
+                    f"HR prijevodi: {stats['translated_hr']}, prerangirano: {stats['reranked']}, "
+                    f"nadograđeno: {stats['upgraded_replaced']}...",
+                    flush=True,
+                )
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
