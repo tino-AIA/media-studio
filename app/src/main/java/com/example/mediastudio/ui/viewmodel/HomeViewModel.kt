@@ -39,7 +39,8 @@ data class GenreOption(
     val isAnimationCategory: Boolean = false,
     val isSeriesCategory: Boolean = false,
     val isConcertCategory: Boolean = false,
-    val isAuthorCollection: Boolean = false
+    val isAuthorCollection: Boolean = false,
+    val isFranchiseCollection: Boolean = false
 )
 
 data class RatedMovie(
@@ -401,17 +402,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     var staticAuthorImages: Map<String, String> = fallbackAuthorImages
         private set
 
+    var staticFranchiseImages: Map<String, String> = emptyMap()
+        private set
+
     private val movieBaseQuery = "mediatype:movies AND (collection:feature_films OR collection:opensource_movies OR collection:SciFi_Films OR collection:film_noir) AND -collection:television AND -subject:news AND -subject:animation AND -subject:cartoon"
 
-    val movieGenreDefinitions = listOf(
+    // 5 vodoravnih redova na početnom ekranu Filmova (ispod Hero bannera = ukupno 6 sekcija):
+    // 1. Hero -> 2. Top 10 danas -> 3. Autori -> 4. Filmske Franšize -> 5. Klasici i Najgledanije -> 6. Ex-Yu klasici
+    val homeMovieRowDefinitions = listOf(
         GenreOption("Top 10 danas", movieBaseQuery, "downloads desc"),
+        GenreOption("Filmografije i Kolekcije Autora", "", "", isAuthorCollection = true),
+        GenreOption("Filmske Franšize", "", "", isFranchiseCollection = true),
         GenreOption("Klasici i Najgledanije", movieBaseQuery, "downloads desc"),
         GenreOption(
             "Ex-Yu klasici",
             "mediatype:(movies OR web) AND (language:(Croatian OR Serbian OR \"Serbo-Croatian\" OR Bosnian OR Slovenian OR Macedonian) OR subject:(Yugoslavia OR \"Jadran Film\" OR \"Avala Film\" OR \"Zagreb Film\" OR \"domaci film\"))",
             "downloads desc"
-        ),
-        GenreOption("Filmografije i Kolekcije Autora", "", "", isAuthorCollection = true),
+        )
+    )
+
+    // Pojedinačni žanrovi prebačeni u lijevi bočni izbornik i brze filter-chipove
+    val individualMovieGenres = listOf(
         GenreOption("Sci-Fi klasici", "$movieBaseQuery AND subject:(sci-fi OR \"science fiction\")"),
         GenreOption("Akcija i avantura", "$movieBaseQuery AND subject:(action OR adventure)"),
         GenreOption("Triler i misterija", "$movieBaseQuery AND subject:(thriller OR mystery OR noir)"),
@@ -429,6 +440,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             isAdultCategory = true
         )
     )
+
+    val movieGenreDefinitions = homeMovieRowDefinitions + individualMovieGenres
+
+    fun getAvailableSidebarMovieGenres(): List<GenreOption> {
+        return individualMovieGenres.filter { !it.isAdultCategory || isAdultCategoryUnlocked }
+    }
 
     val animationGenreDefinitions = listOf(
         GenreOption("Top 10 animiranih", "mediatype:movies AND (subject:animation OR subject:cartoon)", "downloads desc", isAnimationCategory = true),
@@ -553,7 +570,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         AppUpdateManager.set18PlusEnabled(getApplication(), unlocked)
         viewModelScope.launch {
             if (unlocked && getOrBuildCatalogSnapshot().adultMovies.isEmpty() && unlockedAdultMovies.isEmpty()) {
-                val adultGenre = movieGenreDefinitions.firstOrNull { it.isAdultCategory }
+                val adultGenre = individualMovieGenres.firstOrNull { it.isAdultCategory }
                 if (adultGenre != null) {
                     val fetched = fetchFromArchiveFallback(
                         query = adultGenre.query,
@@ -821,6 +838,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun rebuildCategoriesFromSupabase() = withContext(Dispatchers.Default) {
         val snap = getOrBuildCatalogSnapshot()
         val sbAuthors = SupabaseRepository.getAuthors()
+        val sbFranchises = SupabaseRepository.getFranchises()
 
         val mergedAuthorPhotos = fallbackAuthorImages.toMutableMap()
         for (a in sbAuthors) {
@@ -830,7 +848,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
         staticAuthorImages = mergedAuthorPhotos
 
-        val supabaseAdultMovies = snap.adultMovies
+        val franchisePhotoMap = HashMap<String, String>(sbFranchises.size)
+        for (f in sbFranchises) {
+            val img = f.posterUrl.ifBlank { f.backdropUrl }
+            if (img.isNotBlank()) {
+                franchisePhotoMap[f.name] = img
+            }
+        }
+        staticFranchiseImages = franchisePhotoMap
+
         val liveActionMovies = snap.liveActionMovies
         val animatedMoviesAndShorts = snap.animatedMoviesAndShorts
         val liveActionSeries = snap.liveActionSeries
@@ -843,57 +869,62 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             exactAuthorOrder.map { ArchiveMovie(identifier = "AUTHOR|$it", title = it) }
         }
 
+        val franchiseList = sbFranchises.map {
+            ArchiveMovie(
+                identifier = "FRANCHISE|${it.name}",
+                title = it.name,
+                description = it.descriptionHr.takeIf { d -> d.isNotBlank() }
+            )
+        }
+
         if (_selectedGenre.value?.isAuthorCollection == true) {
             _genreMovies.value = authorList.map { RatedMovie(it, "", 0.0) }
             _totalGenreMoviesCount.value = authorList.size
             _totalGenrePages.value = 1
+        } else if (_selectedGenre.value?.isFranchiseCollection == true) {
+            _genreMovies.value = franchiseList.map { RatedMovie(it, "", 0.0) }
+            _totalGenreMoviesCount.value = franchiseList.size
+            _totalGenrePages.value = 1
         }
 
-        val builtMovieCategories = movieGenreDefinitions.mapNotNull { genre ->
+        // Deduplikacija između traka na početnom ekranu da se isti plakati ne ponavljaju
+        val usedMovieIdsOnHome = HashSet<String>(60)
+
+        val builtMovieCategories = homeMovieRowDefinitions.mapNotNull { genre ->
             when {
-                genre.isAuthorCollection -> genre to authorList
-                genre.isAdultCategory -> {
-                    if (isAdultCategoryUnlocked) {
-                        val combinedAdult = (supabaseAdultMovies.map { it.toArchiveMovie() } + unlockedAdultMovies)
-                            .distinctBy { it.identifier }
-                        if (combinedAdult.isNotEmpty()) {
-                            genre to combinedAdult
-                        } else {
-                            viewModelScope.launch { setAdultCategoryUnlocked(true) }
-                            null
-                        }
-                    } else {
-                        null
-                    }
-                }
+                genre.isAuthorCollection -> if (authorList.isNotEmpty()) genre to authorList else null
+                genre.isFranchiseCollection -> if (franchiseList.isNotEmpty()) genre to franchiseList else null
                 genre.title == "Top 10 danas" -> {
-                    val top10 = rankTop10Items(liveActionMovies, minRating = 6.0).take(10).map { it.toArchiveMovie() }
+                    val top10 = rankTop10Items(liveActionMovies, minRating = 6.0)
+                        .take(10)
+                        .map { it.toArchiveMovie() }
+                    top10.forEach { usedMovieIdsOnHome.add(it.identifier) }
                     if (top10.isNotEmpty()) genre to top10 else null
                 }
                 genre.title == "Klasici i Najgledanije" -> {
-                    val classics = liveActionMovies.sortedWith(
-                        compareByDescending<SupabaseCatalogItem> { it.rating }
-                            .thenByDescending { it.popularityScore }
-                    ).take(20).map { it.toArchiveMovie() }
-                    if (classics.isNotEmpty()) genre to classics else null
-                }
-                genre.title == "Ex-Yu klasici" -> {
-                    val exYuMovies = liveActionMovies.filter { isExYuItem(it) }
+                    val classics = liveActionMovies
+                        .filter { it.archiveId !in usedMovieIdsOnHome && !isExYuItem(it) }
                         .sortedWith(
                             compareByDescending<SupabaseCatalogItem> { it.rating }
                                 .thenByDescending { it.popularityScore }
-                        ).take(20).map { it.toArchiveMovie() }
+                        )
+                        .take(20)
+                        .map { it.toArchiveMovie() }
+                    classics.forEach { usedMovieIdsOnHome.add(it.identifier) }
+                    if (classics.isNotEmpty()) genre to classics else null
+                }
+                genre.title == "Ex-Yu klasici" -> {
+                    val exYuMovies = liveActionMovies
+                        .filter { isExYuItem(it) && it.archiveId !in usedMovieIdsOnHome }
+                        .sortedWith(
+                            compareByDescending<SupabaseCatalogItem> { it.rating }
+                                .thenByDescending { it.popularityScore }
+                        )
+                        .take(20)
+                        .map { it.toArchiveMovie() }
                     if (exYuMovies.isNotEmpty()) genre to exYuMovies else null
                 }
-                else -> {
-                    val matching = liveActionMovies.filter { item ->
-                        item.genres.any { it.equals(genre.title, ignoreCase = true) }
-                    }.sortedWith(
-                        compareByDescending<SupabaseCatalogItem> { it.rating }
-                            .thenByDescending { it.popularityScore }
-                    ).take(20).map { it.toArchiveMovie() }
-                    if (matching.isNotEmpty()) genre to matching else null
-                }
+                else -> null
             }
         }
 
@@ -928,8 +959,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val disneyShorts = shortCartoons.filter { item ->
                         item.genres.any { it.equals("Disney kratki crtići", ignoreCase = true) } || isDisneyOrPixarItem(item)
                     }.sortedWith(
-                        compareByDescending<SupabaseCatalogItem> { it.rating }
-                            .thenByDescending { it.popularityScore }
+                        compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                     ).take(20).map { it.toArchiveMovie() }
                     if (disneyShorts.isNotEmpty()) genre to disneyShorts else null
                 }
@@ -1224,6 +1254,26 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
+                if (genre.isFranchiseCollection) {
+                    val sbFranchises = SupabaseRepository.getFranchises()
+                    val list = sbFranchises.map {
+                        RatedMovie(
+                            ArchiveMovie(
+                                identifier = "FRANCHISE|${it.name}",
+                                title = it.name,
+                                description = it.descriptionHr.takeIf { d -> d.isNotBlank() }
+                            ),
+                            "",
+                            0.0
+                        )
+                    }
+                    _genreMovies.value = list
+                    _totalGenreMoviesCount.value = list.size
+                    _totalGenrePages.value = 1
+                    _isGenreLoading.value = false
+                    return@launch
+                }
+
                 if (genre.isAdultCategory) {
                     if (_genreMovies.value.isEmpty()) {
                         _isGenreLoading.value = true
@@ -1261,8 +1311,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                     if (combinedAdult.isNotEmpty()) {
                         unlockedAdultMovies = combinedAdult.map { it.movie }.take(20)
-                        val currentWithoutAdult = _movieCategories.value.filterNot { it.first.isAdultCategory }
-                        _movieCategories.value = currentWithoutAdult + (genre to unlockedAdultMovies)
                     }
                     return@launch
                 }
