@@ -415,7 +415,7 @@ fun HomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 3.dp)
+                                .padding(horizontal = 14.dp, vertical = 2.dp)
                                 .focusGroup(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -465,9 +465,9 @@ fun HomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 3.dp)
+                                .padding(horizontal = 14.dp, vertical = 2.dp)
                                 .focusGroup(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             TabButton(
                                 title = "🎬 Filmovi",
@@ -542,25 +542,26 @@ fun HomeScreen(
                         }
 
                         if (quickMovieGenres.isNotEmpty()) {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .focusGroup()
+                                    .padding(horizontal = 14.dp, vertical = 2.dp)
+                                    .focusGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                itemsIndexed(
-                                    items = quickMovieGenres,
-                                    key = { _, g -> "chip_${g.title}" }
-                                ) { idx, genre ->
+                                quickMovieGenres.forEachIndexed { idx, genre ->
+                                    val chipShortTitle = shortGenreChipTitle(genre.title)
+                                    val chipWeight = if (genre.isAdultCategory) 0.72f else 1f
                                     GenreQuickChip(
-                                        title = genre.title,
+                                        title = chipShortTitle,
                                         isAdult = genre.isAdultCategory,
                                         modifier = Modifier
+                                            .weight(chipWeight)
                                             .then(if (idx == 0) Modifier.focusRequester(firstGenreChipFR) else Modifier)
                                             .focusProperties {
                                                 up = activeTabFR
                                                 if (idx == 0) left = FocusRequester.Cancel
+                                                if (idx == quickMovieGenres.lastIndex) right = FocusRequester.Cancel
                                                 if (hasHeroVisible) down = heroPlayFocusRequester
                                             },
                                         onClick = { onGenreSelect(genre) }
@@ -967,6 +968,16 @@ fun HomeScreen(
     }
 }
 
+private fun shortGenreChipTitle(fullTitle: String): String {
+    return when {
+        fullTitle.startsWith("Sci-Fi", ignoreCase = true) -> "Sci-Fi"
+        fullTitle.startsWith("Akcija", ignoreCase = true) -> "Akcija"
+        fullTitle.startsWith("Triler", ignoreCase = true) -> "Triler"
+        fullTitle.startsWith("18+", ignoreCase = true) -> "18+"
+        else -> fullTitle
+    }
+}
+
 @Composable
 private fun GenreQuickChip(
     title: String,
@@ -979,25 +990,29 @@ private fun GenreQuickChip(
 
     Box(
         modifier = modifier
+            .height(26.dp)
             .background(
                 color = if (isFocused) Color.Red else Color(0xFF161616),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(8.dp)
             )
             .border(
                 width = if (isFocused) 1.5.dp else 0.7.dp,
-                color = if (isFocused) Color.White else if (isAdult) Color(0xFFFF6B6B).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(14.dp)
+                color = if (isFocused) Color.White else if (isAdult) Color(0xFFFF6B6B).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(8.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null) { onClick() }
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = title,
             color = if (isFocused) Color.White else if (isAdult) Color(0xFFFF8A8A) else Color.LightGray,
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
             fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1090,7 +1105,7 @@ private fun HomeTvHighlightIconButton(
 
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(34.dp)
             .background(
                 color = if (isFocused) Color.Red else Color.Transparent,
                 shape = RoundedCornerShape(8.dp)
@@ -1152,7 +1167,7 @@ private fun SearchTriggerBar(
 
     Row(
         modifier = modifier
-            .height(36.dp)
+            .height(34.dp)
             .background(
                 color = if (isFocused) Color(0xFF2A2A2A) else Color(0xFF161616),
                 shape = RoundedCornerShape(8.dp)
@@ -1170,7 +1185,7 @@ private fun SearchTriggerBar(
             imageVector = Icons.Default.Search,
             contentDescription = "Pretraži",
             tint = if (isFocused) Color.White else Color.Gray,
-            modifier = Modifier.size(17.dp)
+            modifier = Modifier.size(16.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
@@ -1195,24 +1210,25 @@ private fun TabButton(
 
     Box(
         modifier = modifier
+            .height(26.dp)
             .background(
                 color = if (isSelected) Color.Red else if (isFocused) Color(0xFF2B2B2B) else Color(0xFF1A1A1A),
                 shape = RoundedCornerShape(8.dp)
             )
             .border(
-                width = if (isFocused) 1.8.dp else 0.8.dp,
+                width = if (isFocused) 1.5.dp else 0.8.dp,
                 color = if (isFocused) Color.White.copy(alpha = 0.88f) else if (isSelected) Color.Red else Color.White.copy(alpha = 0.20f),
                 shape = RoundedCornerShape(8.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null) { onClick() }
-            .padding(horizontal = 5.dp, vertical = 7.dp),
+            .padding(horizontal = 5.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = title,
             color = Color.White,
             fontWeight = FontWeight.Bold,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
