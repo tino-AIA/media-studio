@@ -104,6 +104,13 @@ BLOCKED_REGIONAL_AND_ARABIC_KEYWORDS = [
 ARABIC_OR_INDIC_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u0900-\u0D7F]")
 NON_LATIN_TITLE_RE = re.compile(r"[^\u0000-\u024F\u1E00-\u1EFF\s\d\W]")
 
+ENGLISH_STOPWORDS_RE = re.compile(
+    r"(?i)\b(?:the|and|with|from|into|their|they|them|his|her|she|who|when|where|which|while|after|before|between|through|about|against|during|without|under|over|young|woman|story|life|world|family|father|mother|daughter|son|love|death|find|finds|must|become|becomes|discovers|trying|begins|returns|takes|makes|lives)\b"
+)
+CROATIAN_MARKERS_RE = re.compile(
+    r"(?i)(?:[čćžšđ]|(?:\b(?:koji|koja|koje|kojeg|kojem|njegov|njegova|njegovo|njezin|njezina|nakon|prije|tijekom|između|prema|protiv|kroz|svijet|obitelj|priča|život|mladi|žena|čovjek|otac|majka|sin|kći|ljubav|smrt|otkriva|pokušava|počinje|vraća|postaje|godine|kada|gdje|dok)\b))"
+)
+
 HENTAI_AND_ADULT_KEYWORDS = [
     "hentai", "ecchi", "yaoi", "yuri", "erotic", "erotica", "xxx", "porn", "porno",
     "pornography", "adult anime", "adult film", "softcore", "hardcore", "nsfw",
@@ -309,28 +316,85 @@ def safe_get(url, params=None, timeout=6, max_bytes=3_000_000):
     return None
 
 
+def is_text_untranslated_to_croatian(text):
+    """Vraća True ako je tekst očit na engleskom/stranom jeziku umjesto na hrvatskom."""
+    if not text or len(text.strip()) < 15:
+        return False
+    s = text.strip()
+    if NON_LATIN_TITLE_RE.search(s):
+        return True
+    en_hits = len(ENGLISH_STOPWORDS_RE.findall(s))
+    hr_hits = len(CROATIAN_MARKERS_RE.findall(s))
+    return en_hits >= 3 and hr_hits == 0
+
+
 def translate_to_croatian(text):
+    """Prevodi tekst na hrvatski putem Google Translate GTX + MyMemory fallbacka ako dođe do rate-limita."""
     if not text or len(text.strip()) < 2:
         return text
-    key = text[:300]
+    src = text.strip()[:1500]
+    key = src[:300]
     with state_lock:
         if key in _translation_cache:
             return _translation_cache[key]
+
+    # 1. Google Translate (2 pokušaja s kratkom pauzom kod 429)
+    for attempt in range(2):
+        try:
+            r = session.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "gtx", "sl": "auto", "tl": "hr", "dt": "t", "q": src},
+                timeout=(2.5, 4.5),
+            )
+            if r.status_code == 200:
+                data = r.json()
+                translated = "".join(part[0] for part in (data[0] or []) if part and part[0]).strip()
+                if translated and translated.lower() != src.lower():
+                    with state_lock:
+                        _translation_cache[key] = translated
+                    return translated
+                break
+            if r.status_code == 429 and attempt == 0:
+                time.sleep(0.9)
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.4)
+
+    # 2. Fallback na MyMemory API (do 500 znakova po zahtjevu, spojeno po rečenicama)
     try:
-        r = session.get(
-            "https://translate.googleapis.com/translate_a/single",
-            params={"client": "gtx", "sl": "auto", "tl": "hr", "dt": "t", "q": text[:1500]},
-            timeout=(2.5, 4)
-        )
-        if r.status_code == 200:
-            data = r.json()
-            translated = "".join(part[0] for part in (data[0] or []) if part and part[0]).strip()
-            if translated:
+        chunks = []
+        current = ""
+        for sentence in re.split(r"(?<=[.!?])\s+", src):
+            if len(current) + len(sentence) + 1 <= 480:
+                current = f"{current} {sentence}".strip()
+            else:
+                if current:
+                    chunks.append(current)
+                current = sentence[:480]
+        if current:
+            chunks.append(current)
+
+        translated_parts = []
+        for ch in chunks[:3]:
+            mr = session.get(
+                "https://api.mymemory.translated.net/get",
+                params={"q": ch, "langpair": "en|hr"},
+                timeout=(2.5, 4.5),
+            )
+            if mr.status_code == 200:
+                mdata = mr.json()
+                t_part = ((mdata.get("responseData") or {}).get("translatedText") or "").strip()
+                if t_part and "MYMEMORY WARNING" not in t_part.upper():
+                    translated_parts.append(t_part)
+        if translated_parts:
+            full_t = " ".join(translated_parts).strip()
+            if full_t and full_t.lower() != src.lower():
                 with state_lock:
-                    _translation_cache[key] = translated
-                return translated
+                    _translation_cache[key] = full_t
+                return full_t
     except Exception:
         pass
+
     return text
 
 
@@ -523,14 +587,11 @@ def contains_blocked_regional_or_arabic(*texts, orig_lang=""):
 
 
 def _parse_mkv_audio_header(head):
-    """Parsira EBML TrackEntry blokove iz prvih 256 KB MKV datoteke -> (broj_audio_traka, set_iso_jezika)."""
     audio_count = 0
     langs = set()
-    # EBML TrackEntry element ID = 0xAE
     for m in re.finditer(b"\xae", head):
         pos = m.start()
         chunk = head[pos:pos + 220]
-        # TrackType (0x83, len 0x81, value 0x02 = audio)
         if b"\x83\x81\x02" in chunk or b"\x83\x02" in chunk:
             audio_count += 1
             lm = re.search(b"\x22\xb5\x9c[\x82-\x84]([a-z]{2,3})", chunk)
@@ -542,10 +603,8 @@ def _parse_mkv_audio_header(head):
 
 
 def _parse_mp4_audio_header(head):
-    """Parsira MP4 trak/hdlr/mdhd atome iz prvih 256 KB MP4 datoteke -> (broj_audio_traka, set_iso_jezika)."""
     audio_count = 0
     langs = set()
-    # Tražimo 'soun' unutar hdlr boxa za svaki audio track
     for m in re.finditer(b"hdlr.{8}soun", head, flags=re.DOTALL):
         start = max(0, m.start() - 220)
         window = head[start:m.start() + 32]
@@ -568,10 +627,6 @@ def _parse_mp4_audio_header(head):
 
 
 def inspect_stream_audio_tracks(stream_url):
-    """
-    Čita prvih 256 KB video datoteke putem HTTP Range zahtjeva i vraća:
-    (broj_audio_traka, set_iso_jezika) — npr. (2, {'eng', 'jpn'}).
-    """
     if not stream_url or not stream_url.startswith("http"):
         return 0, set()
     with state_lock:
@@ -626,11 +681,9 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
         re.search(r"(?i)(?:^|[\W_])(eng|english|dual|multi|2audio|3audio|orig|original)(?:$|[\W_])", blob)
     )
 
-    # Stvarna provjera audio traka iz zaglavlja datoteke (.mkv i .mp4)
     if filename and filename.startswith("http"):
         track_cnt, track_langs = inspect_stream_audio_tracks(filename)
         if track_cnt >= 2:
-            # Multi-audio datoteka: provjeri sadrži li engleski, originalni jezik ili neoznačenu traku
             allowed_iso = {"eng", "und"} | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
             if track_langs & allowed_iso:
                 return False
@@ -668,7 +721,6 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
 
 
 def compute_aspect_tier(filename, width=0, height=0):
-    """2 = potvrđeni 16:9 / widescreen / HD, 1 = nepoznat omjer, 0 = potvrđeni 4:3 / fullscreen / VHS."""
     if width > 0 and height > 0:
         if height < 540:
             return 0
@@ -696,14 +748,9 @@ def compute_true_quality_score(
     is_derivative=False,
     is_multi_audio=False,
 ):
-    """
-    Računa stvarni bodovni rang kvalitete (0 - 135) na temelju stvarnih Archive.org width/height
-    metapodataka, formata (.mp4 vs .mkv), multi-audio traka, izvora i bitratea.
-    """
     fname_lower = urllib.parse.unquote(str(filename or "")).lower()
     score = 0
 
-    # 1. Nativni format (MP4 radi bez transkodiranja na svim uređajima)
     if fname_lower.endswith((".mp4", ".m4v")):
         score += 30 if not is_derivative else 22
     elif fname_lower.endswith(".mkv"):
@@ -711,11 +758,9 @@ def compute_true_quality_score(
     else:
         score += 4
 
-    # 2. Multi-Audio bonus (iz naziva ili potvrđeno iz MKV/MP4 zaglavlja)
     if is_multi_audio or re.search(r"(?i)(?:^|[\W_])(?:dual[\s._-]*audio|multi[\s._-]*audio|2audio|3audio|dual|multi)(?:$|[\W_])", fname_lower):
         score += 18
 
-    # 3. Stvarna rezolucija iz Archive.org metapodataka (prioritet nad nazivom datoteke!)
     if height > 0:
         if height >= 1000:
             score += 42
@@ -735,7 +780,6 @@ def compute_true_quality_score(
         else:
             score += 8
 
-    # 4. Oznake izvora i ripa u nazivu
     if re.search(r"\b(?:bluray|blu[\s._-]*ray|bdrip|brrip|web[\s._-]*dl|webdl|criterion|arrow|eureka|kino[\s._-]*lorber|remastered|restored)\b", fname_lower):
         score += 15
     elif re.search(r"\b(?:webrip|hdrip|yts|yify|rarbg)\b", fname_lower):
@@ -744,7 +788,6 @@ def compute_true_quality_score(
     if re.search(r"\b(?:vhs|vhdrip|tvrip|cam|hdcam|ts|telesync|telecine|screener)\b", fname_lower):
         score -= 25
 
-    # 5. Optimalni bitrate
     mb = float(size_mb or 0)
     if duration_mins > 0 and mb > 0:
         mb_per_min = mb / float(duration_mins)
@@ -763,7 +806,6 @@ def compute_true_quality_score(
 
 
 def pick_best_video_file(video_files):
-    """Daje prioritet stvarnoj rezoluciji, nativnim .mp4 datotekama, multi-audiju i čistom bitrateu."""
     def sort_key(f):
         q_score = f.get("quality_score")
         if q_score is None:
@@ -786,7 +828,6 @@ def pick_best_video_file(video_files):
 
 
 def pick_best_mp4_alternative(video_files, exclude_url=""):
-    """Pronalazi najbolju MP4/M4V datoteku unutar istog Archive.org zapisa kao rezervnu verziju za web/fallback."""
     mp4_candidates = [
         f for f in video_files
         if f.get("filename", "").lower().endswith((".mp4", ".m4v"))
@@ -1122,31 +1163,46 @@ def get_tmdb_movie_details(tmdb_id):
     countries = [c.get("iso_3166_1", "") for c in (data.get("production_countries") or []) if c.get("iso_3166_1")]
 
     en_data = None
+    orig_lang = str(data.get("original_language") or "").lower()
     orig_title = str(data.get("original_title") or data.get("title") or "").strip()
     hr_title = str(data.get("title") or orig_title).strip()
     en_title = orig_title
 
-    if NON_LATIN_TITLE_RE.search(hr_title):
+    # Ako TMDB hr-HR nema hrvatski naslov za ne-engleski/ne-Ex-Yu film (ostao je izvorni strani naslov),
+    # dohvaćamo engleski međunarodni naslov i prevodimo ga na hrvatski!
+    needs_title_translation = bool(NON_LATIN_TITLE_RE.search(hr_title)) or (
+        orig_lang not in ({"en"} | EX_YU_LANGUAGES)
+        and hr_title.lower() == orig_title.lower()
+    )
+
+    if needs_title_translation:
         en_data = safe_get(f"{TMDB_BASE}/movie/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
         fetched_en_title = str((en_data or {}).get("title") or "").strip()
+        base_for_tr = (
+            fetched_en_title
+            if (fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title))
+            else hr_title
+        )
         if fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title):
             en_title = fetched_en_title
-            translated_title = translate_to_croatian(fetched_en_title)
-            hr_title = translated_title if (translated_title and not NON_LATIN_TITLE_RE.search(translated_title)) else fetched_en_title
             if NON_LATIN_TITLE_RE.search(orig_title):
                 orig_title = fetched_en_title
-        else:
-            translated_orig = translate_to_croatian(hr_title)
-            if translated_orig and not NON_LATIN_TITLE_RE.search(translated_orig):
-                hr_title = translated_orig
+
+        translated_title = translate_to_croatian(base_for_tr)
+        if translated_title and not NON_LATIN_TITLE_RE.search(translated_title):
+            hr_title = translated_title
+        elif fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title):
+            hr_title = fetched_en_title
 
     overview = (data.get("overview") or "").strip()
-    if not overview:
+    if not overview or is_text_untranslated_to_croatian(overview):
         if en_data is None:
             en_data = safe_get(f"{TMDB_BASE}/movie/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
         en_overview = ((en_data or {}).get("overview") or "").strip()
-        if en_overview:
-            overview = translate_to_croatian(en_overview)
+        src_overview = en_overview or overview
+        if src_overview:
+            overview = translate_to_croatian(src_overview)
+
     if not overview:
         parts = []
         rel_y = extract_year_from_text(data.get("release_date") or "")
@@ -1166,7 +1222,7 @@ def get_tmdb_movie_details(tmdb_id):
         "orig_title": orig_title,
         "hr_title": hr_title,
         "en_title": en_title,
-        "original_language": str(data.get("original_language") or ""),
+        "original_language": orig_lang,
         "overview_hr": overview,
         "poster_path": data.get("poster_path") or "",
         "backdrop_path": data.get("backdrop_path") or "",
