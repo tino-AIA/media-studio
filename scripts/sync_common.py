@@ -122,6 +122,12 @@ ANIMATION_SOURCE_MARKER_RE = re.compile(
     r"disney[\s._-]*cartoon|pixar[\s._-]*short|silly[\s._-]*symphony)\b)"
 )
 
+KIDS_AND_ANIMATED_SERIES_RE = re.compile(
+    r"(?i)(?:\b(?:barney(?:'s)?|sesame[\s._-]*street|thomas[\s._-]*(?:&|and)[\s._-]*friends|"
+    r"peppa[\s._-]*pig|paw[\s._-]*patrol|bob[\s._-]*the[\s._-]*builder|teletubbies|"
+    r"blue'?s[\s._-]*clues|baby[\s._-]*einstein|veggietales|caillou|my[\s._-]*little[\s._-]*pony)\b)"
+)
+
 LIVE_ACTION_SOURCE_MARKER_RE = re.compile(
     r"(?i)\b(?:live[\s._-]*action|igrani[\s._-]*film)\b"
 )
@@ -573,7 +579,10 @@ def fetch_existing_catalog_state(media_type_filter=None):
         ident = row.get("archive_id") or ""
         if not row.get("is_valid", True):
             continue
-        if contains_hentai_or_adult(row.get("title"), row.get("description_hr"), ident) or \
+        row_genres = [str(g).lower() for g in (row.get("genres") or [])]
+        is_categorized_adult = any(g in ("18+ soft", "18+ hard") for g in row_genres)
+
+        if (not is_categorized_adult and contains_hentai_or_adult(row.get("title"), row.get("description_hr"), ident)) or \
            contains_blocked_regional_or_arabic(row.get("title"), row.get("description_hr"), ident):
             supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
             continue
@@ -882,7 +891,16 @@ def determine_primary_genres(
         or is_ex_yu_content(orig_lang, countries, orig_title, hr_title, overview, company_blob)
     )
 
-    if 16 in genre_ids:
+    title_check = f"{orig_title} {hr_title}"
+    is_kids_animated = (
+        16 in genre_ids
+        or (
+            KIDS_AND_ANIMATED_SERIES_RE.search(title_check)
+            and not re.search(r"(?i)\bbarney\s+miller\b", title_check)
+        )
+    )
+
+    if is_kids_animated:
         if ex_yu_flag:
             return ["Animirani klasici", "Ex-Yu crtići"]
         text_blob = f"{orig_title} {hr_title} {overview} {company_blob}".lower()
