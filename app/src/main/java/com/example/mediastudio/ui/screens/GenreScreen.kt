@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -274,21 +275,30 @@ fun GenreScreen(
                     items = movies,
                     key = { _, rated -> rated.movie.identifier }
                 ) { index, ratedMovie ->
-                    val authorPhoto = if (ratedMovie.movie.identifier.startsWith("AUTHOR|")) {
-                        val authorName = ratedMovie.movie.identifier.removePrefix("AUTHOR|")
-                        SupabaseRepository.getAuthors()
-                            .find { it.name.equals(authorName, ignoreCase = true) }
-                            ?.photoUrl
-                            ?.takeIf { it.isNotBlank() }
-                            ?: viewModel.staticAuthorImages[authorName].orEmpty()
-                    } else {
-                        ""
+                    val collectionCover = when {
+                        ratedMovie.movie.identifier.startsWith("AUTHOR|") -> {
+                            val authorName = ratedMovie.movie.identifier.removePrefix("AUTHOR|")
+                            SupabaseRepository.getAuthors()
+                                .find { it.name.equals(authorName, ignoreCase = true) }
+                                ?.photoUrl
+                                ?.takeIf { it.isNotBlank() }
+                                ?: viewModel.staticAuthorImages[authorName].orEmpty()
+                        }
+                        ratedMovie.movie.identifier.startsWith("FRANCHISE|") -> {
+                            val franchiseName = ratedMovie.movie.identifier.removePrefix("FRANCHISE|")
+                            SupabaseRepository.getFranchises()
+                                .find { it.name.equals(franchiseName, ignoreCase = true) }
+                                ?.let { it.posterUrl.ifBlank { it.backdropUrl } }
+                                ?.takeIf { it.isNotBlank() }
+                                ?: viewModel.staticFranchiseImages[franchiseName].orEmpty()
+                        }
+                        else -> ""
                     }
 
                     RatedMovieGridCard(
                         ratedMovie = ratedMovie,
                         isSeries = isSeries,
-                        authorPhotoUrl = authorPhoto,
+                        authorPhotoUrl = collectionCover,
                         modifier = if (index == 0) {
                             Modifier.focusRequester(firstItemFocusRequester)
                         } else {
@@ -394,32 +404,47 @@ fun RatedMovieGridCard(
     }
 
     val isAuthor = movie.identifier.startsWith("AUTHOR|")
+    val isFranchise = movie.identifier.startsWith("FRANCHISE|")
+    val isCollection = isAuthor || isFranchise
     val firstArchiveId = movie.identifier.split(",").first()
     var posterUrl by remember(movie.identifier, authorPhotoUrl) {
         mutableStateOf(
-            if (isAuthor) authorPhotoUrl
+            if (isCollection) authorPhotoUrl
             else SupabaseRepository.getCatalogItem(movie.identifier)?.posterUrl.orEmpty()
         )
     }
-    val fallbackUrl = if (isAuthor) "" else "https://archive.org/services/img/$firstArchiveId"
+    val fallbackUrl = if (isCollection) "" else "https://archive.org/services/img/$firstArchiveId"
 
     LaunchedEffect(movie.identifier, movie.title, authorPhotoUrl) {
-        if (isAuthor) {
-            val authorName = movie.identifier.removePrefix("AUTHOR|")
-            val resolved = authorPhotoUrl.ifBlank {
-                SupabaseRepository.getAuthors()
-                    .find { it.name.equals(authorName, ignoreCase = true) }
-                    ?.photoUrl
-                    .orEmpty()
+        when {
+            isAuthor -> {
+                val authorName = movie.identifier.removePrefix("AUTHOR|")
+                val resolved = authorPhotoUrl.ifBlank {
+                    SupabaseRepository.getAuthors()
+                        .find { it.name.equals(authorName, ignoreCase = true) }
+                        ?.photoUrl
+                        .orEmpty()
+                }
+                posterUrl = resolved
             }
-            posterUrl = resolved
-        } else {
-            val sbPoster = SupabaseRepository.getCatalogItem(movie.identifier)?.posterUrl.orEmpty()
-            if (sbPoster.isNotBlank()) {
-                posterUrl = sbPoster
-            } else {
-                val fetchedUrl = PosterFetcher.fetchPoster(movie.title, isSeries, movie.identifier)
-                posterUrl = fetchedUrl.ifBlank { fallbackUrl }
+            isFranchise -> {
+                val franchiseName = movie.identifier.removePrefix("FRANCHISE|")
+                val resolved = authorPhotoUrl.ifBlank {
+                    SupabaseRepository.getFranchises()
+                        .find { it.name.equals(franchiseName, ignoreCase = true) }
+                        ?.let { it.posterUrl.ifBlank { it.backdropUrl } }
+                        .orEmpty()
+                }
+                posterUrl = resolved
+            }
+            else -> {
+                val sbPoster = SupabaseRepository.getCatalogItem(movie.identifier)?.posterUrl.orEmpty()
+                if (sbPoster.isNotBlank()) {
+                    posterUrl = sbPoster
+                } else {
+                    val fetchedUrl = PosterFetcher.fetchPoster(movie.title, isSeries, movie.identifier)
+                    posterUrl = fetchedUrl.ifBlank { fallbackUrl }
+                }
             }
         }
     }
@@ -458,7 +483,7 @@ fun RatedMovieGridCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Person,
+                            imageVector = if (isFranchise) Icons.Default.Movie else Icons.Default.Person,
                             contentDescription = movie.title,
                             tint = Color.Gray,
                             modifier = Modifier.size(46.dp)
@@ -480,13 +505,13 @@ fun RatedMovieGridCard(
                             CircularProgressIndicator(color = Color.Gray, modifier = Modifier.size(18.dp))
                         }
                         if (painter.state is AsyncImagePainter.State.Error) {
-                            if (isAuthor || fallbackUrl.isBlank()) {
+                            if (isCollection || fallbackUrl.isBlank()) {
                                 Box(
                                     modifier = Modifier.fillMaxSize().background(Color(0xFF1F1F1F)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Person,
+                                        imageVector = if (isFranchise) Icons.Default.Movie else Icons.Default.Person,
                                         contentDescription = movie.title,
                                         tint = Color.Gray,
                                         modifier = Modifier.size(46.dp)
