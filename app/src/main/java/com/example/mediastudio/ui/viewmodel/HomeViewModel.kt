@@ -162,17 +162,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val blockedSpecificAdultKeywords = listOf(
         "hentai", "ecchi", "yaoi", "yuri", "adult anime", "bara",
+        "naked highway", "hustler white", "new york city inferno", "hologram-1993",
+        "homoseksual", "homosexual", "all-male", "all male",
         "gay porn", "gay porno", "gay xxx", "gay film", "gay movie", "gay video",
         "gay sex", "gay erotic", "gay men", "gay male", "male gay", "boy love",
-        "men on men", "man on man", "twink", "hustler white",
+        "men on men", "man on man", "twink",
         "bel ami", "corbin fisher", "sean cody", "cockyboys", "lucas entertainment",
         "falcon studios", "titan men", "raging stallion", "kristen bjorn", "cazzo film"
     )
 
     private val blockedMaleGayRegex = Regex(
-        "(?i)(?:\\b(?:gay[\\s._-]*(?:porn|porno|xxx|film|movie|video|sex|erotic|men|male|boy|boys|twink|bear|hunk|stud|daddy|cock|muscle)|" +
+        "(?i)(?:\\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\\w*|homosexual\\w*|queer|lgbt\\w*|all[\\s._-]*male|" +
             "male[\\s._-]*gay|men[\\s._-]*on[\\s._-]*men|man[\\s._-]*on[\\s._-]*man|boy[\\s._-]*love|yaoi|bara|" +
-            "twinks?|bareback[\\s._-]*gay|gay[\\s._-]*bareback|hustler[\\s._-]*white|" +
+            "twinks?|bareback\\w*|naked[\\s._-]*highway|hustler[\\s._-]*white|new[\\s._-]*york[\\s._-]*city[\\s._-]*inferno|hologram[\\s._-]*1993|" +
             "bruce[\\s._-]*labruce|tom[\\s._-]*of[\\s._-]*finland|bel[\\s._-]*ami|corbin[\\s._-]*fisher|" +
             "sean[\\s._-]*cody|men\\.com|cockyboys|lucas[\\s._-]*entertainment|falcon[\\s._-]*studios|" +
             "titan[\\s._-]*men|raging[\\s._-]*stallion|hot[\\s._-]*house|kristen[\\s._-]*bjorn|cazzo[\\s._-]*film)\\b)"
@@ -1362,9 +1364,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val archiveQuery = if (isHardMode) {
-                        "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\" OR \"mario salieri\")) AND -subject:\"gay porn\" AND -subject:\"gay men\" AND -subject:twink"
+                        "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\" OR \"mario salieri\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\" AND -subject:twink"
                     } else {
-                        "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\")) AND -subject:\"gay porn\" AND -subject:\"gay men\""
+                        "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\""
                     }
 
                     val archiveAdult = fetchFromArchiveFallback(
