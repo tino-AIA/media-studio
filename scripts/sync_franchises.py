@@ -93,7 +93,8 @@ CURATED_FRANCHISES = [
     (31562, "Jason Bourne", 32),
     (86055, "Ljudi u crnom (Men in Black)", 33),
     (9338, "Policijska akademija", 34),
-    (374512, "Goli pištolj (The Naked Gun)", 35),
+    (374509, "Goli pištolj (The Naked Gun)", 35),
+    (374512, "Godzilla (Millennium)", 36),
 ]
 
 # Dodatni ručno uključeni TMDB ID-jevi za specifične franšize (npr. Dina 1984 + 2021 + 2024 u jednoj sagi)
@@ -150,8 +151,13 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
     raw_name = (src.get("name") or (en_data or {}).get("name") or "").strip()
     clean_name = custom_hr_name.strip()
     if not clean_name:
-        base_n = re.sub(r"(?i)\s*(?:collection|kolekcija|trilogy|trilogija|saga|anthology)$", "", raw_name).strip()
-        clean_name = translate_to_croatian(base_n) if base_n else raw_name
+        base_n = re.sub(
+            r"(?i)[\s\-–—:]*(?:collection|kolekcija|trilogy|trilogija|saga|anthology|series)$",
+            "",
+            raw_name,
+        ).strip(" -–—:")
+        translated = translate_to_croatian(base_n) if base_n else raw_name
+        clean_name = translated.strip(" -–—:")
 
     overview = ((data or {}).get("overview") or "").strip()
     if not overview:
@@ -179,12 +185,28 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
 
 
 def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_ids):
-    """Otkriva dodatne igrane franšize za koje već imamo najmanje 2 igrana filma u Supabase bazi."""
-    top_catalog_mids = sorted(
+    """
+    Otkriva dodatne igrane franšize iz baze kombinirajući najpopularnije filmove
+    i najnovije dodane filmove iz naknadnog rudarenja.
+    """
+    popular_mids = sorted(
         catalog_by_tmdb.keys(),
         key=lambda m: float(catalog_by_tmdb[m].get("popularity_score") or 0.0),
         reverse=True,
+    )[:550]
+
+    newest_mids = sorted(
+        catalog_by_tmdb.keys(),
+        key=lambda m: int(catalog_by_tmdb[m].get("id") or 0),
+        reverse=True,
     )[:350]
+
+    combined_mids = []
+    seen_m = set()
+    for m in popular_mids + newest_mids:
+        if m not in seen_m:
+            seen_m.add(m)
+            combined_mids.append(m)
 
     col_hits = {}
 
@@ -206,14 +228,14 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
                 return cid
         return None
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        for cid in pool.map(check_movie_collection, top_catalog_mids):
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for cid in pool.map(check_movie_collection, combined_mids):
             if cid:
                 col_hits[cid] = col_hits.get(cid, 0) + 1
 
     discovered = [cid for cid, cnt in col_hits.items() if cnt >= MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE]
     discovered.sort(key=lambda c: col_hits[c], reverse=True)
-    return discovered[:25]
+    return discovered[:40]
 
 
 def run_franchises_sync():
