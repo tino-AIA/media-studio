@@ -47,6 +47,7 @@ from sync_common import (
     TMDB_IMG_POSTER,
     clean_filename_to_title,
     compute_aspect_tier,
+    compute_true_quality_score,
     contains_blocked_regional_or_arabic,
     contains_hentai_or_adult,
     determine_primary_genres,
@@ -57,11 +58,13 @@ from sync_common import (
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
     has_sequel_number_mismatch,
+    inspect_stream_audio_tracks,
     is_foreign_dub_without_english,
     is_future_release,
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    supabase_deactivate_archive_id,
     supabase_patch_row,
     supabase_upsert,
     validate_movie_match,
@@ -95,7 +98,7 @@ PHASE3_CURATED_AND_EXYU_MAX_SECONDS = 8 * 60
 BATCH_SIZE_CANDIDATES = 12
 MIN_REMAINING_SECONDS_FOR_NEXT_BATCH = 40
 
-MAX_VERSIONS_PER_MOVIE = 2
+MAX_VERSIONS_PER_MOVIE = 3
 MAX_AUDIT_SAMPLE_PER_RUN = 350
 MAX_VHS_UPGRADE_CHECKS_PER_RUN = 15
 MAX_DYNAMIC_BUNDLES_PER_RUN = 45
@@ -106,6 +109,61 @@ DEBUG_CANDIDATES = True
 
 _REJECTED_BATCH_BUFFER = []
 _REJECTED_BUFFER_SIZE = 100
+
+NARRATIVE_GENRE_IDS = {28, 12, 16, 35, 80, 18, 10751, 14, 36, 27, 9648, 10749, 878, 10770, 53, 10752, 37}
+
+CLASSICAL_JAZZ_RE = re.compile(
+    r"(?i)\b(?:symphon\w*|philharmon\w*|orchestra\w*|jazz|blues|opera|ballet|classical|concerto|sonata|"
+    r"quartet|quintet|chamber\s+music|mozart|beethoven|bach|chopin|tchaikovsky|vivaldi|verdi|puccini|"
+    r"mahler|brahms|debussy|stravinsky|miles\s+davis|john\s+coltrane|duke\s+ellington|louis\s+armstrong|"
+    r"ella\s+fitzgerald|bb\s+king|b\.b\.\s+king|eric\s+clapton.*blues|montreux\s+jazz)\b"
+)
+ROCK_METAL_RE = re.compile(
+    r"(?i)\b(?:rock|metal|heavy\s+metal|thrash|death\s+metal|black\s+metal|punk|hardcore|grunge|alternative|"
+    r"indie\s+rock|prog\s+rock|psychedelic|gwar|metallica|iron\s+maiden|megadeth|slayer|anthrax|pantera|"
+    r"slipknot|korn|system\s+of\s+a\s+down|tool|rammstein|ac/?dc|led\s+zeppelin|pink\s+floyd|queen|"
+    r"rolling\s+stones|the\s+who|black\s+sabbath|deep\s+purple|judas\s+priest|motorhead|motörhead|"
+    r"nirvana|pearl\s+jam|soundgarden|foo\s+fighters|red\s+hot\s+chili|green\s+day|blink[\s._-]*182|"
+    r"linkin\s+park|muse|radiohead|oasis|blur|u2|coldplay|depeche\s+mode|the\s+cure|jimi\s+hendrix|"
+    r"doors|bon\s+jovi|guns\s+n['\s]?roses|aerosmith|van\s+halen|kiss|rush|genesis|yes|king\s+crimson|"
+    r"dream\s+theater|nightwish|sepultura|gojira|mastodon|opeth|in\s+flames|wacken|download\s+festival|"
+    r"monsters\s+of\s+rock|woodstock|glastonbury|rock\s+in\s+rio)\b"
+)
+
+
+def classify_concert_route(details, arch_md, ident, filename, raw_title):
+    """Prepoznaje koncerte i vraća ('concert', ['Rock i Metal' | 'Pop glazba' | 'Klasika i Jazz'])."""
+    g_ids = set(details.get("genre_ids") or [])
+    blob = " ".join(
+        str(x) for x in [
+            ident,
+            filename,
+            raw_title,
+            details.get("orig_title") or "",
+            details.get("hr_title") or "",
+            details.get("overview_hr") or "",
+            (arch_md or {}).get("subject") or "",
+            (arch_md or {}).get("description") or "",
+        ] if x
+    )
+
+    is_concert = False
+    if 10402 in g_ids and not (g_ids & NARRATIVE_GENRE_IDS):
+        is_concert = True
+    elif 10402 in g_ids and re.search(
+        r"(?i)\b(?:live\s+at|live\s+in|live\s+from|concert|unplugged|mtv|world\s+tour|symphony|philharmonic|festival|ao\s+vivo)\b",
+        blob,
+    ):
+        is_concert = True
+
+    if not is_concert:
+        return None, None
+
+    if CLASSICAL_JAZZ_RE.search(blob):
+        return "concert", ["Klasika i Jazz"]
+    if ROCK_METAL_RE.search(blob):
+        return "concert", ["Rock i Metal"]
+    return "concert", ["Pop glazba"]
 
 
 def direct_json_get(url, params=None, headers=None, timeout=(2.5, 4)):
@@ -123,11 +181,6 @@ def direct_json_get(url, params=None, headers=None, timeout=(2.5, 4)):
 
 
 def resolve_tmdb_hit_multi_source(title_candidates, parsed_y):
-    """
-    Traži film na TMDB-u (en-US + hr-HR, sa i bez godine, +/- 2 godine tolerancije za festivalske premijere),
-    dajući prednost dugometražnim filmovima (veći vote_count/popularity) ispred kratkih filmova istog imena,
-    a ako TMDB ne vrati pogodak, koristi IMDb Suggestion + Cinemeta + TMDB /find/{imdb_id}.
-    """
     expanded_queries = []
     for cand in title_candidates:
         c1 = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", str(cand)).strip()
@@ -505,6 +558,7 @@ EXPLICIT_JUNK_RE = re.compile(
     r"screener|dvdscr|workprint|featurette|parody|rifftrax|mockbuster|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|"
     r"ps2|ps3|ps4|gamecube|xbox|nintendo|wii|pcsx2|dolphin|emulator|"
+    r"wrestling|stardom|tjpw|seadlinnng|oz\s+academy|marvelous\s+10th|"
     r"handjob|blowjob|femdom|joi|cei|giantess)\b|"
     r"watch[\s._-]*along|audio[\s._-]*commentary|director'?s?[\s._-]*commentary|"
     r"holiday[\s._-]+special|making[\s._-]+of|"
@@ -711,6 +765,7 @@ def build_movie_version_maps(all_movie_rows):
     version_counts = {}
     best_tiers = {}
     has_mp4_map = {}
+    tmdb_versions = {}
     for row in all_movie_rows:
         if not row.get("is_valid", True):
             continue
@@ -718,17 +773,25 @@ def build_movie_version_maps(all_movie_rows):
         if mid <= 0:
             continue
         version_counts[mid] = version_counts.get(mid, 0) + 1
-        s_url = str(row.get("stream_url") or "").lower().split("?")[0]
-        if s_url.endswith((".mp4", ".m4v")):
+        s_url = str(row.get("stream_url") or "")
+        arch_id = str(row.get("archive_id") or "")
+        fn_guess = unquote(s_url.split("/")[-1]) if "/" in s_url else arch_id
+        q_est = compute_true_quality_score(fn_guess)
+        pop_val = float(row.get("popularity_score") or 0.0)
+        tmdb_versions.setdefault(mid, []).append({
+            "archive_id": arch_id,
+            "quality_score": q_est,
+            "pop_score": pop_val,
+        })
+        if s_url.lower().split("?")[0].endswith((".mp4", ".m4v")):
             has_mp4_map[mid] = True
-        tier = estimate_source_quality_tier(
-            row.get("archive_id") or "",
-            row.get("stream_url") or "",
-            row.get("title") or ""
-        )
+        tier = estimate_source_quality_tier(arch_id, s_url, row.get("title") or "")
         if tier > best_tiers.get(mid, -1):
             best_tiers[mid] = tier
-    return version_counts, best_tiers, has_mp4_map
+
+    for mid in tmdb_versions:
+        tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
+    return version_counts, best_tiers, has_mp4_map, tmdb_versions
 
 
 def can_accept_movie_candidate(
@@ -738,7 +801,9 @@ def can_accept_movie_candidate(
     candidate_tier=None,
     is_special=False,
     tmdb_has_mp4=None,
-    is_mp4_fallback=False
+    is_mp4_fallback=False,
+    tmdb_versions=None,
+    cand_q_score=None,
 ):
     if mid <= 0:
         return True
@@ -748,6 +813,12 @@ def can_accept_movie_candidate(
     if is_mp4_fallback and tmdb_has_mp4 is not None and not tmdb_has_mp4.get(mid, False):
         return count < (MAX_VERSIONS_PER_MOVIE + 1)
 
+    if tmdb_versions is not None and count >= MAX_VERSIONS_PER_MOVIE:
+        existing_vers = tmdb_versions.get(mid) or []
+        if existing_vers and cand_q_score is not None:
+            return cand_q_score > existing_vers[-1]["quality_score"]
+        return False
+
     current_best = tmdb_best_tier.get(mid, 1)
     if current_best == 0:
         if candidate_tier is None:
@@ -756,11 +827,11 @@ def can_accept_movie_candidate(
     if count >= MAX_VERSIONS_PER_MOVIE:
         return False
     if candidate_tier is None:
-        return False
-    return (candidate_tier > current_best) or is_special
+        return True
+    return (candidate_tier >= current_best) or is_special
 
 
-def retire_vhs_rows_for_tmdb(mid, new_arch_id, rel_year, all_movie_rows, tmdb_version_counts):
+def retire_vhs_rows_for_tmdb(mid, new_arch_id, rel_year, all_movie_rows, tmdb_version_counts, tmdb_versions=None):
     if mid <= 0 or (rel_year > 0 and rel_year < MIN_MOVIE_YEAR):
         return 0
     rows_to_retire = []
@@ -781,6 +852,8 @@ def retire_vhs_rows_for_tmdb(mid, new_arch_id, rel_year, all_movie_rows, tmdb_ve
                 row["is_valid"] = False
                 if tmdb_version_counts.get(mid, 0) > 0:
                     tmdb_version_counts[mid] -= 1
+                if tmdb_versions is not None and mid in tmdb_versions:
+                    tmdb_versions[mid] = [v for v in tmdb_versions[mid] if v["archive_id"] != r_ident]
                 rows_to_retire.append((row["id"], row.get("title") or "", r_ident))
 
     for row_id, r_title, r_ident in rows_to_retire:
@@ -1081,7 +1154,8 @@ def sync_curated_movie_exceptions(
     seen_title_years,
     tmdb_version_counts,
     tmdb_best_tier,
-    tmdb_has_mp4
+    tmdb_has_mp4,
+    tmdb_versions
 ):
     for row in all_movie_rows:
         if not row.get("is_valid", True):
@@ -1187,6 +1261,7 @@ def sync_curated_movie_exceptions(
         if not fast_verify_stream_playable(best["stream_url"]):
             continue
 
+        pop_val = float(details["popularity"]) * 100.0 + item["pop_bonus"]
         row = {
             "archive_id": resolved_ident,
             "tmdb_id": mid,
@@ -1195,7 +1270,7 @@ def sync_curated_movie_exceptions(
             "genres": genres,
             "release_year": rel_year,
             "rating": round(details["vote_average"], 1),
-            "popularity_score": float(details["popularity"]) * 100.0 + item["pop_bonus"],
+            "popularity_score": pop_val,
             "description_hr": details["overview_hr"],
             "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}" if details["poster_path"] else "",
             "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
@@ -1209,6 +1284,11 @@ def sync_curated_movie_exceptions(
         existing_archive_ids.add(resolved_ident)
         curated_tmdb_to_mark.add(mid)
         tmdb_version_counts[mid] = tmdb_version_counts.get(mid, 0) + 1
+        tmdb_versions.setdefault(mid, []).append({
+            "archive_id": resolved_ident,
+            "quality_score": 120,
+            "pop_score": pop_val,
+        })
         if str(best["stream_url"]).lower().split("?")[0].endswith((".mp4", ".m4v")):
             tmdb_has_mp4[mid] = True
         tier = estimate_source_quality_tier(resolved_ident, best["stream_url"], final_title)
@@ -1343,15 +1423,18 @@ def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, 
         )
         if ok and fast_verify_stream_playable(best["stream_url"]):
             downloads = float(doc.get("downloads") or 0)
-            valid_candidates.append((aspect_tier, best["size_mb"], downloads, ident, best, arch_mins, mp4_alt))
-            if aspect_tier == 2:
+            q_sc = best.get("quality_score") or compute_true_quality_score(
+                best["filename"], best["size_mb"], arch_mins, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
+            )
+            valid_candidates.append((q_sc, aspect_tier, best["size_mb"], downloads, ident, best, arch_mins, mp4_alt))
+            if aspect_tier == 2 and q_sc >= 85:
                 break
 
     if not valid_candidates:
         return None
 
-    valid_candidates.sort(key=lambda x: (-x[0], -x[1], -x[2]))
-    _, _, _, best_ident, best_file, best_mins, best_mp4_alt = valid_candidates[0]
+    valid_candidates.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3]))
+    _, _, _, _, best_ident, best_file, best_mins, best_mp4_alt = valid_candidates[0]
     return best_ident, best_file, best_mins, best_mp4_alt
 
 
@@ -1395,6 +1478,7 @@ def audit_and_repair_existing_movies(
     tmdb_version_counts,
     tmdb_best_tier,
     tmdb_has_mp4,
+    tmdb_versions,
     phase_deadline_ts
 ):
     valid_rows = [r for r in all_movie_rows if r.get("is_valid", True)]
@@ -1436,10 +1520,13 @@ def audit_and_repair_existing_movies(
         except Exception:
             pass
         row["is_valid"] = False
+        r_ident = row.get("archive_id") or ""
         with mem_lock:
             if tmdb_id > 0:
                 if tmdb_version_counts.get(tmdb_id, 0) > 0:
                     tmdb_version_counts[tmdb_id] -= 1
+                if tmdb_id in tmdb_versions:
+                    tmdb_versions[tmdb_id] = [v for v in tmdb_versions[tmdb_id] if v["archive_id"] != r_ident]
                 if tmdb_version_counts.get(tmdb_id, 0) == 0:
                     seen_tmdb_ids.discard(tmdb_id)
             removed_count[0] += 1
@@ -1641,7 +1728,7 @@ def audit_and_repair_existing_movies(
         if mid > 0 and rel_year >= MIN_MOVIE_YEAR and tmdb_best_tier.get(mid, 0) > 0:
             r_tier = estimate_source_quality_tier(row.get("archive_id") or "", row.get("stream_url") or "", row.get("title") or "")
             if r_tier == 0:
-                retire_vhs_rows_for_tmdb(mid, "", rel_year, all_movie_rows, tmdb_version_counts)
+                retire_vhs_rows_for_tmdb(mid, "", rel_year, all_movie_rows, tmdb_version_counts, tmdb_versions=tmdb_versions)
 
     vhs_candidates = [
         r for r in sample_rows
@@ -1660,7 +1747,9 @@ def audit_and_repair_existing_movies(
             mid = int(row.get("tmdb_id") or 0)
             rel_year = int(row.get("release_year") or 0)
             with mem_lock:
-                if not can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier, candidate_tier=1):
+                if not can_accept_movie_candidate(
+                    mid, tmdb_version_counts, tmdb_best_tier, candidate_tier=1, tmdb_versions=tmdb_versions
+                ):
                     return
                 exclude_snapshot = set(existing_archive_ids)
 
@@ -1693,8 +1782,12 @@ def audit_and_repair_existing_movies(
                 tmdb_version_counts,
                 tmdb_best_tier,
                 tmdb_has_mp4=tmdb_has_mp4,
+                tmdb_versions=tmdb_versions,
                 all_movie_rows=all_movie_rows,
                 size_mb=new_file.get("size_mb", 0),
+                width=new_file.get("width", 0),
+                height=new_file.get("height", 0),
+                is_derivative=new_file.get("is_derivative", False),
                 mp4_alt_file=mp4_alt
             ):
                 with mem_lock:
@@ -1725,11 +1818,17 @@ def save_verified_movie_row(
     tmdb_version_counts,
     tmdb_best_tier,
     tmdb_has_mp4=None,
+    tmdb_versions=None,
     hint_genre=None,
     all_movie_rows=None,
     size_mb=0,
+    width=0,
+    height=0,
+    is_derivative=False,
     mp4_alt_file=None,
-    is_mp4_fallback=False
+    is_mp4_fallback=False,
+    arch_md=None,
+    seen_concert_tmdb_ids=None,
 ):
     mid = int(details["tmdb_id"])
     if 0 < rel_year < MIN_MOVIE_YEAR and arch_id not in CURATED_ARCHIVE_IDS:
@@ -1744,44 +1843,87 @@ def save_verified_movie_row(
     if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=size_mb):
         return False
 
+    fn_from_url = unquote(str(stream_url).split("/")[-1]) if "/" in str(stream_url) else arch_id
+    concert_mtype, concert_genres = classify_concert_route(details, arch_md, arch_id, fn_from_url, details["hr_title"])
+    target_media_type = concert_mtype or "movie"
+
+    track_cnt, _ = inspect_stream_audio_tracks(stream_url)
+    is_multi_audio = track_cnt >= 2
+    q_score = compute_true_quality_score(
+        fn_from_url,
+        size_mb=size_mb,
+        duration_mins=arch_mins,
+        width=width,
+        height=height,
+        is_derivative=is_derivative,
+        is_multi_audio=is_multi_audio,
+    )
+
     norm_t = normalize_for_exact_title_compare(details["hr_title"])
     ty_key = (norm_t, rel_year)
     cand_tier = estimate_source_quality_tier(arch_id, stream_url, details["hr_title"])
     special_flag = is_special_or_remastered_edition(arch_id, stream_url, details["hr_title"])
     is_mp4_stream = str(stream_url).lower().split("?")[0].endswith((".mp4", ".m4v"))
+    adjusted_pop = pop_score + (q_score * 10.0) - (150.0 if is_mp4_fallback else 0.0)
 
+    replaced_arch_id = None
     with mem_lock:
         if arch_id in existing_archive_ids:
             return False
-        if not can_accept_movie_candidate(
-            mid, tmdb_version_counts, tmdb_best_tier, cand_tier, special_flag,
-            tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=is_mp4_fallback
-        ):
-            return False
-        had_only_vhs = (tmdb_best_tier.get(mid, -1) == 0 and cand_tier > 0)
-        current_count = tmdb_version_counts.get(mid, 0)
-        if current_count == 0 and norm_t and ty_key in seen_title_years:
-            return False
+        if target_media_type == "concert":
+            if seen_concert_tmdb_ids is not None and mid in seen_concert_tmdb_ids:
+                return False
+            existing_archive_ids.add(arch_id)
+            if seen_concert_tmdb_ids is not None:
+                seen_concert_tmdb_ids.add(mid)
+            had_only_vhs = False
+            current_count = 0
+        else:
+            if not can_accept_movie_candidate(
+                mid, tmdb_version_counts, tmdb_best_tier, cand_tier, special_flag,
+                tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=is_mp4_fallback,
+                tmdb_versions=tmdb_versions, cand_q_score=q_score
+            ):
+                return False
+            had_only_vhs = (tmdb_best_tier.get(mid, -1) == 0 and cand_tier > 0)
+            current_count = tmdb_version_counts.get(mid, 0)
+            if current_count == 0 and norm_t and ty_key in seen_title_years:
+                return False
 
-        seen_tmdb_ids.add(mid)
-        existing_archive_ids.add(arch_id)
-        tmdb_version_counts[mid] = current_count + 1
-        if is_mp4_stream and tmdb_has_mp4 is not None:
-            tmdb_has_mp4[mid] = True
-        if cand_tier > tmdb_best_tier.get(mid, -1):
-            tmdb_best_tier[mid] = cand_tier
-        if norm_t:
-            seen_title_years.add(ty_key)
+            if tmdb_versions is not None and current_count >= MAX_VERSIONS_PER_MOVIE:
+                existing_vers = tmdb_versions.get(mid) or []
+                if not existing_vers or q_score <= existing_vers[-1]["quality_score"]:
+                    return False
+                weakest = existing_vers.pop()
+                replaced_arch_id = weakest["archive_id"]
+                current_count = max(0, current_count - 1)
 
-    genres = resolve_movie_genres(details, details["hr_title"], hint_genre)
-    adjusted_pop = pop_score + (400.0 if cand_tier == 2 else (-300.0 if cand_tier == 0 else 0.0))
-    if is_mp4_fallback:
-        adjusted_pop -= 150.0
+            seen_tmdb_ids.add(mid)
+            existing_archive_ids.add(arch_id)
+            tmdb_version_counts[mid] = current_count + 1
+            if tmdb_versions is not None:
+                tmdb_versions.setdefault(mid, []).append({
+                    "archive_id": arch_id,
+                    "quality_score": q_score,
+                    "pop_score": adjusted_pop,
+                })
+                tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
+            if is_mp4_stream and tmdb_has_mp4 is not None:
+                tmdb_has_mp4[mid] = True
+            if cand_tier > tmdb_best_tier.get(mid, -1):
+                tmdb_best_tier[mid] = cand_tier
+            if norm_t:
+                seen_title_years.add(ty_key)
+
+    if replaced_arch_id:
+        supabase_deactivate_archive_id(replaced_arch_id)
+
+    genres = concert_genres if target_media_type == "concert" else resolve_movie_genres(details, details["hr_title"], hint_genre)
     row = {
         "archive_id": arch_id,
         "tmdb_id": mid,
         "title": details["hr_title"],
-        "media_type": "movie",
+        "media_type": target_media_type,
         "genres": genres,
         "release_year": rel_year,
         "rating": round(details["vote_average"], 1),
@@ -1790,7 +1932,7 @@ def save_verified_movie_row(
         "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
         "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
         "stream_url": stream_url,
-        "is_featured": details["vote_average"] >= 7.8 and 16 not in details["genre_ids"],
+        "is_featured": target_media_type == "movie" and details["vote_average"] >= 7.8 and 16 not in details["genre_ids"],
         "is_valid": True,
         "tmdb_runtime": details["runtime"],
         "archive_runtime": arch_mins
@@ -1798,11 +1940,21 @@ def save_verified_movie_row(
     supabase_upsert("catalog_items", [row], "archive_id")
 
     retired_vhs = 0
-    if had_only_vhs and all_movie_rows is not None:
-        retired_vhs = retire_vhs_rows_for_tmdb(mid, arch_id, rel_year, all_movie_rows, tmdb_version_counts)
+    if had_only_vhs and all_movie_rows is not None and target_media_type == "movie":
+        retired_vhs = retire_vhs_rows_for_tmdb(
+            mid, arch_id, rel_year, all_movie_rows, tmdb_version_counts, tmdb_versions=tmdb_versions
+        )
 
-    ver_tag = " [MP4 verzija]" if is_mp4_fallback else (" [zamjena za VHS]" if retired_vhs > 0 else (" [2. verzija]" if current_count >= 1 else ""))
-    print(f"  + Film{ver_tag}: {row['title']} ({rel_year}) -> {', '.join(genres)}", flush=True)
+    if target_media_type == "concert":
+        print(f"  + Koncert [Q:{q_score}]: {row['title']} ({rel_year}) -> {', '.join(genres)}", flush=True)
+    else:
+        ver_tag = (
+            " [MP4 verzija]" if is_mp4_fallback
+            else (" [zamjena slabije verzije]" if replaced_arch_id
+                  else (" [zamjena za VHS]" if retired_vhs > 0
+                        else (f" [{current_count + 1}. verzija]" if current_count >= 1 else "")))
+        )
+        print(f"  + Film{ver_tag} [Q:{q_score}]: {row['title']} ({rel_year}) -> {', '.join(genres)}", flush=True)
 
     if not is_mp4_stream and mp4_alt_file and mp4_alt_file.get("stream_url"):
         mp4_arch_id = f"{arch_id},mp4"
@@ -1819,11 +1971,17 @@ def save_verified_movie_row(
             tmdb_version_counts,
             tmdb_best_tier,
             tmdb_has_mp4=tmdb_has_mp4,
+            tmdb_versions=tmdb_versions,
             hint_genre=hint_genre,
             all_movie_rows=None,
             size_mb=mp4_alt_file.get("size_mb", 0),
+            width=mp4_alt_file.get("width", 0),
+            height=mp4_alt_file.get("height", 0),
+            is_derivative=mp4_alt_file.get("is_derivative", False),
             mp4_alt_file=None,
-            is_mp4_fallback=True
+            is_mp4_fallback=True,
+            arch_md=arch_md,
+            seen_concert_tmdb_ids=seen_concert_tmdb_ids,
         )
 
     return True
@@ -1837,8 +1995,10 @@ def mine_direct_movies_from_branches(
     tmdb_version_counts,
     tmdb_best_tier,
     tmdb_has_mp4,
+    tmdb_versions,
     deadline_ts,
-    all_movie_rows=None
+    all_movie_rows=None,
+    seen_concert_tmdb_ids=None,
 ):
     print(f"2/4 Prioritetno rudarenje pojedinačnih filmova ({MIN_MOVIE_YEAR}.–{MAX_MOVIE_YEAR}.) iz hijerarhije stabla (paketi po 12)...", flush=True)
     if time.monotonic() > deadline_ts:
@@ -1861,7 +2021,6 @@ def mine_direct_movies_from_branches(
     clean_movie_nodes = [n for n in all_nodes if n[0] not in noisy_vhs_tv_nodes]
     vhs_tv_nodes = [n for n in all_nodes if n[0] in noisy_vhs_tv_nodes]
 
-    # Širi uzorak grana i dublje stranice (do ~65 kolekcija po runu)
     collections_to_scan = (
         random.sample(clean_movie_nodes, k=min(60, len(clean_movie_nodes)))
         + random.sample(vhs_tv_nodes, k=min(5, len(vhs_tv_nodes)))
@@ -2049,7 +2208,7 @@ def mine_direct_movies_from_branches(
         with mem_lock:
             if not can_accept_movie_candidate(
                 mid, tmdb_version_counts, tmdb_best_tier, cand_tier, special_flag,
-                tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True
+                tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True, tmdb_versions=tmdb_versions
             ):
                 inc_stat("already_in_db")
                 log_skip(ident, f"{chosen_hit.get('title')} [{match_source}]", "već u bazi")
@@ -2108,16 +2267,20 @@ def mine_direct_movies_from_branches(
             log_skip(ident, best["filename"], "nesklad naslova datoteke / nastavka")
             return
 
+        q_cand = best.get("quality_score") or compute_true_quality_score(
+            best["filename"], best["size_mb"], arch_mins, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
+        )
         final_tier = max(cand_tier, best.get("aspect_tier", 1), estimate_source_quality_tier(ident, best["stream_url"], str(raw_title)))
         final_special = special_flag or is_special_or_remastered_edition(ident, best["stream_url"], str(raw_title))
         is_mp4_only_fill = best["filename"].lower().endswith((".mp4", ".m4v"))
         with mem_lock:
             if not can_accept_movie_candidate(
                 mid, tmdb_version_counts, tmdb_best_tier, final_tier, final_special,
-                tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=is_mp4_only_fill
+                tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=is_mp4_only_fill,
+                tmdb_versions=tmdb_versions, cand_q_score=q_cand
             ):
                 inc_stat("already_in_db")
-                log_skip(ident, f"{details['hr_title']} [tier:{final_tier}]", "već u bazi (kvaliteta)")
+                log_skip(ident, f"{details['hr_title']} [Q:{q_cand}]", "već u bazi (kvaliteta)")
                 return
 
         require_credits = has_multiple_tmdb_versions(details["orig_title"])
@@ -2144,7 +2307,10 @@ def mine_direct_movies_from_branches(
             ident, details, rel_year, best["stream_url"], arch_mins, pop_score,
             seen_tmdb_ids, seen_title_years, existing_archive_ids,
             tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4=tmdb_has_mp4,
-            all_movie_rows=all_movie_rows, size_mb=best["size_mb"], mp4_alt_file=mp4_alt
+            tmdb_versions=tmdb_versions, all_movie_rows=all_movie_rows,
+            size_mb=best["size_mb"], width=best.get("width", 0), height=best.get("height", 0),
+            is_derivative=best.get("is_derivative", False), mp4_alt_file=mp4_alt,
+            arch_md=arch_md, seen_concert_tmdb_ids=seen_concert_tmdb_ids
         ):
             with mem_lock:
                 total_added[0] += 1
@@ -2222,8 +2388,10 @@ def sync_ex_yu_and_cult_movies(
     tmdb_version_counts,
     tmdb_best_tier,
     tmdb_has_mp4,
+    tmdb_versions,
     phase_deadline_ts,
-    all_movie_rows=None
+    all_movie_rows=None,
+    seen_concert_tmdb_ids=None,
 ):
     print("3/4 Sinkronizacija Ex-Yu filmova, kultnih klasika i TMDB žanrova...", flush=True)
     if time.monotonic() > phase_deadline_ts:
@@ -2282,7 +2450,7 @@ def sync_ex_yu_and_cult_movies(
         with mem_lock:
             if not can_accept_movie_candidate(
                 mid, tmdb_version_counts, tmdb_best_tier, cand_tier, special_flag,
-                tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True
+                tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True, tmdb_versions=tmdb_versions
             ):
                 record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
                 return
@@ -2342,8 +2510,10 @@ def sync_ex_yu_and_cult_movies(
             ident, details, rel_year, best["stream_url"], arch_mins, pop_score,
             seen_tmdb_ids, seen_title_years, existing_archive_ids,
             tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4=tmdb_has_mp4,
-            hint_genre=hint, all_movie_rows=all_movie_rows, size_mb=best["size_mb"],
-            mp4_alt_file=mp4_alt
+            tmdb_versions=tmdb_versions, hint_genre=hint, all_movie_rows=all_movie_rows,
+            size_mb=best["size_mb"], width=best.get("width", 0), height=best.get("height", 0),
+            is_derivative=best.get("is_derivative", False), mp4_alt_file=mp4_alt,
+            arch_md=arch_md, seen_concert_tmdb_ids=seen_concert_tmdb_ids
         ):
             with mem_lock:
                 added_ex_yu[0] += 1
@@ -2377,7 +2547,7 @@ def sync_ex_yu_and_cult_movies(
                 rel_y = extract_year_from_text(m.get("release_date") or "")
                 if 0 < rel_y < MIN_MOVIE_YEAR:
                     continue
-                if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier) and mid not in candidates and not is_future_release(m.get("release_date") or ""):
+                if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier, tmdb_versions=tmdb_versions) and mid not in candidates and not is_future_release(m.get("release_date") or ""):
                     candidates[mid] = (m, None)
 
     for tmdb_genre_id, hr_genre_label, min_votes in random.sample(TMDB_DISCOVER_GENRE_SEEDS, k=8):
@@ -2400,7 +2570,7 @@ def sync_ex_yu_and_cult_movies(
         )
         for m in (data or {}).get("results", []):
             mid = int(m["id"])
-            if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier) and mid not in candidates and not is_future_release(m.get("release_date") or ""):
+            if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier, tmdb_versions=tmdb_versions) and mid not in candidates and not is_future_release(m.get("release_date") or ""):
                 if not contains_blocked_regional_or_arabic(m.get("original_title"), m.get("title"), orig_lang=m.get("original_language", "")):
                     candidates[mid] = (m, hr_genre_label)
 
@@ -2414,7 +2584,7 @@ def sync_ex_yu_and_cult_movies(
         m, hint_genre = item
         mid = int(m["id"])
         with mem_lock:
-            if not can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier):
+            if not can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier, tmdb_versions=tmdb_versions):
                 return
             min_req_tier = 1 if tmdb_best_tier.get(mid, -1) == 0 else (2 if tmdb_version_counts.get(mid, 0) > 0 else 0)
 
@@ -2438,8 +2608,10 @@ def sync_ex_yu_and_cult_movies(
                 best_ident, details, year, best_file["stream_url"], best_mins, pop_score,
                 seen_tmdb_ids, seen_title_years, existing_archive_ids,
                 tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4=tmdb_has_mp4,
-                hint_genre=hint_genre, all_movie_rows=all_movie_rows,
-                size_mb=best_file.get("size_mb", 0), mp4_alt_file=mp4_alt
+                tmdb_versions=tmdb_versions, hint_genre=hint_genre, all_movie_rows=all_movie_rows,
+                size_mb=best_file.get("size_mb", 0), width=best_file.get("width", 0),
+                height=best_file.get("height", 0), is_derivative=best_file.get("is_derivative", False),
+                mp4_alt_file=mp4_alt, seen_concert_tmdb_ids=seen_concert_tmdb_ids
             ):
                 with mem_lock:
                     added_tmdb[0] += 1
@@ -2506,8 +2678,10 @@ def sync_multi_file_movie_bundles(
     tmdb_version_counts,
     tmdb_best_tier,
     tmdb_has_mp4,
+    tmdb_versions,
     deadline_ts,
-    all_movie_rows=None
+    all_movie_rows=None,
+    seen_concert_tmdb_ids=None,
 ):
     print("4/4 Završno izvlačenje preostalih filmova iz ugniježđenih multi-file paketa...", flush=True)
     if time.monotonic() > deadline_ts:
@@ -2599,13 +2773,17 @@ def sync_multi_file_movie_bundles(
             catalog_arch_id = f"{bundle_ident},tmdb-{mid}"
             cand_tier = max(int(v.get("aspect_tier", 1)), estimate_source_quality_tier(fname, stream_url, clean_t))
             special_flag = is_special_or_remastered_edition(fname, stream_url, clean_t)
+            q_bundle = v.get("quality_score") or compute_true_quality_score(
+                fname, v.get("size_mb", 0), arch_mins, v.get("width", 0), v.get("height", 0), v.get("is_derivative", False)
+            )
 
             with mem_lock:
                 if catalog_arch_id in existing_archive_ids:
                     return
                 if not can_accept_movie_candidate(
                     mid, tmdb_version_counts, tmdb_best_tier, cand_tier, special_flag,
-                    tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True
+                    tmdb_has_mp4=tmdb_has_mp4, is_mp4_fallback=True,
+                    tmdb_versions=tmdb_versions, cand_q_score=q_bundle
                 ):
                     return
 
@@ -2655,9 +2833,15 @@ def sync_multi_file_movie_bundles(
                 tmdb_version_counts,
                 tmdb_best_tier,
                 tmdb_has_mp4=tmdb_has_mp4,
+                tmdb_versions=tmdb_versions,
                 hint_genre=None,
                 all_movie_rows=all_movie_rows,
-                size_mb=v.get("size_mb", 0)
+                size_mb=v.get("size_mb", 0),
+                width=v.get("width", 0),
+                height=v.get("height", 0),
+                is_derivative=v.get("is_derivative", False),
+                arch_md=arch_md,
+                seen_concert_tmdb_ids=seen_concert_tmdb_ids,
             ):
                 with mem_lock:
                     bundle_added[0] += 1
@@ -2679,17 +2863,21 @@ def run_movies_sync():
     deadline_ts = start_ts + MAX_MOVIES_SYNC_SECONDS
     print(f"=== [FILMOVI] Pokretanje brze hijerarhijske sinkronizacije igranih, animiranih i Ex-Yu filmova ({MIN_MOVIE_YEAR}.–{MAX_MOVIE_YEAR}.) ===", flush=True)
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
-    tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4 = build_movie_version_maps(all_movie_rows)
+    c_arch_ids, c_tmdb_ids, _, _ = fetch_existing_catalog_state("concert")
+    existing_archive_ids.update(c_arch_ids)
+    seen_concert_tmdb_ids = set(c_tmdb_ids)
+
+    tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, tmdb_versions = build_movie_version_maps(all_movie_rows)
     print(f"  U bazi već postoji {len(seen_tmdb_ids)} potvrđenih filmova ({sum(tmdb_version_counts.values())} verzija).", flush=True)
 
     phase1_deadline = min(deadline_ts, time.monotonic() + PHASE1_AUDIT_MAX_SECONDS)
     audit_and_repair_existing_movies(
         all_movie_rows, existing_archive_ids, seen_tmdb_ids, seen_title_years,
-        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, phase1_deadline
+        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, tmdb_versions, phase1_deadline
     )
     sync_curated_movie_exceptions(
         all_movie_rows, existing_archive_ids, seen_tmdb_ids, seen_title_years,
-        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4
+        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, tmdb_versions
     )
 
     sub_layers = map_approved_movie_subtrees(deadline_ts)
@@ -2701,18 +2889,21 @@ def run_movies_sync():
     phase2_deadline = min(deadline_ts, time.monotonic() + PHASE2_DIRECT_MOVIES_MAX_SECONDS)
     mine_direct_movies_from_branches(
         sub_layers, existing_archive_ids, seen_tmdb_ids, seen_title_years,
-        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, phase2_deadline, all_movie_rows=all_movie_rows
+        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, tmdb_versions, phase2_deadline,
+        all_movie_rows=all_movie_rows, seen_concert_tmdb_ids=seen_concert_tmdb_ids
     )
 
     phase3_deadline = min(deadline_ts, time.monotonic() + PHASE3_CURATED_AND_EXYU_MAX_SECONDS)
     sync_ex_yu_and_cult_movies(
         existing_archive_ids, seen_tmdb_ids, seen_title_years,
-        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, phase3_deadline, all_movie_rows=all_movie_rows
+        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, tmdb_versions, phase3_deadline,
+        all_movie_rows=all_movie_rows, seen_concert_tmdb_ids=seen_concert_tmdb_ids
     )
 
     sync_multi_file_movie_bundles(
         sub_layers, existing_archive_ids, seen_tmdb_ids, seen_title_years,
-        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, deadline_ts, all_movie_rows=all_movie_rows
+        tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, tmdb_versions, deadline_ts,
+        all_movie_rows=all_movie_rows, seen_concert_tmdb_ids=seen_concert_tmdb_ids
     )
 
     flush_rejected_buffer(force=True)
