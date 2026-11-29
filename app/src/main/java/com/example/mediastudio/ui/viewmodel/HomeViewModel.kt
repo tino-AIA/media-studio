@@ -658,10 +658,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
         _favoriteMovies.value = currentList
         prefs.edit().putString("favorites", favoritesAdapter.toJson(currentList)).apply()
-        val snap = cachedSnapshot
-        if (snap != null) {
-            refreshHeroItems(snap, currentList, _movieCategories.value, _seriesCategories.value, _concertCategories.value)
-        }
     }
 
     fun selectTab(tab: ContentTab) {
@@ -1056,15 +1052,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             .take(5)
             .map { it.toArchiveMovie() to (it.mediaType == "series") }
 
-        val topFavs = favs.take(3).map {
-            val isDbSeries = SupabaseRepository.getCatalogItem(it.identifier)?.mediaType == "series"
-            it to (isDbSeries || it.title.lowercase().contains("season") || it.title.lowercase().contains("episode"))
-        }
         val topM = (movies.firstOrNull { it.first.title.contains("Top 10") }?.second?.take(3) ?: emptyList()).map { it to false }
         val topS = (series.firstOrNull { it.first.title.contains("Top 10") }?.second?.take(2) ?: emptyList()).map { it to true }
         val topC = (concerts.firstOrNull()?.second?.take(1) ?: emptyList()).map { it to false }
 
-        val combined = (topFavs + featuredFromDb + topM + topS + topC)
+        val combined = (featuredFromDb + topM + topS + topC)
             .distinctBy { it.first.identifier }
             .take(8)
 
