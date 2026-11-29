@@ -221,7 +221,7 @@ CONCERT_CLASSICAL_JAZZ_ARTISTS = [
 ROCK_METAL_LOOKUP = {a.lower() for a in CONCERT_ROCK_METAL_ARTISTS} | {
     "rock", "metal", "punk", "grunge", "hard rock", "heavy metal", "thrash", "indie",
     "alternative", "woodstock", "glastonbury", "monsters of rock", "download festival",
-    "acdc", "guns n roses", "motörhead", "rem", "motley crue"
+    "acdc", "guns n roses", "motörhead", "rem", "motley crue", "classic albums"
 }
 
 POP_LOOKUP = {a.lower() for a in CONCERT_POP_ARTISTS} | {
@@ -273,6 +273,8 @@ def translate_concert_description(raw_desc):
 
 def classify_concert_genre(title, description="", subject="", hint_genre=None):
     blob = f"{title} {subject} {description}".lower()
+    if "classic albums" in blob:
+        return "Rock i Metal"
     for kw in CLASSICAL_JAZZ_LOOKUP:
         if len(kw) >= 4 and re.search(rf"\b{re.escape(kw)}\b", blob):
             return "Klasika i Jazz"
@@ -571,6 +573,7 @@ def run_concerts_sync():
     candidate_docs = {}
 
     collection_queries = [
+        ('mediatype:movies AND title:("Classic Albums") AND -subject:trailer', 4, "Rock i Metal"),
         ("mediatype:movies AND collection:live_music_video AND -subject:trailer AND -subject:interview AND -subject:news", 4, None),
         ("mediatype:movies AND collection:concerts AND -subject:trailer AND -subject:interview AND -subject:news", 5, None),
         ("mediatype:movies AND collection:vhsconcerts_music AND -subject:trailer AND -subject:interview AND -subject:news", 6, None),
@@ -700,6 +703,10 @@ def run_concerts_sync():
             return
 
         clean_t, parsed_y = clean_filename_to_title(str(raw_title))
+        if "classic albums" in f"{ident} {raw_title}".lower():
+            raw_clean = re.sub(r"\s+", " ", str(raw_title)).strip()
+            if len(raw_clean) > len(clean_t):
+                clean_t = raw_clean
         if not clean_t or len(clean_t) < 3:
             return
 
