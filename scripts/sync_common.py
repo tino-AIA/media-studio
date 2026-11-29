@@ -23,7 +23,7 @@ adapter = HTTPAdapter(pool_connections=48, pool_maxsize=48, max_retries=1)
 session.mount("https://", adapter)
 session.mount("http://", adapter)
 session.headers.update({
-    "User-Agent": "MediaStudioCatalogSync/4.1 (AndroidTV App; contact@mediastudio.local)",
+    "User-Agent": "MediaStudioCatalogSync/4.2 (AndroidTV App; contact@mediastudio.local)",
     "Accept-Encoding": "gzip, deflate"
 })
 
@@ -126,6 +126,10 @@ LIVE_ACTION_SOURCE_MARKER_RE = re.compile(
     r"(?i)\b(?:live[\s._-]*action|igrani[\s._-]*film)\b"
 )
 
+MUSIC_CONCERT_SERIES_RE = re.compile(
+    r"(?i)(?:\bclassic[\s._-]*albums\b|\blive[\s._-]*at[\s._-]*wembley\b|\bmtv[\s._-]*unplugged\b|\bvh1[\s._-]*storytellers\b|\brockpalast\b|\blive[\s._-]*aid\b)"
+)
+
 HENTAI_AND_ADULT_KEYWORDS = [
     "hentai", "ecchi", "yaoi", "yuri", "erotic", "erotica", "xxx", "porn", "porno",
     "pornography", "adult anime", "adult film", "softcore", "hardcore", "nsfw",
@@ -143,7 +147,7 @@ SPAM_OR_FAKE_KEYWORDS = [
     "live stream", "livestream", "stage play", "theater production", "homelessness",
     "documentary about", "making of", "totally rad show", "half in the bag",
     "redlettermedia", "nostalgia critic", "cinemasins", "honest trailers", "watchmojo",
-    "holiday special", "tv special", "featurette", "rifftrax", "mockbuster"
+    "holiday special", "tv special", "featurette", "rifftrax", "mockbuster", "classic albums"
 ] + HENTAI_AND_ADULT_KEYWORDS + BLOCKED_REGIONAL_AND_ARABIC_KEYWORDS
 
 NON_MOVIE_SUBTITLE_SUFFIX_RE = re.compile(
@@ -255,10 +259,6 @@ TMDB_MOVIE_GENRE_MAP = {
 
 
 def has_animation_live_action_mismatch(is_tmdb_animated, archive_md, *texts):
-    """
-    Sprječava miješanje animiranih i igranih zapisa (npr. Star Wars Clone Wars crtić pod igranim filmom,
-    ili LEGO/parodija crtić pod igranim hororom/trilerom, i obrnuto).
-    """
     parts = [str(t) for t in texts if t]
     if isinstance(archive_md, dict):
         for field in ("title", "subject", "collection", "description"):
@@ -275,7 +275,6 @@ def has_animation_live_action_mismatch(is_tmdb_animated, archive_md, *texts):
 
 
 def extract_sequel_numbers(text):
-    """Izvlači isključivo stvarne brojeve nastavaka iz naslova (bez godina, 5.1/7.1, 3D, V.F., Y2Mate i rednih brojeva)."""
     if not text:
         return set()
     cleaned = urllib.parse.unquote(str(text))
@@ -299,7 +298,6 @@ def extract_sequel_numbers(text):
 
 
 def has_sequel_number_mismatch(expected_titles, *candidate_texts):
-    """Vraća True samo kad se stvarni brojevi nastavaka međusobno sukobljavaju."""
     expected_nums = set()
     for t in (expected_titles or []):
         expected_nums |= extract_sequel_numbers(t)
@@ -352,7 +350,6 @@ def safe_get(url, params=None, timeout=6, max_bytes=3_000_000):
 
 
 def is_text_untranslated_to_croatian(text):
-    """Vraća True ako je tekst očit na engleskom/stranom jeziku umjesto na hrvatskom."""
     if not text or len(text.strip()) < 15:
         return False
     s = text.strip()
@@ -364,7 +361,6 @@ def is_text_untranslated_to_croatian(text):
 
 
 def translate_to_croatian(text):
-    """Prevodi tekst na hrvatski putem Google Translate GTX + MyMemory fallbacka uz zaštitu od meta-komentara."""
     if not text or len(text.strip()) < 2:
         return text
     src = text.strip()[:1500]
@@ -515,7 +511,6 @@ def supabase_patch_row(table, row_id, payload):
 
 
 def supabase_deactivate_archive_id(archive_id):
-    """Deaktivira najslabiju verziju po archive_id kada se zamijeni boljom verzijom."""
     if not archive_id or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
     encoded_id = urllib.parse.quote(str(archive_id), safe="")
@@ -537,7 +532,6 @@ def supabase_delete_author_movies(author_db_id):
 
 
 def fetch_existing_catalog_state(media_type_filter=None):
-    """Dohvaća sve postojeće zapise iz Supabasea (uz paginaciju po 1000) bez brisanja valjanih stavki."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return set(), set(), set(), []
 
@@ -1348,6 +1342,9 @@ def validate_movie_match(
     raw_arch_desc = archive_md.get("description") or ""
     if isinstance(raw_arch_desc, list):
         raw_arch_desc = " ".join(str(x) for x in raw_arch_desc)
+
+    if MUSIC_CONCERT_SERIES_RE.search(f"{ident_lower} {raw_arch_title} {chosen_filename} {' '.join(expected_titles or [])}"):
+        return False, "music_concert_series_belongs_to_concerts"
 
     if tmdb_details and tmdb_details.get("adult"):
         return False, "adult_flag"
