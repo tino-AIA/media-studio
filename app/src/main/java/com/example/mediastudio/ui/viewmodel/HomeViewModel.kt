@@ -128,6 +128,28 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "histoire d'o", "story of o", "lady chatterley", "ai no corrida"
     )
 
+    private val hardcoreXxxKeywords = listOf(
+        "xxx", "hardcore", "hard core", "porno", "porn", "pornography", "vintage porn",
+        "adultvhs", "adult vhs", "alpha france", "dorcel", "private gold", "vivid",
+        "hustler", "penthouse", "playboy", "taboo", "deep throat", "insatiable",
+        "orgy", "fetish", "bdsm", "gangbang", "swinger"
+    )
+
+    private val softEroticKeywords = listOf(
+        "showgirls", "basic instinct", "sirove strasti", "9½ weeks", "9 1/2 weeks",
+        "nine 1/2 weeks", "devet i pol tjedana", "last tango in paris", "posljednji tango",
+        "emmanuelle", "caligula", "kaligula", "fifty shades", "pedeset nijansi",
+        "365 days", "365 dana", "belle de jour", "ljepotica dana", "salò",
+        "henry & june", "henry i june", "realm of the senses", "carstvo čula",
+        "romance x", "anatomy of hell", "jeune & jolie", "young & beautiful",
+        "below her mouth", "room in rome", "soba u rimu", "shortbus", "the brown bunny",
+        "histoire d'o", "story of o", "lady chatterley", "ai no corrida",
+        "tinto brass", "zalman king", "just jaeckin", "radley metzger", "jess franco",
+        "red shoe diaries", "wild orchid", "body heat", "unfaithful", "eyes wide shut",
+        "secretary", "nymphomaniac", "nimfomanka", "the dreamers", "bitter moon",
+        "poison ivy", "sliver", "jade", "color of night", "wild things"
+    )
+
     private val adultShortRegexes = adultEroticKeywords
         .filter { it.length <= 5 }
         .map { Regex("\\b${Regex.escape(it)}\\b") }
@@ -407,8 +429,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val movieBaseQuery = "mediatype:movies AND (collection:feature_films OR collection:opensource_movies OR collection:SciFi_Films OR collection:film_noir) AND -collection:television AND -subject:news AND -subject:animation AND -subject:cartoon"
 
-    // 5 vodoravnih redova na početnom ekranu Filmova (ispod Hero bannera = ukupno 6 sekcija):
-    // 1. Hero -> 2. Top 10 danas -> 3. Autori -> 4. Filmske Franšize -> 5. Klasici i Najgledanije -> 6. Ex-Yu klasici
     val homeMovieRowDefinitions = listOf(
         GenreOption("Top 10 danas", movieBaseQuery, "downloads desc"),
         GenreOption("Filmografije i Kolekcije Autora", "", "", isAuthorCollection = true),
@@ -421,7 +441,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
 
-    // Pojedinačni žanrovi prebačeni u lijevi bočni izbornik i brze filter-chipove
     val individualMovieGenres = listOf(
         GenreOption("Sci-Fi klasici", "$movieBaseQuery AND subject:(sci-fi OR \"science fiction\")"),
         GenreOption("Akcija i avantura", "$movieBaseQuery AND subject:(action OR adventure)"),
@@ -521,6 +540,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _selectedGenre = MutableStateFlow<GenreOption?>(null)
     val selectedGenre: StateFlow<GenreOption?> = _selectedGenre
+
+    // Podkategorija za 18+: "SOFT" (erotski filmovi, trileri, komedije, dokumentarci) ili "HARD" (eksplicitni XXX)
+    private val _adultSubFilter = MutableStateFlow("SOFT")
+    val adultSubFilter: StateFlow<String> = _adultSubFilter
+
+    fun setAdultSubFilter(sub: String) {
+        if (_adultSubFilter.value != sub) {
+            _adultSubFilter.value = sub
+            savedGenreScrollIndex = 0
+            savedGenreScrollOffset = 0
+            clearLastFocusedMovie()
+            loadGenrePage(1)
+        }
+    }
 
     private val _genreMovies = MutableStateFlow<List<RatedMovie>>(emptyList())
     val genreMovies: StateFlow<List<RatedMovie>> = _genreMovies
@@ -699,6 +732,24 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val titleAndId = "${item.title} ${item.archiveId}".lowercase()
         return adultLongKeywords.any { titleAndId.contains(it) } ||
             adultShortRegexes.any { it.containsMatchIn(titleAndId) }
+    }
+
+    private fun isSoftAdultItem(item: SupabaseCatalogItem): Boolean {
+        if (item.genres.any { it.equals("18+ Soft", ignoreCase = true) }) return true
+        if (item.genres.any { it.equals("18+ Hard", ignoreCase = true) }) return false
+
+        val genresLower = item.genres.joinToString(" ").lowercase()
+        val blob = "${item.title} ${item.archiveId} $genresLower".lowercase()
+
+        if (softEroticKeywords.any { blob.contains(it) }) return true
+        if (hardcoreXxxKeywords.any { "${item.title} ${item.archiveId}".lowercase().contains(it) }) return false
+
+        val hasMainstreamGenre = listOf(
+            "triler", "thriller", "komedija", "comedy", "dokumentar", "documentary",
+            "drama", "romanti", "romance", "misterija", "mystery"
+        ).any { genresLower.contains(it) }
+
+        return hasMainstreamGenre || item.tmdbId > 0
     }
 
     private fun isAnimatedItem(item: SupabaseCatalogItem): Boolean {
@@ -883,7 +934,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             _totalGenrePages.value = 1
         }
 
-        // Deduplikacija između traka na početnom ekranu da se isti plakati ne ponavljaju
         val usedMovieIdsOnHome = HashSet<String>(60)
 
         val builtMovieCategories = homeMovieRowDefinitions.mapNotNull { genre ->
@@ -1270,8 +1320,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (_genreMovies.value.isEmpty()) {
                         _isGenreLoading.value = true
                     }
+                    val subMode = _adultSubFilter.value
+                    val isHardMode = subMode == "HARD"
+
                     val sbAdultRated = withContext(Dispatchers.Default) {
                         getOrBuildCatalogSnapshot().adultMovies
+                            .filter { item ->
+                                if (isHardMode) !isSoftAdultItem(item) else isSoftAdultItem(item)
+                            }
                             .sortedWith(
                                 compareByDescending<SupabaseCatalogItem> { it.rating }
                                     .thenByDescending { it.popularityScore }
@@ -1285,21 +1341,39 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                             }
                     }
 
+                    val archiveQuery = if (isHardMode) {
+                        "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\"))"
+                    } else {
+                        "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\"))"
+                    }
+
                     val archiveAdult = fetchFromArchiveFallback(
-                        query = genre.query,
+                        query = archiveQuery,
                         rows = 80,
                         page = page,
                         excludeAdult = false,
                         isAdultCategory = true
-                    )
+                    ).filter { rm ->
+                        val blob = "${rm.movie.title} ${rm.movie.identifier}".lowercase()
+                        val looksSoft = softEroticKeywords.any { blob.contains(it) }
+                        val looksHard = hardcoreXxxKeywords.any { blob.contains(it) }
+                        if (isHardMode) !looksSoft else (looksSoft || !looksHard)
+                    }
 
                     val combinedAdult = (if (page == 1) sbAdultRated + archiveAdult else archiveAdult)
                         .distinctBy { it.movie.identifier }
                         .distinctBy { yearParenRegex.replace(it.movie.title.lowercase(), "").trim() }
 
-                    _genreMovies.value = combinedAdult.take(pageSize)
-                    _totalGenreMoviesCount.value = combinedAdult.size
-                    _totalGenrePages.value = if (archiveAdult.size >= pageSize) page + 1 else page
+                    val total = combinedAdult.size
+                    val pages = ceil(total.toDouble() / pageSize.toDouble()).toInt().coerceAtLeast(1)
+                    val safePage = page.coerceIn(1, pages)
+                    val fromIdx = ((safePage - 1) * pageSize).coerceAtMost(total)
+                    val toIdx = (fromIdx + pageSize).coerceAtMost(total)
+
+                    _currentGenrePage.value = safePage
+                    _genreMovies.value = if (total > 0) combinedAdult.subList(fromIdx, toIdx) else emptyList()
+                    _totalGenreMoviesCount.value = total
+                    _totalGenrePages.value = if (archiveAdult.size >= pageSize) maxOf(pages, page + 1) else pages
 
                     if (combinedAdult.isNotEmpty()) {
                         unlockedAdultMovies = combinedAdult.map { it.movie }.take(20)
