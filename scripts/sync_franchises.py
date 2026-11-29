@@ -93,8 +93,9 @@ CURATED_FRANCHISES = [
     (31562, "Jason Bourne", 32),
     (86055, "Ljudi u crnom (Men in Black)", 33),
     (9338, "Policijska akademija", 34),
-    (374509, "Goli pištolj (The Naked Gun)", 35),
-    (374512, "Godzilla (Millennium)", 36),
+    (37139, "Goli pištolj (The Naked Gun)", 35),
+    (374509, "Godzilla (Showa)", 36),
+    (374512, "Godzilla (Millennium)", 37),
 ]
 
 # Dodatni ručno uključeni TMDB ID-jevi za specifične franšize (npr. Dina 1984 + 2021 + 2024 u jednoj sagi)
@@ -103,6 +104,7 @@ EXTRA_FRANCHISE_TMDB_IDS = {
 }
 
 MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE = 2
+MAX_SYNC_DURATION_SECONDS = 25 * 60
 
 
 def is_live_action_feature(details):
@@ -184,7 +186,7 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
     }
 
 
-def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_ids):
+def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_ids, deadline_ts):
     """
     Otkriva dodatne igrane franšize iz baze kombinirajući najpopularnije filmove
     i zadnjih 1200 novododanih filmova iz naknadnog rudarenja.
@@ -211,6 +213,8 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
     col_hits = {}
 
     def check_movie_collection(mid):
+        if time.monotonic() > deadline_ts:
+            return None
         row = catalog_by_tmdb.get(mid)
         if not row:
             return None
@@ -240,6 +244,7 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
 
 def run_franchises_sync():
     start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_SYNC_DURATION_SECONDS
     print("=== [FRANŠIZE] Sinkronizacija igranih filmskih franšiza iz Supabase kataloga ===", flush=True)
 
     _, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
@@ -263,7 +268,7 @@ def run_franchises_sync():
     print(f"  Aktivnih jedinstvenih filmova u bazi: {len(catalog_by_tmdb)}.", flush=True)
 
     known_cids = {cid for cid, _, _ in CURATED_FRANCHISES}
-    extra_cids = discover_extra_collections_from_catalog(catalog_by_tmdb, known_cids)
+    extra_cids = discover_extra_collections_from_catalog(catalog_by_tmdb, known_cids, deadline_ts - 300)
     print(f"  Kuriranih franšiza: {len(CURATED_FRANCHISES)} | Dodatno otkrivenih iz baze: {len(extra_cids)}.", flush=True)
 
     all_targets = list(CURATED_FRANCHISES) + [
@@ -274,6 +279,8 @@ def run_franchises_sync():
     total_linked_movies = [0]
 
     def process_franchise(target):
+        if time.monotonic() > deadline_ts:
+            return ""
         cid, custom_name, sort_idx = target
         col_info = fetch_tmdb_collection_info(cid, custom_name)
         if not col_info:
