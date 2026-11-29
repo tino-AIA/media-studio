@@ -130,24 +130,28 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val hardcoreXxxKeywords = listOf(
         "xxx", "hardcore", "hard core", "porno", "porn", "pornography", "vintage porn",
-        "adultvhs", "adult vhs", "alpha france", "dorcel", "private gold", "vivid",
-        "hustler", "penthouse", "playboy", "taboo", "deep throat", "insatiable",
+        "adultvhs", "adult vhs", "alpha france", "dorcel", "marc dorcel", "private gold",
+        "private media", "colmax", "burdigala", "mario salieri", "joe d'amato", "lasse braun",
+        "gerard kikoine", "francis leroi", "film x", "vietato ai minori", "vm18",
+        "vivid", "hustler", "penthouse", "playboy", "taboo", "deep throat", "insatiable",
         "orgy", "fetish", "bdsm", "gangbang", "swinger"
     )
 
     private val softEroticKeywords = listOf(
         "showgirls", "basic instinct", "sirove strasti", "9½ weeks", "9 1/2 weeks",
         "nine 1/2 weeks", "devet i pol tjedana", "last tango in paris", "posljednji tango",
-        "emmanuelle", "caligula", "kaligula", "fifty shades", "pedeset nijansi",
+        "emmanuelle", "emanuela", "caligula", "kaligula", "fifty shades", "pedeset nijansi",
         "365 days", "365 dana", "belle de jour", "ljepotica dana", "salò",
         "henry & june", "henry i june", "realm of the senses", "carstvo čula",
         "romance x", "anatomy of hell", "jeune & jolie", "young & beautiful",
         "below her mouth", "room in rome", "soba u rimu", "shortbus", "the brown bunny",
-        "histoire d'o", "story of o", "lady chatterley", "ai no corrida",
+        "histoire d'o", "story of o", "priča o o", "lady chatterley", "ai no corrida",
         "tinto brass", "zalman king", "just jaeckin", "radley metzger", "jess franco",
-        "red shoe diaries", "wild orchid", "body heat", "unfaithful", "eyes wide shut",
-        "secretary", "nymphomaniac", "nimfomanka", "the dreamers", "bitter moon",
-        "poison ivy", "sliver", "jade", "color of night", "wild things"
+        "red shoe diaries", "wild orchid", "divlja orhideja", "body heat", "unfaithful",
+        "eyes wide shut", "oči širom zatvorene", "nymphomaniac", "nimfomanka",
+        "the dreamers", "sanjari", "bitter moon", "gorki mjesec",
+        "poison ivy", "sliver", "color of night", "wild things",
+        "flesh gordon", "sins of desire"
     )
 
     private val adultShortRegexes = adultEroticKeywords
@@ -157,7 +161,21 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val adultLongKeywords = adultEroticKeywords.filter { it.length > 5 }
 
     private val blockedSpecificAdultKeywords = listOf(
-        "hentai", "ecchi", "yaoi", "yuri", "adult anime", "gay porn", "boy love"
+        "hentai", "ecchi", "yaoi", "yuri", "adult anime", "bara",
+        "gay porn", "gay porno", "gay xxx", "gay film", "gay movie", "gay video",
+        "gay sex", "gay erotic", "gay men", "gay male", "male gay", "boy love",
+        "men on men", "man on man", "twink", "hustler white",
+        "bel ami", "corbin fisher", "sean cody", "cockyboys", "lucas entertainment",
+        "falcon studios", "titan men", "raging stallion", "kristen bjorn", "cazzo film"
+    )
+
+    private val blockedMaleGayRegex = Regex(
+        "(?i)(?:\\b(?:gay[\\s._-]*(?:porn|porno|xxx|film|movie|video|sex|erotic|men|male|boy|boys|twink|bear|hunk|stud|daddy|cock|muscle)|" +
+            "male[\\s._-]*gay|men[\\s._-]*on[\\s._-]*men|man[\\s._-]*on[\\s._-]*man|boy[\\s._-]*love|yaoi|bara|" +
+            "twinks?|bareback[\\s._-]*gay|gay[\\s._-]*bareback|hustler[\\s._-]*white|" +
+            "bruce[\\s._-]*labruce|tom[\\s._-]*of[\\s._-]*finland|bel[\\s._-]*ami|corbin[\\s._-]*fisher|" +
+            "sean[\\s._-]*cody|men\\.com|cockyboys|lucas[\\s._-]*entertainment|falcon[\\s._-]*studios|" +
+            "titan[\\s._-]*men|raging[\\s._-]*stallion|hot[\\s._-]*house|kristen[\\s._-]*bjorn|cazzo[\\s._-]*film)\\b)"
     )
 
     private val blockedRegionalAndArabicKeywords = listOf(
@@ -717,7 +735,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun isBlockedSpecificAdult(item: SupabaseCatalogItem): Boolean {
-        val blob = "${item.title} ${item.archiveId} ${item.genres.joinToString(" ")}".lowercase()
+        val rawBlob = "${item.title} ${item.archiveId} ${item.descriptionHr} ${item.genres.joinToString(" ")}"
+        if (blockedMaleGayRegex.containsMatchIn(rawBlob)) return true
+        val blob = rawBlob.lowercase()
         return blockedSpecificAdultKeywords.any { blob.contains(it) } || isBlockedRegionalOrArabic(blob)
     }
 
@@ -1342,9 +1362,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val archiveQuery = if (isHardMode) {
-                        "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\"))"
+                        "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\" OR \"mario salieri\")) AND -subject:\"gay porn\" AND -subject:\"gay men\" AND -subject:twink"
                     } else {
-                        "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\"))"
+                        "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\")) AND -subject:\"gay porn\" AND -subject:\"gay men\""
                     }
 
                     val archiveAdult = fetchFromArchiveFallback(
@@ -1546,8 +1566,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val desc = flattenArchiveField(doc.description)
                 val subjectStr = flattenArchiveField(doc.subject)
                 val collectionStr = flattenArchiveField(doc.collection)
-                val combined = "${id.lowercase()} ${title.lowercase()} ${desc.lowercase()} ${subjectStr.lowercase()} ${collectionStr.lowercase()}"
+                val rawCombined = "$id $title $desc $subjectStr $collectionStr"
+                val combined = rawCombined.lowercase()
 
+                if (blockedMaleGayRegex.containsMatchIn(rawCombined)) return@mapNotNull null
                 if (blockedSpecificAdultKeywords.any { combined.contains(it) }) return@mapNotNull null
                 if (isBlockedRegionalOrArabic(combined)) return@mapNotNull null
                 if (excludeAdult && (
