@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
@@ -84,6 +85,7 @@ fun GenreScreen(
 ) {
     val context = LocalContext.current
     val selectedGenre by viewModel.selectedGenre.collectAsState()
+    val adultSubFilter by viewModel.adultSubFilter.collectAsState()
     val movies by viewModel.genreMovies.collectAsState()
     val isLoading by viewModel.isGenreLoading.collectAsState()
     val currentPage by viewModel.currentGenrePage.collectAsState()
@@ -92,11 +94,15 @@ fun GenreScreen(
     val lastFocusedMovieId by viewModel.lastFocusedMovieId.collectAsState()
 
     val isSeries = selectedGenre?.isSeriesCategory == true
+    val isAdult = selectedGenre?.isAdultCategory == true
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = viewModel.savedGenreScrollIndex,
         initialFirstVisibleItemScrollOffset = viewModel.savedGenreScrollOffset
     )
 
+    val backBtnFR = remember { FocusRequester() }
+    val softTabFR = remember { FocusRequester() }
+    val hardTabFR = remember { FocusRequester() }
     val firstItemFocusRequester = remember { FocusRequester() }
     var targetPageForFirstFocus by remember { mutableIntStateOf(0) }
 
@@ -146,44 +152,101 @@ fun GenreScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                modifier = Modifier.focusProperties {
-                    up = FocusRequester.Cancel
-                    left = FocusRequester.Cancel
-                },
-                title = {
-                    Column {
-                        Text(
-                            text = selectedGenre?.title ?: "Žanr",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp
-                        )
-                        if (totalCount > 0) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black)
+            ) {
+                TopAppBar(
+                    modifier = Modifier.focusProperties {
+                        up = FocusRequester.Cancel
+                        left = FocusRequester.Cancel
+                    },
+                    title = {
+                        Column {
+                            val titleSuffix = if (isAdult) {
+                                if (adultSubFilter == "HARD") " • Hard (XXX)" else " • Soft"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "Stranica $currentPage od $totalPages • Ukupno $totalCount naslova",
-                                color = Color.Gray,
-                                fontSize = 11.sp
+                                text = (selectedGenre?.title ?: "Žanr") + titleSuffix,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp
+                            )
+                            if (totalCount > 0) {
+                                Text(
+                                    text = "Stranica $currentPage od $totalPages • Ukupno $totalCount naslova",
+                                    color = Color.Gray,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    },
+                    navigationIcon = {
+                        TvHighlightIconButton(
+                            onClick = onBackClick,
+                            contentDescription = "Povratak",
+                            modifier = Modifier
+                                .focusRequester(backBtnFR)
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    if (isAdult) {
+                                        down = if (adultSubFilter == "HARD") hardTabFR else softTabFR
+                                    }
+                                }
+                        ) {
+                            Icon(
+                                Icons.Default.ArrowBack,
+                                contentDescription = "Povratak",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
-                },
-                navigationIcon = {
-                    TvHighlightIconButton(
-                        onClick = onBackClick,
-                        contentDescription = "Povratak",
-                        modifier = Modifier.focusProperties { left = FocusRequester.Cancel }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
+                )
+
+                if (isAdult) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            Icons.Default.ArrowBack,
-                            contentDescription = "Povratak",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
+                        AdultSubTabButton(
+                            title = "💋 18+ Soft (Erotski, trileri, komedije i dok.)",
+                            isSelected = adultSubFilter == "SOFT",
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(softTabFR)
+                                .focusProperties {
+                                    up = backBtnFR
+                                    left = FocusRequester.Cancel
+                                    right = hardTabFR
+                                    if (movies.isNotEmpty()) down = firstItemFocusRequester
+                                },
+                            onClick = { viewModel.setAdultSubFilter("SOFT") }
+                        )
+                        AdultSubTabButton(
+                            title = "🔥 18+ Hard (Eksplicitni XXX)",
+                            isSelected = adultSubFilter == "HARD",
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(hardTabFR)
+                                .focusProperties {
+                                    up = backBtnFR
+                                    left = softTabFR
+                                    right = FocusRequester.Cancel
+                                    if (movies.isNotEmpty()) down = firstItemFocusRequester
+                                },
+                            onClick = { viewModel.setAdultSubFilter("HARD") }
                         )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
-            )
+                }
+            }
         },
         bottomBar = {
             if (totalPages > 1) {
@@ -316,6 +379,52 @@ fun GenreScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AdultSubTabButton(
+    title: String,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = modifier
+            .height(32.dp)
+            .background(
+                color = when {
+                    isSelected -> Color(0xFFB71C1C)
+                    isFocused -> Color(0xFF2B2B2B)
+                    else -> Color(0xFF171717)
+                },
+                shape = RoundedCornerShape(8.dp)
+            )
+            .border(
+                width = if (isFocused) 1.8.dp else 0.8.dp,
+                color = when {
+                    isFocused -> Color.White
+                    isSelected -> Color(0xFFFF6B6B)
+                    else -> Color.White.copy(alpha = 0.22f)
+                },
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable(interactionSource = interactionSource, indication = null) { onClick() }
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
