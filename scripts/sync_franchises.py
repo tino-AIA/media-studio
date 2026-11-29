@@ -104,15 +104,19 @@ EXTRA_FRANCHISE_TMDB_IDS = {
 }
 
 MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE = 2
-MAX_SYNC_DURATION_SECONDS = 25 * 60
+MAX_SYNC_DURATION_SECONDS = 45 * 60
+NON_FEATURE_TITLE_RE = re.compile(r"(?i)\b(?:stand[\s-]*up|specijali?\s+uživo|live\s+at|concert|tour)\b")
 
 
 def is_live_action_feature(details):
-    """Vraća True isključivo za dugometražne igrane filmove (bez animacije, dokumentaraca i kratkih filmova)."""
+    """Vraća True isključivo za dugometražne igrane filmove (bez animacije, dokumentaraca, stand-upa i kratkih filmova)."""
     if not details:
         return False
     g_ids = set(details.get("genre_ids") or [])
-    if 16 in g_ids or 99 in g_ids:
+    if 16 in g_ids or 99 in g_ids or 10402 in g_ids:
+        return False
+    title_blob = f"{details.get('hr_title') or ''} {details.get('orig_title') or ''}"
+    if NON_FEATURE_TITLE_RE.search(title_blob):
         return False
     rt = int(details.get("runtime") or 0)
     if 0 < rt < 55:
@@ -151,6 +155,9 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
 
     src = data or en_data
     raw_name = (src.get("name") or (en_data or {}).get("name") or "").strip()
+    if NON_FEATURE_TITLE_RE.search(raw_name):
+        return None
+
     clean_name = custom_hr_name.strip()
     if not clean_name:
         base_n = re.sub(
@@ -160,6 +167,9 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
         ).strip(" -–—:")
         translated = translate_to_croatian(base_n) if base_n else raw_name
         clean_name = translated.strip(" -–—:")
+
+    if NON_FEATURE_TITLE_RE.search(clean_name):
+        return None
 
     overview = ((data or {}).get("overview") or "").strip()
     if not overview:
@@ -189,19 +199,19 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
 def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_ids, deadline_ts):
     """
     Otkriva dodatne igrane franšize iz baze kombinirajući najpopularnije filmove
-    i zadnjih 1200 novododanih filmova iz naknadnog rudarenja.
+    i zadnjih 750 novododanih filmova iz naknadnog rudarenja.
     """
     popular_mids = sorted(
         catalog_by_tmdb.keys(),
         key=lambda m: float(catalog_by_tmdb[m].get("popularity_score") or 0.0),
         reverse=True,
-    )[:550]
+    )[:500]
 
     newest_mids = sorted(
         catalog_by_tmdb.keys(),
         key=lambda m: int(catalog_by_tmdb[m].get("id") or 0),
         reverse=True,
-    )[:1200]
+    )[:750]
 
     combined_mids = []
     seen_m = set()
@@ -219,7 +229,9 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
         if not row:
             return None
         g_list = [g.lower() for g in (row.get("genres") or [])]
-        if any("animiran" in g or "crtić" in g or "dokumentar" in g or "18+" in g for g in g_list):
+        if any("animiran" in g or "crtić" in g or "dokumentar" in g or "koncert" in g or "18+" in g for g in g_list):
+            return None
+        if NON_FEATURE_TITLE_RE.search(str(row.get("title") or "")):
             return None
         data = safe_get(
             f"{TMDB_BASE}/movie/{mid}",
@@ -232,7 +244,7 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
                 return cid
         return None
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    with ThreadPoolExecutor(max_workers=20) as pool:
         for cid in pool.map(check_movie_collection, combined_mids):
             if cid:
                 col_hits[cid] = col_hits.get(cid, 0) + 1
@@ -382,12 +394,15 @@ def run_franchises_sync():
             titles_preview += f" ... (+{len(live_action_entries) - 4})"
         return f"  + {col_info['name']}: {len(fm_rows)} igranih filmova [{titles_preview}]"
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=16) as pool:
         futures = [pool.submit(process_franchise, t) for t in all_targets]
         for fut in as_completed(futures):
-            msg = fut.result()
-            if msg:
-                print(msg, flush=True)
+            try:
+                msg = fut.result()
+                if msg:
+                    print(msg, flush=True)
+            except Exception:
+                pass
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
