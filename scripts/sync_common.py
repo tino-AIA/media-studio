@@ -111,6 +111,10 @@ CROATIAN_MARKERS_RE = re.compile(
     r"(?i)(?:[čćžšđ]|(?:\b(?:koji|koja|koje|kojeg|kojem|njegov|njegova|njegovo|njezin|njezina|nakon|prije|tijekom|između|prema|protiv|kroz|svijet|obitelj|priča|život|mladi|žena|čovjek|otac|majka|sin|kći|ljubav|smrt|otkriva|pokušava|počinje|vraća|postaje|godine|kada|gdje|dok)\b))"
 )
 
+MYMEMORY_GARBAGE_RE = re.compile(
+    r"(?i)(?:city\s+name|probably\s+does\s+not\s+need|optional|mymemory|no\s+query\s+specified|invalid\s+language)"
+)
+
 HENTAI_AND_ADULT_KEYWORDS = [
     "hentai", "ecchi", "yaoi", "yuri", "erotic", "erotica", "xxx", "porn", "porno",
     "pornography", "adult anime", "adult film", "softcore", "hardcore", "nsfw",
@@ -329,7 +333,7 @@ def is_text_untranslated_to_croatian(text):
 
 
 def translate_to_croatian(text):
-    """Prevodi tekst na hrvatski putem Google Translate GTX + MyMemory fallbacka ako dođe do rate-limita."""
+    """Prevodi tekst na hrvatski putem Google Translate GTX + MyMemory fallbacka uz zaštitu od meta-komentara."""
     if not text or len(text.strip()) < 2:
         return text
     src = text.strip()[:1500]
@@ -349,7 +353,7 @@ def translate_to_croatian(text):
             if r.status_code == 200:
                 data = r.json()
                 translated = "".join(part[0] for part in (data[0] or []) if part and part[0]).strip()
-                if translated and translated.lower() != src.lower():
+                if translated and translated.lower() != src.lower() and not MYMEMORY_GARBAGE_RE.search(translated):
                     with state_lock:
                         _translation_cache[key] = translated
                     return translated
@@ -360,40 +364,41 @@ def translate_to_croatian(text):
             if attempt == 0:
                 time.sleep(0.4)
 
-    # 2. Fallback na MyMemory API (do 500 znakova po zahtjevu, spojeno po rečenicama)
-    try:
-        chunks = []
-        current = ""
-        for sentence in re.split(r"(?<=[.!?])\s+", src):
-            if len(current) + len(sentence) + 1 <= 480:
-                current = f"{current} {sentence}".strip()
-            else:
-                if current:
-                    chunks.append(current)
-                current = sentence[:480]
-        if current:
-            chunks.append(current)
+    # 2. Fallback na MyMemory API (samo za tekstove od najmanje 2 riječi kako se ne bi vraćali komentari rječnika)
+    if len(src.split()) >= 2:
+        try:
+            chunks = []
+            current = ""
+            for sentence in re.split(r"(?<=[.!?])\s+", src):
+                if len(current) + len(sentence) + 1 <= 480:
+                    current = f"{current} {sentence}".strip()
+                else:
+                    if current:
+                        chunks.append(current)
+                    current = sentence[:480]
+            if current:
+                chunks.append(current)
 
-        translated_parts = []
-        for ch in chunks[:3]:
-            mr = session.get(
-                "https://api.mymemory.translated.net/get",
-                params={"q": ch, "langpair": "en|hr"},
-                timeout=(2.5, 4.5),
-            )
-            if mr.status_code == 200:
-                mdata = mr.json()
-                t_part = ((mdata.get("responseData") or {}).get("translatedText") or "").strip()
-                if t_part and "MYMEMORY WARNING" not in t_part.upper():
-                    translated_parts.append(t_part)
-        if translated_parts:
-            full_t = " ".join(translated_parts).strip()
-            if full_t and full_t.lower() != src.lower():
-                with state_lock:
-                    _translation_cache[key] = full_t
-                return full_t
-    except Exception:
-        pass
+            translated_parts = []
+            for ch in chunks[:3]:
+                mr = session.get(
+                    "https://api.mymemory.translated.net/get",
+                    params={"q": ch, "langpair": "en|hr"},
+                    timeout=(2.5, 4.5),
+                )
+                if mr.status_code == 200:
+                    mdata = mr.json()
+                    t_part = ((mdata.get("responseData") or {}).get("translatedText") or "").strip()
+                    if t_part and not MYMEMORY_GARBAGE_RE.search(t_part):
+                        translated_parts.append(t_part)
+            if translated_parts:
+                full_t = " ".join(translated_parts).strip()
+                if full_t and full_t.lower() != src.lower() and not MYMEMORY_GARBAGE_RE.search(full_t):
+                    with state_lock:
+                        _translation_cache[key] = full_t
+                    return full_t
+        except Exception:
+            pass
 
     return text
 
@@ -1169,30 +1174,34 @@ def get_tmdb_movie_details(tmdb_id):
     en_title = orig_title
 
     # Ako TMDB hr-HR nema hrvatski naslov za ne-engleski/ne-Ex-Yu film (ostao je izvorni strani naslov),
-    # dohvaćamo engleski međunarodni naslov i prevodimo ga na hrvatski!
-    needs_title_translation = bool(NON_LATIN_TITLE_RE.search(hr_title)) or (
+    # dohvaćamo engleski međunarodni naslov i prevodimo višerječne naslove na hrvatski
+    # (jednorječne latinične naslove poput Suspiria, Ran, Gomorra ostavljamo u izvornom obliku).
+    has_non_latin = bool(NON_LATIN_TITLE_RE.search(hr_title))
+    is_foreign_untranslated = (
         orig_lang not in ({"en"} | EX_YU_LANGUAGES)
         and hr_title.lower() == orig_title.lower()
     )
 
-    if needs_title_translation:
+    if has_non_latin or is_foreign_untranslated:
         en_data = safe_get(f"{TMDB_BASE}/movie/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
         fetched_en_title = str((en_data or {}).get("title") or "").strip()
-        base_for_tr = (
-            fetched_en_title
-            if (fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title))
-            else hr_title
-        )
         if fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title):
             en_title = fetched_en_title
             if NON_LATIN_TITLE_RE.search(orig_title):
                 orig_title = fetched_en_title
 
-        translated_title = translate_to_croatian(base_for_tr)
-        if translated_title and not NON_LATIN_TITLE_RE.search(translated_title):
-            hr_title = translated_title
-        elif fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title):
-            hr_title = fetched_en_title
+        base_for_tr = (
+            fetched_en_title
+            if (fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title))
+            else hr_title
+        )
+        word_count = len([w for w in re.split(r"[\s:–—-]+", base_for_tr) if w])
+        if has_non_latin or word_count >= 2:
+            translated_title = translate_to_croatian(base_for_tr)
+            if translated_title and not NON_LATIN_TITLE_RE.search(translated_title):
+                hr_title = translated_title
+            elif fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title):
+                hr_title = fetched_en_title
 
     overview = (data.get("overview") or "").strip()
     if not overview or is_text_untranslated_to_croatian(overview):
