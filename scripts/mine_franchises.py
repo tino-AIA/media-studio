@@ -41,12 +41,12 @@ requests.api.request = _enforced_api_request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import sync_common as sc
 from sync_common import (
     TMDB_API_KEY,
     TMDB_BASE,
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
+    clean_filename_to_title,
     compute_true_quality_score,
     determine_primary_genres,
     extract_year_from_text,
@@ -73,10 +73,10 @@ from sync_franchises import (
 
 mem_lock = threading.RLock()
 
-MAX_MINE_DURATION_SECONDS = 25 * 60
-MIN_HD_FILE_SIZE_MB = 420
+MAX_MINE_DURATION_SECONDS = 30 * 60
+MIN_HD_FILE_SIZE_MB = 380
 MAX_HD_FILE_SIZE_MB = 8500
-MIN_ITEM_SIZE_BYTES = 450_000_000
+MIN_ITEM_SIZE_BYTES = 400_000_000
 
 PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
 PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*1\b")
@@ -180,7 +180,7 @@ def fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts):
 
 
 def search_archive_candidates_for_movie(details, imdb_id):
-    """Traži kandidate na Archive.org-u po IMDb ID-u, izvornom naslovu i engleskom naslovu."""
+    """Proširena pretraga na Archive.org-u po IMDb ID-u, naslovu (bez obveznog year polja) i točkastim/slug varijantama."""
     rel_year = extract_year_from_text(details.get("release_date") or "")
     orig_t = (details.get("orig_title") or "").strip()
     en_t = (details.get("en_title") or "").strip()
@@ -198,14 +198,20 @@ def search_archive_candidates_for_movie(details, imdb_id):
         cleaned = re.sub(r"\s+", " ", cleaned)
         if len(cleaned) >= 2 and cleaned.lower() not in {x.lower() for x in title_variants}:
             title_variants.append(cleaned)
+        no_colon = re.sub(r"[:\-–—]", " ", cleaned)
+        no_colon = re.sub(r"\s+", " ", no_colon).strip()
+        if len(no_colon) >= 2 and no_colon.lower() not in {x.lower() for x in title_variants}:
+            title_variants.append(no_colon)
 
     for tv in title_variants[:2]:
-        year_filter = f" AND year:[{rel_year - 1} TO {rel_year + 1}]" if rel_year > 0 else ""
+        slug_part = re.sub(r"[^a-z0-9]+", "*", tv.lower()).strip("*")
+        # 1. Pretraga po naslovu ili slug identifieru BEZ strogog year:[...] polja (jer uploaderi često stave godinu uploada)
         queries.append(
-            f'mediatype:movies AND title:"{tv}"{year_filter} '
+            f'mediatype:movies AND (title:"{tv}" OR identifier:*{slug_part}*) '
             f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
+        # 2. Pretraga po naslovu + godini bilo gdje u tekstu zapisa (npr. u imenu datoteke ili opisu)
         if rel_year > 0:
             queries.append(
                 f'mediatype:movies AND "{tv}" AND "{rel_year}" '
@@ -214,14 +220,14 @@ def search_archive_candidates_for_movie(details, imdb_id):
             )
 
     docs_by_ident = {}
-    for q in queries[:4]:
+    for q in queries[:5]:
         data = safe_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": q,
                 "fl[]": ["identifier", "title", "year", "downloads", "subject"],
                 "sort[]": "downloads desc",
-                "rows": 12,
+                "rows": 15,
                 "output": "json",
             },
         )
@@ -234,13 +240,13 @@ def search_archive_candidates_for_movie(details, imdb_id):
         docs_by_ident.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:15]
+    )[:20]
 
 
 def mine_franchises():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [FRANCHISE MINER] Ciljano rudarenje nedostajućih dijelova iz 100 igranih franšiza ===", flush=True)
+    print("=== [FRANCHISE MINER v2] Ciljano rudarenje nedostajućih dijelova iz 100 igranih franšiza ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, _ = fetch_existing_catalog_state("movie")
     missing_targets = fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts - 300)
@@ -252,6 +258,7 @@ def mine_franchises():
     )
 
     added_count = [0]
+    checked_count = [0]
 
     def mine_single_sequel(idx_target):
         idx, (franchise_name, mid) = idx_target
@@ -271,6 +278,14 @@ def mine_franchises():
         imdb_id = str((ext_data or {}).get("imdb_id") or "").strip().lower()
 
         candidate_docs = search_archive_candidates_for_movie(details, imdb_id)
+        with mem_lock:
+            checked_count[0] += 1
+            if checked_count[0] % 25 == 0:
+                print(
+                    f"  ... Provjereno {checked_count[0]}/{len(missing_targets)} nastavaka (pronađeno novih: {added_count[0]})...",
+                    flush=True,
+                )
+
         if not candidate_docs:
             return
 
@@ -329,14 +344,21 @@ def mine_franchises():
             if has_sequel_number_mismatch(expected_titles, ident, best["filename"], str(raw_title)):
                 continue
 
-            ok, _ = validate_movie_match(
+            # Ako godina piše u nazivu datoteke ili identifieru, mora odgovarati godini filma (±1)
+            _, file_year = clean_filename_to_title(best["filename"], fallback_to_stem=True)
+            if not file_year:
+                file_year = extract_year_from_text(f"{ident} {best['filename']}")
+            if rel_year > 0 and file_year > 0 and abs(file_year - rel_year) > 1:
+                continue
+
+            ok, reason = validate_movie_match(
                 ident,
                 arch_md,
                 arch_rt,
                 details,
                 expected_titles,
                 rel_year,
-                require_credits=True,
+                require_credits=False,
                 chosen_filename=best["filename"],
                 chosen_size_mb=best["size_mb"],
             )
@@ -417,7 +439,6 @@ def mine_franchises():
             if mp4_alt and mp4_alt.get("stream_url") and f"{ident},mp4" not in existing_archive_ids:
                 with mem_lock:
                     existing_archive_ids.add(f"{ident},mp4")
-                alt_q = mp4_alt.get("quality_score") or max(10, q_score - 5)
                 rows.append({
                     "archive_id": f"{ident},mp4",
                     "tmdb_id": mid,
@@ -457,11 +478,10 @@ def mine_franchises():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [FRANCHISE MINER] Završeno rudarenje za {elapsed:.1f} min! Pronađeno {added_count[0]} novih dijelova franšiza. ===",
+        f"=== [FRANCHISE MINER v2] Završeno rudarenje za {elapsed:.1f} min! Pronađeno {added_count[0]} novih dijelova franšiza. ===",
         flush=True,
     )
 
-    # Odmah osvježavamo tablice franchises i franchise_movies u Supabaseu
     run_franchises_sync()
 
 
