@@ -23,7 +23,7 @@ adapter = HTTPAdapter(pool_connections=48, pool_maxsize=48, max_retries=1)
 session.mount("https://", adapter)
 session.mount("http://", adapter)
 session.headers.update({
-    "User-Agent": "MediaStudioCatalogSync/4.0 (AndroidTV App; contact@mediastudio.local)",
+    "User-Agent": "MediaStudioCatalogSync/4.1 (AndroidTV App; contact@mediastudio.local)",
     "Accept-Encoding": "gzip, deflate"
 })
 
@@ -113,6 +113,17 @@ CROATIAN_MARKERS_RE = re.compile(
 
 MYMEMORY_GARBAGE_RE = re.compile(
     r"(?i)(?:city\s+name|probably\s+does\s+not\s+need|optional|mymemory|no\s+query\s+specified|invalid\s+language)"
+)
+
+ANIMATION_SOURCE_MARKER_RE = re.compile(
+    r"(?i)(?:\b(?:cartoon|cartoons|animated|animation|anime|ova|ona|brickfilm|lego|stop[\s._-]*motion|"
+    r"motion[\s._-]*comic|claymation|puppet[\s._-]*show|clone[\s._-]*wars|ratovi[\s._-]*klonova|"
+    r"crtić|crtic|crtani|animirani|looney[\s._-]*tunes|merrie[\s._-]*melodies|hanna[\s._-]*barbera|"
+    r"disney[\s._-]*cartoon|pixar[\s._-]*short|silly[\s._-]*symphony)\b)"
+)
+
+LIVE_ACTION_SOURCE_MARKER_RE = re.compile(
+    r"(?i)\b(?:live[\s._-]*action|igrani[\s._-]*film)\b"
 )
 
 HENTAI_AND_ADULT_KEYWORDS = [
@@ -243,6 +254,26 @@ TMDB_MOVIE_GENRE_MAP = {
 }
 
 
+def has_animation_live_action_mismatch(is_tmdb_animated, archive_md, *texts):
+    """
+    Sprječava miješanje animiranih i igranih zapisa (npr. Star Wars Clone Wars crtić pod igranim filmom,
+    ili LEGO/parodija crtić pod igranim hororom/trilerom, i obrnuto).
+    """
+    parts = [str(t) for t in texts if t]
+    if isinstance(archive_md, dict):
+        for field in ("title", "subject", "collection", "description"):
+            val = archive_md.get(field)
+            if isinstance(val, list):
+                parts.extend(str(x) for x in val)
+            elif val:
+                parts.append(str(val))
+    blob = urllib.parse.unquote(" ".join(parts))
+
+    if not is_tmdb_animated:
+        return bool(ANIMATION_SOURCE_MARKER_RE.search(blob))
+    return bool(LIVE_ACTION_SOURCE_MARKER_RE.search(blob))
+
+
 def extract_sequel_numbers(text):
     """Izvlači isključivo stvarne brojeve nastavaka iz naslova (bez godina, 5.1/7.1, 3D, V.F., Y2Mate i rednih brojeva)."""
     if not text:
@@ -342,7 +373,6 @@ def translate_to_croatian(text):
         if key in _translation_cache:
             return _translation_cache[key]
 
-    # 1. Google Translate (2 pokušaja s kratkom pauzom kod 429)
     for attempt in range(2):
         try:
             r = session.get(
@@ -364,7 +394,6 @@ def translate_to_croatian(text):
             if attempt == 0:
                 time.sleep(0.4)
 
-    # 2. Fallback na MyMemory API (samo za tekstove od najmanje 2 riječi kako se ne bi vraćali komentari rječnika)
     if len(src.split()) >= 2:
         try:
             chunks = []
@@ -524,7 +553,7 @@ def fetch_existing_catalog_state(media_type_filter=None):
         headers["Range"] = f"{offset}-{offset + page_size - 1}"
         query_url = (
             f"{SUPABASE_URL}/rest/v1/catalog_items"
-            f"?select=id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,description_hr,stream_url,episodes,is_valid"
+            f"?select=id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,description_hr,stream_url,episodes,tmdb_runtime,archive_runtime,is_valid"
             f"&order=id.asc"
         )
         try:
@@ -689,12 +718,12 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
     if filename and filename.startswith("http"):
         track_cnt, track_langs = inspect_stream_audio_tracks(filename)
         if track_cnt >= 2:
-            allowed_iso = {"eng", "und"} | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
+            allowed_iso = {"eng", "und", "zxx"} | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
             if track_langs & allowed_iso:
                 return False
         elif track_cnt == 1 and track_langs:
             single_lang = next(iter(track_langs))
-            if single_lang != "und":
+            if single_lang not in ("und", "zxx"):
                 allowed_iso = {"eng"} | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
                 if single_lang not in allowed_iso:
                     return True
@@ -1173,9 +1202,6 @@ def get_tmdb_movie_details(tmdb_id):
     hr_title = str(data.get("title") or orig_title).strip()
     en_title = orig_title
 
-    # Ako TMDB hr-HR nema hrvatski naslov za ne-engleski/ne-Ex-Yu film (ostao je izvorni strani naslov),
-    # dohvaćamo engleski međunarodni naslov i prevodimo višerječne naslove na hrvatski
-    # (jednorječne latinične naslove poput Suspiria, Ran, Gomorra ostavljamo u izvornom obliku).
     has_non_latin = bool(NON_LATIN_TITLE_RE.search(hr_title))
     is_foreign_untranslated = (
         orig_lang not in ({"en"} | EX_YU_LANGUAGES)
@@ -1336,7 +1362,13 @@ def validate_movie_match(
     if is_foreign_dub_without_english(archive_md, identifier, chosen_filename, orig_lang):
         return False, "foreign_dub_without_english"
 
-    is_doc = 99 in (tmdb_details.get("genre_ids") or []) if tmdb_details else False
+    g_ids = set(tmdb_details.get("genre_ids") or []) if tmdb_details else set()
+    is_anim = 16 in g_ids
+    is_doc = 99 in g_ids
+
+    if tmdb_details and has_animation_live_action_mismatch(is_anim, archive_md, identifier, chosen_filename):
+        return False, "animation_live_action_mismatch"
+
     title_and_id_meta = f"{ident_lower} {raw_arch_title.lower()} {chosen_filename.lower()}"
     if not is_doc and any(kw in title_and_id_meta for kw in SPAM_OR_FAKE_KEYWORDS):
         return False, "spam_or_non_movie_keyword"
@@ -1385,7 +1417,6 @@ def validate_movie_match(
         if abs(arch_year - expected_year) > max_diff:
             return False, f"year_mismatch (archive={arch_year} vs tmdb={expected_year})"
 
-    is_anim = 16 in (tmdb_details.get("genre_ids") or []) if tmdb_details else False
     is_extended_cut = bool(EXTENDED_CUT_TAG_RE.search(f"{ident_lower} {raw_arch_title.lower()} {chosen_filename.lower()}"))
 
     if tmdb_runtime > 0:
