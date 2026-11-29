@@ -130,9 +130,9 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
 )
 
 BLOCKED_MALE_GAY_RE = re.compile(
-    r"(?i)(?:\b(?:gay[\s._-]*(?:porn|porno|xxx|film|movie|video|sex|erotic|men|male|boy|boys|twink|bear|hunk|stud|daddy|cock|muscle)|"
+    r"(?i)(?:\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\w*|homosexual\w*|queer|lgbt\w*|all[\s._-]*male|"
     r"male[\s._-]*gay|men[\s._-]*on[\s._-]*men|man[\s._-]*on[\s._-]*man|boy[\s._-]*love|yaoi|bara|"
-    r"twinks?|bareback[\s._-]*gay|gay[\s._-]*bareback|hustler[\s._-]*white|"
+    r"twinks?|bareback\w*|naked[\s._-]*highway|hustler[\s._-]*white|new[\s._-]*york[\s._-]*city[\s._-]*inferno|hologram[\s._-]*1993|"
     r"bruce[\s._-]*labruce|tom[\s._-]*of[\s._-]*finland|bel[\s._-]*ami|corbin[\s._-]*fisher|"
     r"sean[\s._-]*cody|men\.com|cockyboys|lucas[\s._-]*entertainment|falcon[\s._-]*studios|"
     r"titan[\s._-]*men|raging[\s._-]*stallion|hot[\s._-]*house|kristen[\s._-]*bjorn|cazzo[\s._-]*film)\b)"
@@ -556,7 +556,7 @@ def is_verified_non_tmdb_xxx(ident, doc, arch_md, title_candidates, arch_rt, bes
     if not in_adult_collection and not has_xxx_signal:
         return False, ""
 
-    full_check_blob = f"{signal_blob} {desc[:300]}"
+    full_check_blob = f"{signal_blob} {desc[:400]}"
     if NOISE_RE.search(full_check_blob) or BLOCKED_MALE_GAY_RE.search(full_check_blob):
         return False, ""
 
@@ -606,7 +606,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
             if ident.lower().startswith(("openpublica-", "youtube-", "yt-")):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
-            blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''} {str(doc.get('description') or '')[:300]}"
+            blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''} {str(doc.get('description') or '')[:400]}"
             if NOISE_RE.search(blob) or BLOCKED_MALE_GAY_RE.search(blob):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
@@ -620,7 +620,7 @@ def mine_adult_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     print(
-        "=== [ADULT 18+ MINER v5.1] Mjesečno skeniranje (2006–2026) + Nested EU/Alpha/Dorcel (bez male gay) ===",
+        "=== [ADULT 18+ MINER v5.2] Mjesečno skeniranje (2006–2026) + Nested EU/Alpha/Dorcel (bez male gay) ===",
         flush=True,
     )
 
@@ -663,7 +663,7 @@ def mine_adult_hd_movies():
             f'AND publicdate:[{d_from} TO {d_to}] '
             f'AND {ADULT_SIGNAL_FILTER} '
             f'AND -identifier:openpublica* AND -subject:government AND -subject:news '
-            f'AND -subject:"gay porn" AND -subject:"gay men" AND -subject:twink'
+            f'AND -subject:gay AND -subject:"gay porn" AND -subject:"gay men" AND -subject:twink'
         )
         before_cnt = len(candidate_docs)
         num_found, finished_all = collect_all_pages_for_query(
@@ -705,7 +705,7 @@ def mine_adult_hd_movies():
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
 
-        item_meta_blob = f"{ident} {raw_title} {arch_md.get('subject', '')} {str(arch_md.get('description') or '')[:400]}"
+        item_meta_blob = f"{ident} {raw_title} {arch_md.get('subject', '')} {str(arch_md.get('description') or '')[:500]}"
         if BLOCKED_MALE_GAY_RE.search(item_meta_blob):
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
@@ -747,11 +747,13 @@ def mine_adult_hd_movies():
             poster_url = ""
             backdrop_url = ""
             desc = ""
+            raw_tmdb_overview = ""
             rating = 0.0
             resolved_genres = []
             source_tag = ""
 
             if chosen_hit is not None and chosen_hit.get("adult") is True:
+                raw_tmdb_overview = str(chosen_hit.get("overview") or "")
                 cand_mid = int(chosen_hit["id"])
                 with mem_lock:
                     if cand_mid in seen_tmdb_ids:
@@ -793,7 +795,9 @@ def mine_adult_hd_movies():
                 )
                 source_tag = f"ARCHIVE-XXX:{arch_rt}m"
 
-            if BLOCKED_MALE_GAY_RE.search(f"{ident} {final_title} {desc} {arch_md.get('subject', '')} {best['filename']}"):
+            if BLOCKED_MALE_GAY_RE.search(
+                f"{ident} {final_title} {desc} {raw_tmdb_overview} {arch_md.get('subject', '')} {best['filename']}"
+            ):
                 continue
 
             if mid > 0 and (rel_year < MIN_MOVIE_YEAR or rel_year > MAX_MOVIE_YEAR):
@@ -940,7 +944,7 @@ def mine_adult_hd_movies():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ADULT 18+ MINER v5.1] Završeno za {elapsed:.1f} min! "
+        f"=== [ADULT 18+ MINER v5.2] Završeno za {elapsed:.1f} min! "
         f"Dodano {added_count[0]} potvrđenih naslova ('18+ Soft' & '18+ Hard') | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
