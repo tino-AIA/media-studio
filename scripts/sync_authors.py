@@ -1,6 +1,44 @@
+import os
 import re
-import urllib.parse
+import socket
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import urllib.parse
+
+import requests
+import requests.api
+
+socket.setdefaulttimeout(15)
+
+_ORIG_SESSION_REQUEST = requests.Session.request
+_ORIG_API_REQUEST = requests.api.request
+
+
+def _enforced_timeout_request(self, method, url, *args, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
+    return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+
+
+def _enforced_api_request(method, url, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
+    return _ORIG_API_REQUEST(method, url, **kwargs)
+
+
+requests.Session.request = _enforced_timeout_request
+requests.api.request = _enforced_api_request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
     DUNE_1984_MARKER_RE,
@@ -34,6 +72,9 @@ from sync_common import (
 author_enrich_cache = {}
 
 MAX_VERSIONS_PER_MOVIE = 3
+MAX_SYNC_DURATION_SECONDS = 25 * 60
+MAX_EXTERNAL_ARCHIVE_SEARCHES_PER_AUTHOR = 15
+MAX_EXTERNAL_FOUND_PER_AUTHOR = 5
 
 # Autori kojima uz režiju uključujemo i glavne scenarističke/producentske zasluge (npr. George Lucas za Star Wars V/VI i Indiana Jones)
 CREATOR_PRODUCER_JOBS = {"Director", "Producer", "Executive Producer", "Writer", "Screenplay", "Story"}
@@ -743,7 +784,7 @@ def fetch_author_tmdb_profile(author_name, archive_id):
         "bio_hr": bio_hr,
         "fame_score": round(fame_score, 2),
         "all_filmography_credits": all_filmography_credits,
-        "filmography_credits": all_filmography_credits[:40],
+        "filmography_credits": all_filmography_credits[:MAX_EXTERNAL_ARCHIVE_SEARCHES_PER_AUTHOR],
     }
 
 
@@ -766,7 +807,7 @@ def search_archive_for_author_movie(author_name, tmdb_det, year, main_archive_id
             "q": query,
             "fl[]": ["identifier", "title", "downloads"],
             "sort[]": "downloads desc",
-            "rows": 5,
+            "rows": 3,
             "output": "json"
         }
     )
@@ -813,7 +854,9 @@ def search_archive_for_author_movie(author_name, tmdb_det, year, main_archive_id
 
 
 def run_authors_sync():
-    print(f"=== [AUTORI] Rangiranje i duboka sinkronizacija {len(AUTHORS)} kolekcija autora ===", flush=True)
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_SYNC_DURATION_SECONDS
+    print(f"=== [AUTORI] Brza sinkronizacija {len(AUTHORS)} kolekcija autora ===", flush=True)
     existing_archive_ids, seen_tmdb_movies, _, all_rows = fetch_existing_catalog_state("movie")
     tmdb_version_counts, tmdb_best_tier = build_movie_version_maps(all_rows)
     author_promoted_rows = [r for r in all_rows if r.get("is_valid", True) and ",tmdb-" in (r.get("archive_id") or "")]
@@ -902,6 +945,9 @@ def run_authors_sync():
 
     def process_single_author(idx_prof):
         idx, prof = idx_prof
+        if time.monotonic() > deadline_ts:
+            return f"  [{idx}/{len(profiles)}] {prof['name']}: preskočeno zbog vremenskog limita"
+
         author_name = prof["name"]
         archive_id = prof["archive_id"]
 
@@ -920,27 +966,6 @@ def run_authors_sync():
             return f"  [{idx}/{len(profiles)}] {author_name}: greška upisa autora"
         author_db_id = saved_authors[0]["id"]
 
-        videos, arch_md = get_archive_item_details(archive_id, min_size_mb=15, allow_mkv=True)
-        deduped = {}
-        for m in videos:
-            clean_t, year = clean_filename_to_title(m["filename"], fallback_to_stem=True)
-            if not clean_t:
-                continue
-            stem_key = re.sub(r"(?i)\.ia$", "", m["filename"].rsplit("/", 1)[-1].rsplit(".", 1)[0]).lower()
-            is_mp4 = m["filename"].lower().endswith(".mp4")
-            orig_bonus = 2000.0 if (not m["is_derivative"] and is_mp4) else (1500.0 if not m["is_derivative"] else 500.0)
-            score = m["size_mb"] + orig_bonus
-            if stem_key not in deduped or score > deduped[stem_key]["score"]:
-                deduped[stem_key] = {
-                    "title": clean_t,
-                    "year": year,
-                    "filename": m["filename"],
-                    "stream_url": m["stream_url"],
-                    "size_mb": m["size_mb"],
-                    "duration_mins": m["duration_mins"],
-                    "score": score
-                }
-
         unique_movie_rows = {}
         found_tmdb_ids = set()
         promoted_for_author = 0
@@ -948,75 +973,106 @@ def run_authors_sync():
         extra_found_count = 0
         valid_catalog_arch_ids = set()
 
-        # Korak A: Filmovi iz glavne Archive.org kolekcije autora
-        for item in sorted(deduped.values(), key=lambda x: x["year"], reverse=True):
-            enriched = tmdb_enrich_author_movie(
-                item["title"],
-                item["year"],
-                author_name,
-                filmography_credits=prof.get("all_filmography_credits")
-            )
-            base_title = enriched["title"] if enriched else item["title"]
-            final_year = enriched["release_year"] if (enriched and enriched["release_year"]) else item["year"]
-            mid = enriched["tmdb_id"] if enriched else 0
-            if mid > 0:
-                found_tmdb_ids.add(mid)
+        # Korak A: Filmovi iz glavne Archive.org kolekcije autora (samo ako je archive_id kolekcija ili još nije u bazi)
+        is_collection_item = "filmography" in archive_id.lower() or "complete-films" in archive_id.lower()
+        already_in_catalog = any(
+            (r.get("archive_id") or "").split(",")[0] == archive_id
+            for r in all_rows
+            if r.get("is_valid", True)
+        )
 
-            final_title = base_title
-            dedup_key = (final_title.lower(), final_year)
-            if dedup_key in unique_movie_rows:
-                if unique_movie_rows[dedup_key]["stream_url"] == item["stream_url"]:
+        if is_collection_item or not already_in_catalog:
+            videos, arch_md = get_archive_item_details(archive_id, min_size_mb=15, allow_mkv=True)
+            deduped = {}
+            for m in videos:
+                clean_t, year = clean_filename_to_title(m["filename"], fallback_to_stem=True)
+                if not clean_t:
                     continue
-                variant_tag = extract_variant_label(item["filename"])
-                final_title = f"{base_title} ({variant_tag})" if variant_tag else f"{base_title} (verzija {len(unique_movie_rows) + 1})"
+                stem_key = re.sub(r"(?i)\.ia$", "", m["filename"].rsplit("/", 1)[-1].rsplit(".", 1)[0]).lower()
+                is_mp4 = m["filename"].lower().endswith(".mp4")
+                orig_bonus = 2000.0 if (not m["is_derivative"] and is_mp4) else (1500.0 if not m["is_derivative"] else 500.0)
+                score = m["size_mb"] + orig_bonus
+                if stem_key not in deduped or score > deduped[stem_key]["score"]:
+                    deduped[stem_key] = {
+                        "title": clean_t,
+                        "year": year,
+                        "filename": m["filename"],
+                        "stream_url": m["stream_url"],
+                        "size_mb": m["size_mb"],
+                        "duration_mins": m["duration_mins"],
+                        "score": score
+                    }
+
+            for item in sorted(deduped.values(), key=lambda x: x["year"], reverse=True)[:45]:
+                if time.monotonic() > deadline_ts:
+                    break
+                enriched = tmdb_enrich_author_movie(
+                    item["title"],
+                    item["year"],
+                    author_name,
+                    filmography_credits=prof.get("all_filmography_credits")
+                )
+                base_title = enriched["title"] if enriched else item["title"]
+                final_year = enriched["release_year"] if (enriched and enriched["release_year"]) else item["year"]
+                mid = enriched["tmdb_id"] if enriched else 0
+                if mid > 0:
+                    found_tmdb_ids.add(mid)
+
+                final_title = base_title
                 dedup_key = (final_title.lower(), final_year)
+                if dedup_key in unique_movie_rows:
+                    if unique_movie_rows[dedup_key]["stream_url"] == item["stream_url"]:
+                        continue
+                    variant_tag = extract_variant_label(item["filename"])
+                    final_title = f"{base_title} ({variant_tag})" if variant_tag else f"{base_title} (verzija {len(unique_movie_rows) + 1})"
+                    dedup_key = (final_title.lower(), final_year)
 
-            if dedup_key not in unique_movie_rows:
-                unique_movie_rows[dedup_key] = {
-                    "author_id": author_db_id,
-                    "title": final_title,
-                    "release_year": final_year,
-                    "stream_url": item["stream_url"],
-                    "poster_url": enriched["poster_url"] if enriched else "",
-                    "description_hr": enriched["description_hr"] if enriched else ""
-                }
+                if dedup_key not in unique_movie_rows:
+                    unique_movie_rows[dedup_key] = {
+                        "author_id": author_db_id,
+                        "title": final_title,
+                        "release_year": final_year,
+                        "stream_url": item["stream_url"],
+                        "poster_url": enriched["poster_url"] if enriched else "",
+                        "description_hr": enriched["description_hr"] if enriched else ""
+                    }
 
-            tmdb_det = enriched.get("details") if enriched else None
-            if tmdb_det and mid > 0:
-                catalog_arch_id = f"{archive_id},tmdb-{mid}"
-                tmdb_rt = tmdb_det["runtime"]
-                file_rt = item["duration_mins"]
-                is_feature_length = (file_rt >= 60) or (file_rt == 0 and tmdb_rt >= 60 and item["size_mb"] >= 120)
-                runtime_consistent = (
-                    file_rt == 0 or tmdb_rt == 0 or (int(tmdb_rt * 0.85) <= file_rt <= int(tmdb_rt * 1.18))
-                )
-                year_consistent = (
-                    item["year"] == 0 or final_year == 0 or abs(item["year"] - final_year) <= 1
-                )
-                not_adult_or_dub = (
-                    not tmdb_det["adult"]
-                    and tmdb_det["status"] == "Released"
-                    and not is_future_release(tmdb_det["release_date"])
-                    and not contains_hentai_or_adult(tmdb_det["orig_title"], tmdb_det["hr_title"], tmdb_det["overview_hr"])
-                    and not contains_blocked_regional_or_arabic(tmdb_det["orig_title"], tmdb_det["hr_title"], orig_lang=tmdb_det["original_language"])
-                    and not is_foreign_dub_without_english(arch_md, archive_id, item["filename"], tmdb_det["original_language"])
-                )
+                tmdb_det = enriched.get("details") if enriched else None
+                if tmdb_det and mid > 0:
+                    catalog_arch_id = f"{archive_id},tmdb-{mid}"
+                    tmdb_rt = tmdb_det["runtime"]
+                    file_rt = item["duration_mins"]
+                    is_feature_length = (file_rt >= 60) or (file_rt == 0 and tmdb_rt >= 60 and item["size_mb"] >= 120)
+                    runtime_consistent = (
+                        file_rt == 0 or tmdb_rt == 0 or (int(tmdb_rt * 0.85) <= file_rt <= int(tmdb_rt * 1.18))
+                    )
+                    year_consistent = (
+                        item["year"] == 0 or final_year == 0 or abs(item["year"] - final_year) <= 1
+                    )
+                    not_adult_or_dub = (
+                        not tmdb_det["adult"]
+                        and tmdb_det["status"] == "Released"
+                        and not is_future_release(tmdb_det["release_date"])
+                        and not contains_hentai_or_adult(tmdb_det["orig_title"], tmdb_det["hr_title"], tmdb_det["overview_hr"])
+                        and not contains_blocked_regional_or_arabic(tmdb_det["orig_title"], tmdb_det["hr_title"], orig_lang=tmdb_det["original_language"])
+                        and not is_foreign_dub_without_english(arch_md, archive_id, item["filename"], tmdb_det["original_language"])
+                    )
 
-                if (
-                    is_feature_length
-                    and runtime_consistent
-                    and year_consistent
-                    and not_adult_or_dub
-                    and tmdb_det["poster_path"]
-                    and verify_stream_url_playable(item["stream_url"])
-                ):
-                    valid_catalog_arch_ids.add(catalog_arch_id)
-                    if promote_movie_to_catalog(
-                        catalog_arch_id, mid, tmdb_det, final_year, item["stream_url"], file_rt, item["filename"]
+                    if (
+                        is_feature_length
+                        and runtime_consistent
+                        and year_consistent
+                        and not_adult_or_dub
+                        and tmdb_det["poster_path"]
+                        and verify_stream_url_playable(item["stream_url"])
                     ):
-                        promoted_for_author += 1
+                        valid_catalog_arch_ids.add(catalog_arch_id)
+                        if promote_movie_to_catalog(
+                            catalog_arch_id, mid, tmdb_det, final_year, item["stream_url"], file_rt, item["filename"]
+                        ):
+                            promoted_for_author += 1
 
-        # Korak B0-DB: Povezivanje SVIH filmova iz cjelokupne filmografije autora koji već postoje u Supabase katalogu!
+        # Korak B0-DB: Trenutačno povezivanje SVIH filmova iz cjelokupne filmografije autora koji već postoje u Supabase katalogu!
         for credit in prof.get("all_filmography_credits") or []:
             mid = int(credit.get("id") or 0)
             if mid <= 0 or mid in found_tmdb_ids:
@@ -1025,15 +1081,8 @@ def run_authors_sync():
             if not existing_cat:
                 continue
 
-            tmdb_det = get_tmdb_movie_details(mid)
-            final_year = (
-                extract_year_from_text(tmdb_det["release_date"])
-                if tmdb_det else int(existing_cat.get("release_year") or 0)
-            )
-            title_hr = (
-                (tmdb_det["hr_title"] or tmdb_det["orig_title"])
-                if tmdb_det else (existing_cat.get("title") or "")
-            )
+            final_year = int(existing_cat.get("release_year") or extract_year_from_text(credit.get("release_date") or ""))
+            title_hr = existing_cat.get("title") or credit.get("title") or credit.get("original_title") or ""
             if not title_hr:
                 continue
 
@@ -1043,20 +1092,20 @@ def run_authors_sync():
                 continue
 
             found_tmdb_ids.add(mid)
-            poster_path = (tmdb_det or {}).get("poster_path") or ""
+            poster_path = credit.get("poster_path") or ""
             unique_movie_rows[dedup_key] = {
                 "author_id": author_db_id,
                 "title": title_hr,
                 "release_year": final_year,
                 "stream_url": existing_cat["stream_url"],
                 "poster_url": f"{TMDB_IMG_POSTER}{poster_path}" if poster_path else "",
-                "description_hr": (tmdb_det or {}).get("overview_hr") or (existing_cat.get("description_hr") or ""),
+                "description_hr": existing_cat.get("description_hr") or "",
             }
             from_catalog_count += 1
 
         # Korak B0: Provjereni Archive.org zapisi iz tablica pretrage autora
         for verified_tmdb_id, verified_arch_id in VERIFIED_AUTHOR_ARCHIVE_ITEMS.get(author_name, []):
-            if verified_tmdb_id in found_tmdb_ids:
+            if verified_tmdb_id in found_tmdb_ids or time.monotonic() > deadline_ts:
                 continue
             tmdb_det = get_tmdb_movie_details(verified_tmdb_id)
             if not tmdb_det or not tmdb_det["poster_path"]:
@@ -1094,6 +1143,8 @@ def run_authors_sync():
 
         # Korak B1: Ručno odobrena specijalna izdanja za autora (npr. sve 3 verzije Dine za Davida Lyncha)
         for query_str, extra_tmdb_id, custom_title, min_mins in CURATED_AUTHOR_EXTRAS.get(author_name, []):
+            if time.monotonic() > deadline_ts:
+                break
             tmdb_det = get_tmdb_movie_details(extra_tmdb_id)
             if not tmdb_det:
                 continue
@@ -1148,52 +1199,58 @@ def run_authors_sync():
                 }
                 extra_found_count += 1
 
-        # Korak B2: Pretraga nedostajućih filmova autora na Archive.org-u izvan baze
-        for credit in prof.get("filmography_credits") or []:
-            mid = int(credit.get("id") or 0)
-            if mid <= 0 or mid in found_tmdb_ids:
-                continue
+        # Korak B2: Ograničena pretraga najpoznatijih nedostajućih filmova autora na Archive.org-u
+        if len(unique_movie_rows) < 15:
+            for credit in prof.get("filmography_credits") or []:
+                if extra_found_count >= MAX_EXTERNAL_FOUND_PER_AUTHOR or len(unique_movie_rows) >= 18:
+                    break
+                if time.monotonic() > deadline_ts:
+                    break
+                mid = int(credit.get("id") or 0)
+                if mid <= 0 or mid in found_tmdb_ids:
+                    continue
 
-            tmdb_det = get_tmdb_movie_details(mid)
-            if not tmdb_det or not tmdb_det["poster_path"]:
-                continue
-            if tmdb_det["adult"] or (tmdb_det["status"] and tmdb_det["status"] != "Released"):
-                continue
-            if is_future_release(tmdb_det["release_date"]):
-                continue
-            if tmdb_det["runtime"] > 0 and tmdb_det["runtime"] < 55:
-                continue
-            if not author_matches_tmdb_credits(author_name, tmdb_det):
-                continue
+                tmdb_det = get_tmdb_movie_details(mid)
+                if not tmdb_det or not tmdb_det["poster_path"]:
+                    continue
+                if tmdb_det["adult"] or (tmdb_det["status"] and tmdb_det["status"] != "Released"):
+                    continue
+                if is_future_release(tmdb_det["release_date"]):
+                    continue
+                if tmdb_det["runtime"] > 0 and tmdb_det["runtime"] < 55:
+                    continue
+                if not author_matches_tmdb_credits(author_name, tmdb_det):
+                    continue
 
-            final_year = extract_year_from_text(tmdb_det["release_date"])
-            title_hr = tmdb_det["hr_title"] or tmdb_det["orig_title"]
-            dedup_key = (title_hr.lower(), final_year)
-            if dedup_key in unique_movie_rows:
-                found_tmdb_ids.add(mid)
-                continue
+                final_year = extract_year_from_text(tmdb_det["release_date"])
+                title_hr = tmdb_det["hr_title"] or tmdb_det["orig_title"]
+                dedup_key = (title_hr.lower(), final_year)
+                if dedup_key in unique_movie_rows:
+                    found_tmdb_ids.add(mid)
+                    continue
 
-            found_ext = search_archive_for_author_movie(author_name, tmdb_det, final_year, archive_id, existing_archive_ids)
-            if found_ext:
-                ext_ident, ext_file = found_ext
-                found_tmdb_ids.add(mid)
-                unique_movie_rows[dedup_key] = {
-                    "author_id": author_db_id,
-                    "title": title_hr,
-                    "release_year": final_year,
-                    "stream_url": ext_file["stream_url"],
-                    "poster_url": f"{TMDB_IMG_POSTER}{tmdb_det['poster_path']}",
-                    "description_hr": tmdb_det["overview_hr"]
-                }
-                extra_found_count += 1
-                if promote_movie_to_catalog(
-                    ext_ident, mid, tmdb_det, final_year, ext_file["stream_url"], ext_file["duration_mins"], ext_file["filename"]
-                ):
-                    promoted_for_author += 1
+                found_ext = search_archive_for_author_movie(author_name, tmdb_det, final_year, archive_id, existing_archive_ids)
+                if found_ext:
+                    ext_ident, ext_file = found_ext
+                    found_tmdb_ids.add(mid)
+                    unique_movie_rows[dedup_key] = {
+                        "author_id": author_db_id,
+                        "title": title_hr,
+                        "release_year": final_year,
+                        "stream_url": ext_file["stream_url"],
+                        "poster_url": f"{TMDB_IMG_POSTER}{tmdb_det['poster_path']}",
+                        "description_hr": tmdb_det["overview_hr"]
+                    }
+                    extra_found_count += 1
+                    if promote_movie_to_catalog(
+                        ext_ident, mid, tmdb_det, final_year, ext_file["stream_url"], ext_file["duration_mins"], ext_file["filename"]
+                    ):
+                        promoted_for_author += 1
 
-        for old_row in author_promoted_rows:
-            if old_row["archive_id"].startswith(f"{archive_id},tmdb-") and old_row["archive_id"] not in valid_catalog_arch_ids:
-                supabase_patch_row("catalog_items", old_row["id"], {"is_valid": False})
+        if valid_catalog_arch_ids:
+            for old_row in author_promoted_rows:
+                if old_row["archive_id"].startswith(f"{archive_id},tmdb-") and old_row["archive_id"] not in valid_catalog_arch_ids:
+                    supabase_patch_row("catalog_items", old_row["id"], {"is_valid": False})
 
         supabase_delete_author_movies(author_db_id)
         movie_rows = sorted(unique_movie_rows.values(), key=lambda x: x["release_year"], reverse=True)
@@ -1205,13 +1262,17 @@ def run_authors_sync():
             f"(+{from_catalog_count} iz Supabase kataloga, +{extra_found_count} s Archive.org, +{promoted_for_author} u žanrove)"
         )
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
+    with ThreadPoolExecutor(max_workers=12) as pool:
         futures = [pool.submit(process_single_author, item) for item in enumerate(profiles, start=1)]
         for fut in as_completed(futures):
             print(fut.result(), flush=True)
 
-    print(f"=== [AUTORI] Završeno! Promovirano {promoted_counter[0]} filmova u glavne žanrove. ===", flush=True)
+    elapsed = (time.monotonic() - start_ts) / 60.0
+    print(f"=== [AUTORI] Završeno za {elapsed:.1f} min! Promovirano {promoted_counter[0]} filmova u glavne žanrove. ===", flush=True)
 
 
 if __name__ == "__main__":
     run_authors_sync()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
