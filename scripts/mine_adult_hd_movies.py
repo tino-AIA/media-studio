@@ -45,6 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    SB_HEADERS,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
     TMDB_API_KEY,
@@ -55,14 +56,15 @@ from sync_common import (
     clean_filename_to_title,
     compute_aspect_tier,
     extract_year_from_text,
-    fetch_existing_catalog_state,
     get_archive_item_details,
     get_tmdb_movie_details,
     is_future_release,
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    session,
     supabase_upsert,
+    translate_to_croatian,
     verify_stream_url_playable,
 )
 
@@ -88,11 +90,11 @@ MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
 MAX_HD_FILE_SIZE_MB = 8500
 MIN_ITEM_SIZE_BYTES = 500_000_000
-CHECKPOINT_ARCHIVE_ID = "checkpoint:adult_miner_monthly_v3"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:adult_miner_monthly_v4"
 
 HARDCORE_XXX_RE = re.compile(
     r"(?i)(?:\b(?:xxx|hardcore|hard[\s._-]*core|porno?|pornography|vintage[\s._-]*porn|"
-    r"adult[\s._-]*vhs|adultvhs|alpha[\s._-]*france|dorcel|private[\s._-]*gold|"
+    r"adult[\s._-]*vhs|adultvhs|alpha[\s._-]*france|dorcel|private[\s._-]*gold|private[\s._-]*media|"
     r"vivid|hustler|penthouse|playboy|brazzers|wicked[\s._-]*pictures|digital[\s._-]*playground|"
     r"naughty[\s._-]*america|reality[\s._-]*kings|evil[\s._-]*angel|bluebird[\s._-]*films|"
     r"new[\s._-]*sensations|vixen|tushy|blacked|deeper|jules[\s._-]*jordan|elegant[\s._-]*angel|"
@@ -106,21 +108,66 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
     r"(?i)(?:\b(?:showgirls|basic[\s._-]*instinct|sirove[\s._-]*strasti|"
     r"9[\s½1/2]*weeks|nine[\s½1/2]*weeks|devet[\s._-]*i[\s._-]*pol[\s._-]*tjedana|"
     r"last[\s._-]*tango[\s._-]*in[\s._-]*paris|posljednji[\s._-]*tango|"
-    r"emmanuelle|caligula|kaligula|fifty[\s._-]*shades|pedeset[\s._-]*nijansi|"
+    r"emmanuelle|emanuela|caligula|kaligula|fifty[\s._-]*shades|pedeset[\s._-]*nijansi|"
     r"365[\s._-]*days|365[\s._-]*dana|belle[\s._-]*de[\s._-]*jour|ljepotica[\s._-]*dana|"
     r"sal[oò]|henry[\s&i]+june|realm[\s._-]*of[\s._-]*the[\s._-]*senses|carstvo[\s._-]*čula|"
     r"romance[\s._-]*x|anatomy[\s._-]*of[\s._-]*hell|jeune[\s&]+jolie|young[\s&]+beautiful|"
     r"below[\s._-]*her[\s._-]*mouth|room[\s._-]*in[\s._-]*rome|soba[\s._-]*u[\s._-]*rimu|"
-    r"shortbus|brown[\s._-]*bunny|histoire[\s._-]*d['’]?o|story[\s._-]*of[\s._-]*o|"
+    r"shortbus|brown[\s._-]*bunny|histoire[\s._-]*d['’]?o|story[\s._-]*of[\s._-]*o|priča[\s._-]*o[\s._-]*o|"
     r"lady[\s._-]*chatterley|ai[\s._-]*no[\s._-]*corrida|tinto[\s._-]*brass|"
     r"zalman[\s._-]*king|just[\s._-]*jaeckin|radley[\s._-]*metzger|jess[\s._-]*franco|"
     r"red[\s._-]*shoe[\s._-]*diaries|wild[\s._-]*orchid|divlja[\s._-]*orhideja|"
-    r"body[\s._-]*heat|tjelesna[\s._-]*strast|unfaithful|nevjerna|eyes[\s._-]*wide[\s._-]*shut|"
-    r"crash|sekretarica|secretary|nymphomaniac|nimfomanka|blue[\s._-]*is[\s._-]*the[\s._-]*warmest|"
+    r"body[\s._-]*heat|tjelesna[\s._-]*strast|unfaithful|nevjerna|eyes[\s._-]*wide[\s._-]*shut|oči[\s._-]*širom[\s._-]*zatvorene|"
+    r"nymphomaniac|nimfomanka|blue[\s._-]*is[\s._-]*the[\s._-]*warmest|"
     r"mal[eè]na|y[\s._-]*tu[\s._-]*mam[aá][\s._-]*tambi[eé]n|the[\s._-]*dreamers|sanjari|"
     r"l['’]amant|ljubavnik|bitter[\s._-]*moon|gorki[\s._-]*mjesec|poison[\s._-]*ivy|"
-    r"sliver|jade|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra)\b)"
+    r"sliver|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra|"
+    r"flesh[\s._-]*gordon|hustler[\s._-]*white|sins[\s._-]*of[\s._-]*desire)\b)"
 )
+
+TRUSTED_ADULT_COLLECTIONS = {"adultvhs", "mensmagazines_post70s"}
+
+
+def fetch_movie_ids_without_disabling():
+    """Učitava postojeće ID-jeve filmova bez automatskog gašenja 18+ naslova."""
+    existing_archive_ids = set()
+    seen_tmdb_ids = set()
+    seen_title_years = set()
+    offset = 0
+    page_size = 1000
+    while True:
+        headers = dict(SB_HEADERS)
+        headers["Range"] = f"{offset}-{offset + page_size - 1}"
+        url = (
+            f"{SUPABASE_URL}/rest/v1/catalog_items"
+            f"?select=archive_id,tmdb_id,title,release_year,is_valid"
+            f"&media_type=eq.movie&order=id.asc"
+        )
+        try:
+            r = session.get(url, headers=headers, timeout=(4, 15))
+            if r.status_code not in (200, 206):
+                break
+            batch = r.json() or []
+            if not batch:
+                break
+            for row in batch:
+                ident = row.get("archive_id") or ""
+                if ident:
+                    existing_archive_ids.add(ident)
+                if not row.get("is_valid", True):
+                    continue
+                mid = int(row.get("tmdb_id") or 0)
+                if mid > 0:
+                    seen_tmdb_ids.add(mid)
+                nt = normalize_for_exact_title_compare(row.get("title") or "")
+                if nt:
+                    seen_title_years.add((nt, int(row.get("release_year") or 0)))
+            if len(batch) < page_size:
+                break
+            offset += page_size
+        except Exception:
+            break
+    return existing_archive_ids, seen_tmdb_ids, seen_title_years
 
 
 def resolve_adult_genres(details, ident, arch_md, final_title):
@@ -166,7 +213,8 @@ def build_monthly_windows():
 
 
 ALLOWED_COLLECTION_FILTER = (
-    '(collection:opensource_movies OR collection:additional_collections_video '
+    '(collection:adultvhs OR collection:mensmagazines_post70s '
+    'OR collection:opensource_movies OR collection:additional_collections_video '
     'OR collection:community_media OR collection:moviesandfilms '
     'OR collection:feature_films OR collection:feature_films_unsorted '
     'OR collection:dvdtray OR collection:dvdtray_inbox '
@@ -174,7 +222,7 @@ ALLOWED_COLLECTION_FILTER = (
 )
 
 ADULT_SIGNAL_FILTER = (
-    '(XXX OR Porn OR Porno OR Erotica OR Erotic OR "Adult Film" OR "Adult Movie" OR "Adult Video" '
+    '(collection:adultvhs OR XXX OR Porn OR Porno OR Erotica OR Erotic OR "Adult Film" OR "Adult Movie" OR "Adult Video" '
     'OR "Vivid Entertainment" OR "Private Media" OR Brazzers OR Penthouse OR Playboy OR Dorcel '
     'OR "Wicked Pictures" OR "Digital Playground" OR "Naughty America" OR "Reality Kings" '
     'OR "Evil Angel" OR Hustler OR "Bluebird Films" OR "New Sensations" OR "Vixen" OR "Tushy" '
@@ -188,7 +236,8 @@ PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)
 NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|telesync|compilation|pmv|"
     r"hentai|anime|cartoon|3d\s*sfm|mmd|vr\s*180|oculus|gearvr|podcast|lecture|sermon|"
-    r"openpublica|civicclerk|swagit|granicus|legistar|council|meeting|commission|hearing|ministry|church)\b)"
+    r"openpublica|civicclerk|swagit|granicus|legistar|council|meeting|commission|hearing|ministry|church|"
+    r"twitch|rumble|rewatchables|screenrecorder|othervideos|you-cut|untitled)\b)"
 )
 GENERIC_STEM_RE = re.compile(
     r"(?i)^(?:img|vid|mov|dsc|dcim|title|dvd[\s._-]*video|video|screen[\s._-]*recording|"
@@ -249,7 +298,7 @@ def save_miner_checkpoint(state):
             [{
                 "archive_id": CHECKPOINT_ARCHIVE_ID,
                 "tmdb_id": 0,
-                "title": "Adult Miner Monthly Checkpoint v3",
+                "title": "Adult Miner Monthly Checkpoint v4",
                 "media_type": "movie",
                 "genres": [],
                 "release_year": 0,
@@ -411,6 +460,41 @@ def extract_title_candidates(ident, doc, videos, arch_md):
     return imdb_id, title_candidates, detected_year, meta_blob
 
 
+def is_verified_non_tmdb_xxx(ident, doc, arch_md, title_candidates, arch_rt, best_file):
+    """Put B: Stroga provjera pravih cjelovečernjih XXX filmova koji nemaju zapis na TMDB-u."""
+    if arch_rt < 45 or arch_rt > 185:
+        return False, ""
+
+    candidate_title = title_candidates[0] if title_candidates else ""
+    if not candidate_title or len(candidate_title) < 4 or GENERIC_STEM_RE.match(candidate_title):
+        return False, ""
+
+    letters_only = re.sub(r"[^a-zA-ZčćžšđČĆŽŠĐ]", "", candidate_title)
+    if len(letters_only) < 4:
+        return False, ""
+
+    colls = arch_md.get("collection") or doc.get("collection") or []
+    if isinstance(colls, str):
+        colls = [colls]
+    coll_set = {str(c).strip().lower() for c in colls}
+
+    subj = str(arch_md.get("subject") or doc.get("subject") or "")
+    desc = str(arch_md.get("description") or doc.get("description") or "")
+    fn = str(best_file.get("filename") or "")
+    signal_blob = f"{ident} {candidate_title} {subj} {fn}"
+
+    in_adult_collection = bool(coll_set & TRUSTED_ADULT_COLLECTIONS)
+    has_xxx_signal = bool(HARDCORE_XXX_RE.search(signal_blob))
+
+    if not in_adult_collection and not has_xxx_signal:
+        return False, ""
+
+    if NOISE_RE.search(f"{signal_blob} {desc[:300]}"):
+        return False, ""
+
+    return True, candidate_title
+
+
 def choose_streamable_video_file(videos):
     valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB]
     if not valid_sized:
@@ -434,7 +518,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
             "https://archive.org/advancedsearch.php",
             params={
                 "q": q,
-                "fl[]": ["identifier", "title", "year", "downloads", "description", "subject", "uploader"],
+                "fl[]": ["identifier", "title", "year", "downloads", "description", "subject", "uploader", "collection"],
                 "sort[]": "publicdate asc",
                 "rows": 100,
                 "page": page,
@@ -470,11 +554,12 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
 def mine_adult_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [ADULT 18+ MINER v3] Strogo TMDB adult=true rudarenje -> '18+ Soft' & '18+ Hard' ===", flush=True)
+    print("=== [ADULT 18+ MINER v4] Dual-Track (TMDB + Provjereni XXX bez TMDB-a) -> '18+ Soft' & '18+ Hard' ===", flush=True)
 
-    existing_archive_ids, seen_tmdb_ids, seen_title_years, _ = fetch_existing_catalog_state("movie")
+    existing_archive_ids, seen_tmdb_ids, seen_title_years = fetch_movie_ids_without_disabling()
     existing_archive_ids.update({
         CHECKPOINT_ARCHIVE_ID,
+        "checkpoint:adult_miner_monthly_v3",
         "checkpoint:adult_miner_monthly_v2",
         "checkpoint:adult_miner_monthly_v1",
     })
@@ -498,7 +583,7 @@ def mine_adult_hd_movies():
         completed_months.clear()
         pending_months = all_months
 
-    print("1/3 Iscrpno mjesečno skeniranje 18+ naslova (bez openpublica i bez lažnih pogodaka)...", flush=True)
+    print("1/3 Iscrpno mjesečno skeniranje 18+ naslova (TMDB + Archive.org XXX)...", flush=True)
     for m_label, d_from, d_to in pending_months:
         if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
             break
@@ -533,7 +618,7 @@ def mine_adult_hd_movies():
         reverse=True,
     )
 
-    print(f"2/3 Dubinska inspekcija {len(cand_list)} kandidata...", flush=True)
+    print(f"2/3 Dubinska inspekcija {len(cand_list)} kandidata (Put A: TMDB + Put B: Archive XXX)...", flush=True)
     added_count = [0]
     discovered_uploaders = set()
 
@@ -582,31 +667,62 @@ def mine_adult_hd_movies():
         if chosen_hit is None and title_candidates:
             chosen_hit = search_tmdb_adult_movie(title_candidates, parsed_y)
 
-        if chosen_hit is None or chosen_hit.get("adult") is not True:
-            mark_rejected(ident, title_candidates[0] if title_candidates else raw_title, parsed_y, existing_archive_ids)
-            return
+        mid = 0
+        final_title = ""
+        rel_year = parsed_y
+        tmdb_rt = 0
+        poster_url = ""
+        backdrop_url = ""
+        desc = ""
+        rating = 0.0
+        resolved_genres = []
+        source_tag = ""
 
-        mid = int(chosen_hit["id"])
-        with mem_lock:
-            if mid in seen_tmdb_ids:
+        if chosen_hit is not None and chosen_hit.get("adult") is True:
+            # PUT A: Potvrđeno na TMDB-u
+            cand_mid = int(chosen_hit["id"])
+            with mem_lock:
+                if cand_mid in seen_tmdb_ids:
+                    return
+            details = get_tmdb_movie_details(cand_mid)
+            if details and details.get("poster_path"):
+                tmdb_rt = int(details.get("runtime") or 0)
+                if tmdb_rt >= 55 and arch_rt > 0 and (arch_rt < int(tmdb_rt * 0.72) or arch_rt > int(tmdb_rt * 1.35)):
+                    mark_rejected(ident, raw_title, parsed_y, existing_archive_ids)
+                    return
+                mid = cand_mid
+                final_title = details.get("orig_title") or details.get("hr_title") or title_candidates[0]
+                rel_year = extract_year_from_text(details.get("release_date") or "") or parsed_y
+                poster_url = f"{TMDB_IMG_POSTER}{details['poster_path']}"
+                backdrop_url = f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details.get("backdrop_path") else ""
+                desc = details.get("overview_hr") or str(arch_md.get("description") or "")[:400]
+                rating = round(float(details.get("vote_average") or 0.0), 1)
+                resolved_genres = resolve_adult_genres(details, ident, arch_md, final_title)
+                source_tag = f"TMDB:{mid}"
+
+        if not resolved_genres:
+            # PUT B: Provjereni cjelovečernji XXX film bez TMDB-a -> '18+ Hard' s Archive.org omotom
+            ok_non_tmdb, clean_non_tmdb_title = is_verified_non_tmdb_xxx(
+                ident, doc, arch_md, title_candidates, arch_rt, best
+            )
+            if not ok_non_tmdb:
+                mark_rejected(ident, title_candidates[0] if title_candidates else raw_title, parsed_y, existing_archive_ids)
                 return
+            mid = 0
+            final_title = clean_non_tmdb_title
+            rel_year = parsed_y if MIN_MOVIE_YEAR <= parsed_y <= MAX_MOVIE_YEAR else 0
+            poster_url = f"https://archive.org/services/img/{ident}"
+            backdrop_url = ""
+            raw_desc = str(arch_md.get("description") or doc.get("description") or "")
+            raw_desc = re.sub(r"<[^>]+>", " ", raw_desc).strip()[:450]
+            desc = translate_to_croatian(raw_desc) if raw_desc else ""
+            rating = 0.0
+            resolved_genres = ["18+ Hard"]
+            source_tag = f"ARCHIVE-XXX:{arch_rt}m"
 
-        details = get_tmdb_movie_details(mid)
-        if not details or not details.get("poster_path"):
-            mark_rejected(ident, raw_title, parsed_y, existing_archive_ids)
-            return
-
-        final_title = details.get("orig_title") or details.get("hr_title") or title_candidates[0]
-        rel_year = extract_year_from_text(details.get("release_date") or "") or parsed_y
-        if rel_year < MIN_MOVIE_YEAR or rel_year > MAX_MOVIE_YEAR:
+        if mid > 0 and (rel_year < MIN_MOVIE_YEAR or rel_year > MAX_MOVIE_YEAR):
             mark_rejected(ident, final_title, rel_year, existing_archive_ids)
             return
-
-        tmdb_rt = int(details.get("runtime") or 0)
-        if tmdb_rt >= 55 and arch_rt > 0:
-            if arch_rt < int(tmdb_rt * 0.72) or arch_rt > int(tmdb_rt * 1.35):
-                mark_rejected(ident, final_title, rel_year, existing_archive_ids)
-                return
 
         if not verify_stream_url_playable(best["stream_url"]):
             mark_rejected(ident, final_title, rel_year, existing_archive_ids)
@@ -618,10 +734,11 @@ def mine_adult_hd_movies():
         tier = max(best.get("aspect_tier", 1), compute_aspect_tier(f"{ident} {best['filename']}"))
 
         with mem_lock:
-            if ident in existing_archive_ids or mid in seen_tmdb_ids or (norm_t and ty_key in seen_title_years):
+            if ident in existing_archive_ids or (mid > 0 and mid in seen_tmdb_ids) or (norm_t and ty_key in seen_title_years):
                 return
             existing_archive_ids.add(ident)
-            seen_tmdb_ids.add(mid)
+            if mid > 0:
+                seen_tmdb_ids.add(mid)
             if norm_t:
                 seen_title_years.add(ty_key)
             upl = doc.get("uploader") or arch_md.get("uploader") or ""
@@ -631,12 +748,8 @@ def mine_adult_hd_movies():
             if upl and upl not in mined_uploaders:
                 discovered_uploaders.add(upl)
 
-        resolved_genres = resolve_adult_genres(details, ident, arch_md, final_title)
-        poster_url = f"{TMDB_IMG_POSTER}{details['poster_path']}"
-        backdrop_url = f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details.get("backdrop_path") else ""
-        desc = details.get("overview_hr") or str(arch_md.get("description") or "")[:400]
-        rating = round(float(details.get("vote_average") or 0.0), 1)
-        pop_score = 1500.0 + (rel_year * 2) + (300.0 if tier == 2 else 0.0)
+        base_pop = 1500.0 if mid > 0 else 950.0
+        pop_score = base_pop + (rel_year * 2) + (300.0 if tier == 2 else 0.0)
 
         rows = [{
             "archive_id": ident,
@@ -685,7 +798,7 @@ def mine_adult_hd_movies():
         with mem_lock:
             added_count[0] += 1
         print(
-            f"  + [{resolved_genres[0]} | {int(best['size_mb'])}MB | TMDB:{mid}] {final_title} ({rel_year})",
+            f"  + [{resolved_genres[0]} | {int(best['size_mb'])}MB | {source_tag}] {final_title} ({rel_year})",
             flush=True,
         )
 
@@ -742,7 +855,7 @@ def mine_adult_hd_movies():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ADULT 18+ MINER v3] Završeno za {elapsed:.1f} min! "
+        f"=== [ADULT 18+ MINER v4] Završeno za {elapsed:.1f} min! "
         f"Dodano {added_count[0]} potvrđenih naslova ('18+ Soft' & '18+ Hard') | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
