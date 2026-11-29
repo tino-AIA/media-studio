@@ -29,11 +29,11 @@ def _enforced_timeout_request(self, method, url, *args, **kwargs):
 def _enforced_api_request(method, url, **kwargs):
     if "supabase.co" in str(url):
         kwargs["timeout"] = (5, 25)
-        return _ORIG_API_REQUEST(method, url, **kwargs)
+        return _ORIG_API_REQUEST(self, method, url, **kwargs)
     t = kwargs.get("timeout")
     if t is None or (isinstance(t, (int, float)) and t > 5):
         kwargs["timeout"] = (2.5, 4)
-    return _ORIG_API_REQUEST(method, url, **kwargs)
+    return _ORIG_API_REQUEST(self, method, url, **kwargs)
 
 
 requests.Session.request = _enforced_timeout_request
@@ -66,8 +66,15 @@ from sync_common import (
 
 mem_lock = threading.RLock()
 
+CURATED_ARCHIVE_IDS = {
+    "dune-david-lynch-1984",
+    "dune-1984-alternative-edition-redux-fanedit-mkv-flac-subs",
+    "dune-1984-alternative-edition-redux-fanedit",
+    "DuneTheCompleteSagaVimeo",
+}
+
 PARODY_OR_SPOOF_RE = re.compile(
-    r"(?i)(?:\b(?:parody|spoof|rifftrax|mockbuster|fan[\s._-]*film|fan[\s._-]*edit|brickfilm|lego|puppet)\b)"
+    r"(?i)(?:\b(?:parody|spoof|rifftrax|mockbuster|fan[\s._-]*film|brickfilm|lego|puppet)\b)"
 )
 
 
@@ -175,17 +182,20 @@ def run_fix_cartoon_movie_mixups():
 
         for r in rows:
             arch_id = str(r.get("archive_id") or "")
-            base_ident = arch_id.split(",")[0]
+            base_ident = arch_id.split(",")[0].strip()
+
+            if base_ident in CURATED_ARCHIVE_IDS or "alternative-edition-redux" in base_ident.lower():
+                remaining_valid += 1
+                continue
+
             s_url = str(r.get("stream_url") or "")
             fn_from_url = unquote(s_url.split("/")[-1]) if "/" in s_url else arch_id
             arch_rt = int(r.get("archive_runtime") or 0)
             existing_genres = list(r.get("genres") or [])
 
-            # Brza provjera po nazivu/URL-u prije poziva prema Archive.org
             quick_mismatch = has_animation_live_action_mismatch(is_tmdb_anim, {}, arch_id, fn_from_url, r.get("title") or "")
             is_parody = (not is_tmdb_anim) and bool(PARODY_OR_SPOOF_RE.search(f"{arch_id} {fn_from_url}"))
 
-            # Provjera velikog nesklada trajanja (npr. 22-minutna epizoda crtića pod 120-minutnim igranim filmom)
             severe_rt_mismatch = (
                 not is_tmdb_anim
                 and tmdb_rt >= 75
@@ -194,7 +204,6 @@ def run_fix_cartoon_movie_mixups():
 
             arch_md = {}
             if not quick_mismatch and not is_parody and not severe_rt_mismatch:
-                # Dublja provjera metapodataka na Archive.org za naslove koji imaju sumnjive riječi
                 if re.search(r"(?i)\b(?:star[\s._-]*wars|halloween|batman|superman|spider[\s._-]*man|x[\s._-]*men|transformers|teenage|turtle|ghostbusters|aladdin|mulan|tarzan|hercules|pinocchio|cinderella|beauty|jungle|robin[\s._-]*hood)\b", f"{hr_title} {details.get('orig_title', '')}"):
                     _, arch_md = get_archive_item_details(base_ident, min_size_mb=50, allow_mkv=True)
 
@@ -215,7 +224,6 @@ def run_fix_cartoon_movie_mixups():
 
             remaining_valid += 1
 
-            # Ako je film animirani na TMDB-u, a u Supabaseu nema oznaku "Animirani klasici", prebacujemo ga u Animirani
             if is_tmdb_anim and "Animirani klasici" not in existing_genres:
                 new_genres = determine_primary_genres(
                     details["genre_ids"],
@@ -232,7 +240,6 @@ def run_fix_cartoon_movie_mixups():
                     stats["retagged_to_animated"] += 1
                 print(f"  🎨 Prebačen iz Filmova u Animirane: {hr_title} ({rel_year}) -> {new_genres}", flush=True)
 
-        # Ako smo igranom filmu upravo uklonili krivi crtić i ostao je bez kopije, odmah mu pronalazimo pravi igrani film
         if not is_tmdb_anim and removed_any_for_live_action and remaining_valid == 0:
             with mem_lock:
                 snap_ids = set(existing_archive_ids)
@@ -298,7 +305,6 @@ def run_fix_cartoon_movie_mixups():
             except Exception:
                 pass
 
-    # Provjera serija i crtića (media_type = 'series')
     def process_series_row(r):
         mid = int(r.get("tmdb_id") or 0)
         if mid <= 0:
