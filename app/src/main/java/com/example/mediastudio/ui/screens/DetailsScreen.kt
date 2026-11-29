@@ -69,7 +69,8 @@ private enum class DetailKind {
     MOVIE_OR_FEATURE_ANIM,
     SHORT_CARTOON,
     CONCERT,
-    AUTHOR_COLLECTION
+    AUTHOR_COLLECTION,
+    FRANCHISE_COLLECTION
 }
 
 private data class StructuredDetailSheet(
@@ -83,6 +84,8 @@ private data class StructuredDetailSheet(
     val tourName: String = "",
     val bandActiveYears: String = "",
     val bandMembers: String = "",
+    val franchiseTitle: String = "",
+    val franchiseCountText: String = "",
     val synopsis: String = ""
 )
 
@@ -111,7 +114,7 @@ fun DetailsScreen(
     var imageUrl by remember { mutableStateOf("") }
     var resolvedStreamUrl by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
-    var isSupabaseAuthorList by remember { mutableStateOf(false) }
+    var isSupabasePreformattedList by remember { mutableStateOf(false) }
     var lastSelectedAuthorItemUrl by remember(movie.identifier) { mutableStateOf<String?>(null) }
 
     val backButtonFocusRequester = remember { FocusRequester() }
@@ -129,6 +132,8 @@ fun DetailsScreen(
 
     val isFavorite = viewModel.favoriteMovies.collectAsState().value.any { it.identifier == movie.identifier }
     val isAuthorMode = movie.identifier.startsWith("AUTHOR|")
+    val isFranchiseMode = movie.identifier.startsWith("FRANCHISE|")
+    val isCollectionMode = isAuthorMode || isFranchiseMode
     val isDirectLinkMode = movie.identifier.startsWith("http")
 
     BackHandler {
@@ -137,11 +142,58 @@ fun DetailsScreen(
 
     LaunchedEffect(movie.identifier) {
         isLoading = true
-        isSupabaseAuthorList = false
+        isSupabasePreformattedList = false
         resolvedStreamUrl = ""
         detailSheet = null
 
-        if (isAuthorMode) {
+        if (isFranchiseMode) {
+            val franchiseName = movie.identifier.substringAfter("FRANCHISE|")
+            val sbFranchise = SupabaseRepository.getFranchises().find { it.name.equals(franchiseName, ignoreCase = true) }
+            val sbFranchiseMovies = if (sbFranchise != null) {
+                SupabaseRepository.loadFranchiseMoviesById(sbFranchise.id)
+            } else {
+                emptyList()
+            }
+
+            if (sbFranchise != null && sbFranchiseMovies.isNotEmpty()) {
+                isSupabasePreformattedList = true
+                imageUrl = sbFranchise.posterUrl.ifBlank {
+                    sbFranchise.backdropUrl.ifBlank { viewModel.staticFranchiseImages[franchiseName].orEmpty() }
+                }
+                val rawDesc = sbFranchise.descriptionHr.ifBlank { movie.description.orEmpty() }
+                val hrDesc = cleanWikiMarkupHr(ensureHrText(rawDesc))
+                val sortedParts = sbFranchiseMovies.sortedBy { it.chronologicalOrder }
+                val options = sortedParts.map { m ->
+                    val label = if (m.releaseYear > 0) "${m.title} (${m.releaseYear})" else m.title
+                    VideoQualityOption(
+                        label = label,
+                        url = m.streamUrl,
+                        height = 720,
+                        sizeBytes = 0L
+                    )
+                }
+                movieInfo = MovieFullInfo(
+                    qualities = options,
+                    description = hrDesc,
+                    year = "",
+                    director = franchiseName
+                )
+                detailSheet = StructuredDetailSheet(
+                    kind = DetailKind.FRANCHISE_COLLECTION,
+                    franchiseTitle = franchiseName,
+                    franchiseCountText = "${sortedParts.size} igranih filmova (kronološki poredak)",
+                    synopsis = hrDesc
+                )
+            } else {
+                imageUrl = viewModel.staticFranchiseImages[franchiseName].orEmpty()
+                movieInfo = MovieFullInfo(emptyList(), "", "", franchiseName)
+                detailSheet = StructuredDetailSheet(
+                    kind = DetailKind.FRANCHISE_COLLECTION,
+                    franchiseTitle = franchiseName,
+                    synopsis = movie.description.orEmpty()
+                )
+            }
+        } else if (isAuthorMode) {
             val authorName = movie.identifier.substringAfter("AUTHOR|")
             val sbAuthor = SupabaseRepository.getAuthors().find { it.name.equals(authorName, ignoreCase = true) }
             val sbMovies = if (sbAuthor != null) {
@@ -151,7 +203,7 @@ fun DetailsScreen(
             }
 
             if (sbAuthor != null && sbMovies.isNotEmpty()) {
-                isSupabaseAuthorList = true
+                isSupabasePreformattedList = true
                 imageUrl = sbAuthor.photoUrl.ifBlank { viewModel.staticAuthorImages[authorName] ?: "" }
                 val rawBio = sbAuthor.bioHr.ifBlank { fetchAuthorBioHr(authorName) }
                 val hrBio = cleanWikiMarkupHr(ensureHrText(rawBio))
@@ -310,7 +362,7 @@ fun DetailsScreen(
         delay(60L)
         try {
             val hasCollectionList = !isDirectLinkMode &&
-                ((isAuthorMode && (movieInfo?.qualities?.isNotEmpty() == true)) || (movieInfo?.qualities?.size ?: 0) > 1)
+                ((isCollectionMode && (movieInfo?.qualities?.isNotEmpty() == true)) || (movieInfo?.qualities?.size ?: 0) > 1)
             if (hasCollectionList) {
                 if (lastSelectedAuthorItemUrl != null) {
                     selectedAuthorItemFocusRequester.requestFocus()
@@ -325,13 +377,17 @@ fun DetailsScreen(
     }
 
     val showCollectionList = !isDirectLinkMode &&
-        ((isAuthorMode && (movieInfo?.qualities?.isNotEmpty() == true)) || (movieInfo?.qualities?.size ?: 0) > 1)
+        ((isCollectionMode && (movieInfo?.qualities?.isNotEmpty() == true)) || (movieInfo?.qualities?.size ?: 0) > 1)
 
-    val baseHeaderTitle = if (isAuthorMode) movie.identifier.substringAfter("AUTHOR|") else movie.title
+    val baseHeaderTitle = when {
+        isAuthorMode -> movie.identifier.substringAfter("AUTHOR|")
+        isFranchiseMode -> movie.identifier.substringAfter("FRANCHISE|")
+        else -> movie.title
+    }
     val headerYear = detailSheet?.year?.takeIf { it.isNotBlank() }
         ?: movie.year?.takeIf { it.isNotBlank() && it != "0" }
         ?: ""
-    val headerTitleWithYear = if (!isAuthorMode && headerYear.isNotBlank() && !baseHeaderTitle.contains(headerYear)) {
+    val headerTitleWithYear = if (!isCollectionMode && headerYear.isNotBlank() && !baseHeaderTitle.contains(headerYear)) {
         "$baseHeaderTitle ($headerYear)"
     } else {
         baseHeaderTitle
@@ -356,7 +412,11 @@ fun DetailsScreen(
                     },
                 title = {
                     Text(
-                        text = if (isAuthorMode || showCollectionList) "Kolekcija autora" else "Detalji",
+                        text = when {
+                            isFranchiseMode -> "Filmska franšiza"
+                            isAuthorMode || showCollectionList -> "Kolekcija autora"
+                            else -> "Detalji"
+                        },
                         color = Color.White,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
@@ -506,7 +566,7 @@ fun DetailsScreen(
                         }
                     }
 
-                    val formattedQualities = if (isSupabaseAuthorList) {
+                    val formattedQualities = if (isSupabasePreformattedList) {
                         currentInfo.qualities.map { quality ->
                             Triple(quality, quality.label, 0)
                         }
@@ -710,9 +770,13 @@ fun DetailsScreen(
                             }
                         }
                     }
-                } else if (isAuthorMode) {
+                } else if (isCollectionMode) {
                     Text(
-                        text = "Nažalost, nismo uspjeli pronaći filmove za ovog autora u arhivi.",
+                        text = if (isFranchiseMode) {
+                            "Trenutno nema dostupnih dijelova za ovu franšizu."
+                        } else {
+                            "Nažalost, nismo uspjeli pronaći filmove za ovog autora u arhivi."
+                        },
                         color = Color.Gray,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 16.dp)
@@ -833,6 +897,11 @@ private fun StructuredInfoCard(
             DetailKind.AUTHOR_COLLECTION -> {
                 DetailMetaLine(label = "Autor", value = sheet.director)
             }
+
+            DetailKind.FRANCHISE_COLLECTION -> {
+                DetailMetaLine(label = "Franšiza", value = sheet.franchiseTitle)
+                DetailMetaLine(label = "Sadržaj", value = sheet.franchiseCountText)
+            }
         }
 
         if (sheet.synopsis.isNotBlank()) {
@@ -840,7 +909,11 @@ private fun StructuredInfoCard(
             Divider(color = Color(0xFF262626))
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = if (sheet.kind == DetailKind.AUTHOR_COLLECTION) "Biografija" else "Kratki sadržaj",
+                text = when (sheet.kind) {
+                    DetailKind.AUTHOR_COLLECTION -> "Biografija"
+                    DetailKind.FRANCHISE_COLLECTION -> "O franšizi"
+                    else -> "Kratki sadržaj"
+                },
                 color = Color(0xFFFF5252),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
