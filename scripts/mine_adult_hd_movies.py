@@ -126,7 +126,16 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
     r"mal[eè]na|y[\s._-]*tu[\s._-]*mam[aá][\s._-]*tambi[eé]n|the[\s._-]*dreamers|sanjari|"
     r"l['’]amant|ljubavnik|bitter[\s._-]*moon|gorki[\s._-]*mjesec|poison[\s._-]*ivy|"
     r"sliver|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra|"
-    r"flesh[\s._-]*gordon|hustler[\s._-]*white|sins[\s._-]*of[\s._-]*desire)\b)"
+    r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire)\b)"
+)
+
+BLOCKED_MALE_GAY_RE = re.compile(
+    r"(?i)(?:\b(?:gay[\s._-]*(?:porn|porno|xxx|film|movie|video|sex|erotic|men|male|boy|boys|twink|bear|hunk|stud|daddy|cock|muscle)|"
+    r"male[\s._-]*gay|men[\s._-]*on[\s._-]*men|man[\s._-]*on[\s._-]*man|boy[\s._-]*love|yaoi|bara|"
+    r"twinks?|bareback[\s._-]*gay|gay[\s._-]*bareback|hustler[\s._-]*white|"
+    r"bruce[\s._-]*labruce|tom[\s._-]*of[\s._-]*finland|bel[\s._-]*ami|corbin[\s._-]*fisher|"
+    r"sean[\s._-]*cody|men\.com|cockyboys|lucas[\s._-]*entertainment|falcon[\s._-]*studios|"
+    r"titan[\s._-]*men|raging[\s._-]*stallion|hot[\s._-]*house|kristen[\s._-]*bjorn|cazzo[\s._-]*film)\b)"
 )
 
 TRUSTED_ADULT_COLLECTIONS = {"adultvhs", "mensmagazines_post70s"}
@@ -426,6 +435,7 @@ def split_item_into_movie_clusters(videos):
         v for v in videos
         if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB
         and not NOISE_RE.search(str(v.get("filename") or ""))
+        and not BLOCKED_MALE_GAY_RE.search(str(v.get("filename") or ""))
     ]
     if not valid_sized:
         return []
@@ -448,7 +458,6 @@ def split_item_into_movie_clusters(videos):
             m = PART_NUM_RE.search(unquote(str(gv.get("filename") or "")))
             part_matches.append((int(m.group(1)) if m else 0, gv))
 
-        # Ako postoje Part 2+ bez Part 1, preskačemo nepotpuni rip
         has_part_gt1 = any(p >= 2 for p, _ in part_matches)
         has_part_1 = any(p == 1 for p, _ in part_matches)
         if has_part_gt1 and not has_part_1:
@@ -458,7 +467,6 @@ def split_item_into_movie_clusters(videos):
 
         result_clusters.append((norm_key, group_vids))
 
-    # Sortiramo po veličini i ograničavamo na MAX_NESTED_FILES_PER_ITEM po itemu
     result_clusters.sort(
         key=lambda item: max(float(v.get("size_mb") or 0) for v in item[1]),
         reverse=True,
@@ -548,7 +556,8 @@ def is_verified_non_tmdb_xxx(ident, doc, arch_md, title_candidates, arch_rt, bes
     if not in_adult_collection and not has_xxx_signal:
         return False, ""
 
-    if NOISE_RE.search(f"{signal_blob} {desc[:300]}"):
+    full_check_blob = f"{signal_blob} {desc[:300]}"
+    if NOISE_RE.search(full_check_blob) or BLOCKED_MALE_GAY_RE.search(full_check_blob):
         return False, ""
 
     return True, candidate_title
@@ -597,8 +606,8 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
             if ident.lower().startswith(("openpublica-", "youtube-", "yt-")):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
-            blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''}"
-            if NOISE_RE.search(blob):
+            blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''} {str(doc.get('description') or '')[:300]}"
+            if NOISE_RE.search(blob) or BLOCKED_MALE_GAY_RE.search(blob):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
             candidate_docs[ident] = doc
@@ -611,7 +620,7 @@ def mine_adult_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     print(
-        "=== [ADULT 18+ MINER v5] Mjesečno skeniranje (2006–2026) + Nested EU/Alpha/Dorcel kolekcije ===",
+        "=== [ADULT 18+ MINER v5.1] Mjesečno skeniranje (2006–2026) + Nested EU/Alpha/Dorcel (bez male gay) ===",
         flush=True,
     )
 
@@ -653,7 +662,8 @@ def mine_adult_hd_movies():
             f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND publicdate:[{d_from} TO {d_to}] '
             f'AND {ADULT_SIGNAL_FILTER} '
-            f'AND -identifier:openpublica* AND -subject:government AND -subject:news'
+            f'AND -identifier:openpublica* AND -subject:government AND -subject:news '
+            f'AND -subject:"gay porn" AND -subject:"gay men" AND -subject:twink'
         )
         before_cnt = len(candidate_docs)
         num_found, finished_all = collect_all_pages_for_query(
@@ -692,6 +702,11 @@ def mine_adult_hd_movies():
 
         videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
         if not videos:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        item_meta_blob = f"{ident} {raw_title} {arch_md.get('subject', '')} {str(arch_md.get('description') or '')[:400]}"
+        if BLOCKED_MALE_GAY_RE.search(item_meta_blob):
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
 
@@ -777,6 +792,9 @@ def mine_adult_hd_movies():
                     else ["18+ Hard"]
                 )
                 source_tag = f"ARCHIVE-XXX:{arch_rt}m"
+
+            if BLOCKED_MALE_GAY_RE.search(f"{ident} {final_title} {desc} {arch_md.get('subject', '')} {best['filename']}"):
+                continue
 
             if mid > 0 and (rel_year < MIN_MOVIE_YEAR or rel_year > MAX_MOVIE_YEAR):
                 continue
@@ -922,7 +940,7 @@ def mine_adult_hd_movies():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ADULT 18+ MINER v5] Završeno za {elapsed:.1f} min! "
+        f"=== [ADULT 18+ MINER v5.1] Završeno za {elapsed:.1f} min! "
         f"Dodano {added_count[0]} potvrđenih naslova ('18+ Soft' & '18+ Hard') | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
