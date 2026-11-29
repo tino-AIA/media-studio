@@ -51,6 +51,7 @@ from sync_common import (
     TMDB_BASE,
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
+    TMDB_MOVIE_GENRE_MAP,
     clean_filename_to_title,
     compute_aspect_tier,
     extract_year_from_text,
@@ -87,8 +88,68 @@ MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 420
 MAX_HD_FILE_SIZE_MB = 8500
 MIN_ITEM_SIZE_BYTES = 500_000_000
-TARGET_GENRE = "18+ / Erotski"
 CHECKPOINT_ARCHIVE_ID = "checkpoint:adult_miner_monthly_v3"
+
+HARDCORE_XXX_RE = re.compile(
+    r"(?i)(?:\b(?:xxx|hardcore|hard[\s._-]*core|porno?|pornography|vintage[\s._-]*porn|"
+    r"adult[\s._-]*vhs|adultvhs|alpha[\s._-]*france|dorcel|private[\s._-]*gold|"
+    r"vivid|hustler|penthouse|playboy|brazzers|wicked[\s._-]*pictures|digital[\s._-]*playground|"
+    r"naughty[\s._-]*america|reality[\s._-]*kings|evil[\s._-]*angel|bluebird[\s._-]*films|"
+    r"new[\s._-]*sensations|vixen|tushy|blacked|deeper|jules[\s._-]*jordan|elegant[\s._-]*angel|"
+    r"zero[\s._-]*tolerance|sweet[\s._-]*sinner|pure[\s._-]*taboo|girlfriends[\s._-]*films|"
+    r"taboo|deep[\s._-]*throat|behind[\s._-]*the[\s._-]*green[\s._-]*door|"
+    r"devil[\s._-]*in[\s._-]*miss[\s._-]*jones|insatiable|emmanuelle[\s._-]*in[\s._-]*america|"
+    r"orgy|fetish|bdsm|anal|blowjob|cumshot|gangbang|swinger|erotic[\s._-]*tales)\b)"
+)
+
+SOFT_EROTIC_MAINSTREAM_RE = re.compile(
+    r"(?i)(?:\b(?:showgirls|basic[\s._-]*instinct|sirove[\s._-]*strasti|"
+    r"9[\s½1/2]*weeks|nine[\s½1/2]*weeks|devet[\s._-]*i[\s._-]*pol[\s._-]*tjedana|"
+    r"last[\s._-]*tango[\s._-]*in[\s._-]*paris|posljednji[\s._-]*tango|"
+    r"emmanuelle|caligula|kaligula|fifty[\s._-]*shades|pedeset[\s._-]*nijansi|"
+    r"365[\s._-]*days|365[\s._-]*dana|belle[\s._-]*de[\s._-]*jour|ljepotica[\s._-]*dana|"
+    r"sal[oò]|henry[\s&i]+june|realm[\s._-]*of[\s._-]*the[\s._-]*senses|carstvo[\s._-]*čula|"
+    r"romance[\s._-]*x|anatomy[\s._-]*of[\s._-]*hell|jeune[\s&]+jolie|young[\s&]+beautiful|"
+    r"below[\s._-]*her[\s._-]*mouth|room[\s._-]*in[\s._-]*rome|soba[\s._-]*u[\s._-]*rimu|"
+    r"shortbus|brown[\s._-]*bunny|histoire[\s._-]*d['’]?o|story[\s._-]*of[\s._-]*o|"
+    r"lady[\s._-]*chatterley|ai[\s._-]*no[\s._-]*corrida|tinto[\s._-]*brass|"
+    r"zalman[\s._-]*king|just[\s._-]*jaeckin|radley[\s._-]*metzger|jess[\s._-]*franco|"
+    r"red[\s._-]*shoe[\s._-]*diaries|wild[\s._-]*orchid|divlja[\s._-]*orhideja|"
+    r"body[\s._-]*heat|tjelesna[\s._-]*strast|unfaithful|nevjerna|eyes[\s._-]*wide[\s._-]*shut|"
+    r"crash|sekretarica|secretary|nymphomaniac|nimfomanka|blue[\s._-]*is[\s._-]*the[\s._-]*warmest|"
+    r"mal[eè]na|y[\s._-]*tu[\s._-]*mam[aá][\s._-]*tambi[eé]n|the[\s._-]*dreamers|sanjari|"
+    r"l['’]amant|ljubavnik|bitter[\s._-]*moon|gorki[\s._-]*mjesec|poison[\s._-]*ivy|"
+    r"sliver|jade|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra)\b)"
+)
+
+
+def resolve_adult_genres(details, ident, arch_md, final_title):
+    """Određuje podkategoriju ('18+ Soft' ili '18+ Hard') i dodaje sekundarni TMDB žanr za Soft filmove."""
+    g_ids = set(details.get("genre_ids") or [])
+    desc = str(details.get("overview_hr") or "")
+    arch_desc = str(arch_md.get("description") or "")
+    arch_subj = str(arch_md.get("subject") or "")
+    blob = f"{final_title} {details.get('orig_title', '')} {ident} {desc} {arch_desc} {arch_subj}"
+
+    if SOFT_EROTIC_MAINSTREAM_RE.search(blob):
+        primary_sub = "18+ Soft"
+    elif HARDCORE_XXX_RE.search(f"{final_title} {details.get('orig_title', '')} {ident} {arch_subj}"):
+        primary_sub = "18+ Hard"
+    elif g_ids & {99, 53, 35, 9648, 10749}:
+        primary_sub = "18+ Soft"
+    else:
+        primary_sub = "18+ Hard"
+
+    genres = [primary_sub]
+    if primary_sub == "18+ Soft":
+        if 99 in g_ids:
+            genres.append("Dokumentarni")
+        for gid in details.get("genre_ids") or []:
+            mapped = TMDB_MOVIE_GENRE_MAP.get(gid)
+            if mapped and mapped not in genres:
+                genres.append(mapped)
+                break
+    return genres
 
 
 def build_monthly_windows():
@@ -409,7 +470,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
 def mine_adult_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print(f"=== [ADULT 18+ MINER v3] Strogo TMDB adult=true rudarenje -> kategorija '{TARGET_GENRE}' ===", flush=True)
+    print("=== [ADULT 18+ MINER v3] Strogo TMDB adult=true rudarenje -> '18+ Soft' & '18+ Hard' ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, _ = fetch_existing_catalog_state("movie")
     existing_archive_ids.update({
@@ -541,6 +602,12 @@ def mine_adult_hd_movies():
             mark_rejected(ident, final_title, rel_year, existing_archive_ids)
             return
 
+        tmdb_rt = int(details.get("runtime") or 0)
+        if tmdb_rt >= 55 and arch_rt > 0:
+            if arch_rt < int(tmdb_rt * 0.72) or arch_rt > int(tmdb_rt * 1.35):
+                mark_rejected(ident, final_title, rel_year, existing_archive_ids)
+                return
+
         if not verify_stream_url_playable(best["stream_url"]):
             mark_rejected(ident, final_title, rel_year, existing_archive_ids)
             return
@@ -564,6 +631,7 @@ def mine_adult_hd_movies():
             if upl and upl not in mined_uploaders:
                 discovered_uploaders.add(upl)
 
+        resolved_genres = resolve_adult_genres(details, ident, arch_md, final_title)
         poster_url = f"{TMDB_IMG_POSTER}{details['poster_path']}"
         backdrop_url = f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details.get("backdrop_path") else ""
         desc = details.get("overview_hr") or str(arch_md.get("description") or "")[:400]
@@ -575,7 +643,7 @@ def mine_adult_hd_movies():
             "tmdb_id": mid,
             "title": final_title[:180],
             "media_type": "movie",
-            "genres": [TARGET_GENRE],
+            "genres": resolved_genres,
             "release_year": rel_year,
             "rating": rating,
             "popularity_score": pop_score,
@@ -585,7 +653,7 @@ def mine_adult_hd_movies():
             "stream_url": best["stream_url"],
             "is_featured": False,
             "is_valid": True,
-            "tmdb_runtime": int(details.get("runtime") or 0),
+            "tmdb_runtime": tmdb_rt,
             "archive_runtime": arch_rt,
         }]
 
@@ -599,7 +667,7 @@ def mine_adult_hd_movies():
                     "tmdb_id": mid,
                     "title": final_title[:180],
                     "media_type": "movie",
-                    "genres": [TARGET_GENRE],
+                    "genres": resolved_genres,
                     "release_year": rel_year,
                     "rating": rating,
                     "popularity_score": pop_score - 150.0,
@@ -609,7 +677,7 @@ def mine_adult_hd_movies():
                     "stream_url": mp4_alt["stream_url"],
                     "is_featured": False,
                     "is_valid": True,
-                    "tmdb_runtime": int(details.get("runtime") or 0),
+                    "tmdb_runtime": tmdb_rt,
                     "archive_runtime": mp4_alt.get("duration_mins") or arch_rt,
                 })
 
@@ -617,7 +685,7 @@ def mine_adult_hd_movies():
         with mem_lock:
             added_count[0] += 1
         print(
-            f"  + [{TARGET_GENRE} | {int(best['size_mb'])}MB | TMDB:{mid}] {final_title} ({rel_year})",
+            f"  + [{resolved_genres[0]} | {int(best['size_mb'])}MB | TMDB:{mid}] {final_title} ({rel_year})",
             flush=True,
         )
 
@@ -675,7 +743,7 @@ def mine_adult_hd_movies():
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
         f"=== [ADULT 18+ MINER v3] Završeno za {elapsed:.1f} min! "
-        f"Dodano {added_count[0]} potvrđenih naslova u '{TARGET_GENRE}' | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
+        f"Dodano {added_count[0]} potvrđenih naslova ('18+ Soft' & '18+ Hard') | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
 
