@@ -56,9 +56,9 @@ from sync_common import (
     get_archive_item_details,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
-    has_sequel_number_mismatch,
     inspect_stream_audio_tracks,
     is_foreign_dub_without_english,
+    is_text_untranslated_to_croatian,
     pick_best_video_file,
     supabase_patch_row,
     supabase_upsert,
@@ -118,7 +118,7 @@ def save_audit_checkpoint(audited_ids):
             [{
                 "archive_id": CHECKPOINT_ARCHIVE_ID,
                 "tmdb_id": 0,
-                "title": "Catalog Audio & Quality Audit Checkpoint v1",
+                "title": "Catalog Audio, Quality & Translation Audit Checkpoint v1",
                 "media_type": "movie",
                 "genres": [],
                 "release_year": 0,
@@ -140,7 +140,6 @@ def save_audit_checkpoint(audited_ids):
 
 
 def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids):
-    """Traži čistu HD/Multi-Audio zamjenu na Archive.org-u za film čija je verzija loša ili pogrešnog jezika."""
     titles_to_try = []
     for t in (details.get("orig_title"), details.get("en_title"), details.get("hr_title")):
         if t and t not in titles_to_try:
@@ -209,12 +208,11 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
-    print("=== [CATALOG AUDIT & UPGRADE] Provjera audio traka, Multi-Audio i HD ranga postojećih filmova ===", flush=True)
+    print("=== [CATALOG AUDIT & UPGRADE] Provjera audija, Multi-Audio, HD ranga i HR prijevoda ===", flush=True)
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     audited_ids = load_audit_checkpoint()
 
-    # Grupiramo sve aktivne retke po tmdb_id
     by_tmdb = {}
     for row in all_movie_rows:
         if not row.get("is_valid", True):
@@ -223,14 +221,19 @@ def audit_and_upgrade_catalog():
         if mid > 0:
             by_tmdb.setdefault(mid, []).append(row)
 
-    # Prioritet imaju filmovi s više verzija (da ih odmah sortiramo po stvarnoj kvaliteti), zatim ostali
+    # Prioritet: filmovi s više verzija ili neprevedenim opisom/naslovom
+    def priority_key(m):
+        rows = by_tmdb[m]
+        has_untranslated = any(is_text_untranslated_to_croatian(r.get("description_hr") or "") for r in rows)
+        return (len(rows), 1 if has_untranslated else 0)
+
     pending_mids = [mid for mid in by_tmdb if mid not in audited_ids]
-    pending_mids.sort(key=lambda m: len(by_tmdb[m]), reverse=True)
+    pending_mids.sort(key=priority_key, reverse=True)
 
     if not pending_mids:
         print("  Svi filmovi u katalogu su već prošli reviziju — resetiranje ciklusa!", flush=True)
         audited_ids.clear()
-        pending_mids = sorted(by_tmdb.keys(), key=lambda m: len(by_tmdb[m]), reverse=True)
+        pending_mids = sorted(by_tmdb.keys(), key=priority_key, reverse=True)
 
     batch_mids = pending_mids[:BATCH_MOVIES_PER_RUN]
     print(
@@ -244,6 +247,7 @@ def audit_and_upgrade_catalog():
         "multi_audio_found": 0,
         "dub_removed": 0,
         "upgraded_replaced": 0,
+        "translated_hr": 0,
     }
 
     def audit_single_movie(mid):
@@ -260,6 +264,8 @@ def audit_and_upgrade_catalog():
         orig_lang = (details.get("original_language") or "").lower()
         allowed_iso = {"eng", "und"} | ISO_639_1_TO_2.get(orig_lang, set())
         rel_year = extract_year_from_text(details.get("release_date") or "") or int(rows[0].get("release_year") or 0)
+        hr_title = (details.get("hr_title") or "").strip()
+        hr_overview = (details.get("overview_hr") or "").strip()
 
         valid_scored = []
         needs_upgrade = False
@@ -269,12 +275,12 @@ def audit_and_upgrade_catalog():
             base_ident = arch_id.split(",")[0]
             s_url = str(r.get("stream_url") or "")
             fn_from_url = unquote(s_url.split("/")[-1]) if "/" in s_url else arch_id
+            old_title = str(r.get("title") or "").strip()
+            old_desc = str(r.get("description_hr") or "").strip()
 
-            # 1. Provjera stvarnih audio traka iz MKV/MP4 zaglavlja
             track_cnt, track_langs = inspect_stream_audio_tracks(s_url)
             is_multi = track_cnt >= 2
 
-            # Odbacujemo ako je potvrđeno 1 audio traka na stranom jeziku (npr. španjolski dub engleskog filma)
             is_bad_dub = False
             if track_cnt >= 1 and track_langs and "und" not in track_langs:
                 if not (track_langs & allowed_iso):
@@ -290,12 +296,11 @@ def audit_and_upgrade_catalog():
                 with mem_lock:
                     stats["dub_removed"] += 1
                 print(
-                    f"  - [UKLONJENA SINKRONIZACIJA | trake:{list(track_langs)}] {details['hr_title']} ({rel_year}) [{arch_id}]",
+                    f"  - [UKLONJENA SINKRONIZACIJA | trake:{list(track_langs)}] {hr_title} ({rel_year}) [{arch_id}]",
                     flush=True,
                 )
                 continue
 
-            # 2. Čitamo stvarne width/height/size podatke iz Archive.org files JSON-a
             matched_v = None
             for v in videos:
                 if v.get("stream_url") == s_url or os.path.basename(v.get("filename") or "") == fn_from_url:
@@ -322,20 +327,38 @@ def audit_and_upgrade_catalog():
                 with mem_lock:
                     stats["multi_audio_found"] += 1
 
-            # Ako je stvarna visina < 540p (VHS/SD), označavamo da film treba HD nadogradnju
             if h > 0 and h < 540:
                 needs_upgrade = True
 
+            patch_payload = {}
             new_pop = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (q_score * 10.0)
             old_pop = float(r.get("popularity_score") or 0.0)
             if abs(new_pop - old_pop) >= 5.0:
-                supabase_patch_row("catalog_items", r["id"], {"popularity_score": new_pop})
+                patch_payload["popularity_score"] = new_pop
+
+            # Provjera i ažuriranje hrvatskog naslova i opisa ako su ostali neprevedeni
+            title_updated = False
+            if hr_title and hr_title != old_title and orig_lang != "en":
+                patch_payload["title"] = hr_title
+                title_updated = True
+
+            desc_updated = False
+            if hr_overview and (not old_desc or is_text_untranslated_to_croatian(old_desc)) and not is_text_untranslated_to_croatian(hr_overview):
+                patch_payload["description_hr"] = hr_overview
+                desc_updated = True
+
+            if patch_payload:
+                supabase_patch_row("catalog_items", r["id"], patch_payload)
                 with mem_lock:
-                    stats["reranked"] += 1
+                    if "popularity_score" in patch_payload:
+                        stats["reranked"] += 1
+                    if title_updated or desc_updated:
+                        stats["translated_hr"] += 1
+                if title_updated or desc_updated:
+                    print(f"  🌐 [HR PRIJEVOD] {old_title} -> {hr_title} ({rel_year})", flush=True)
 
             valid_scored.append((q_score, h, arch_id))
 
-        # 3. Ako su sve verzije uklonjene kao sinkronizacije ili jedina verzija ima < 540p, tražimo čistu HD zamjenu
         if not valid_scored or (len(valid_scored) == 1 and needs_upgrade):
             with mem_lock:
                 snap_ids = set(existing_archive_ids)
@@ -361,8 +384,8 @@ def audit_and_upgrade_catalog():
                     details["genre_ids"],
                     details["companies"],
                     details["orig_title"],
-                    details["hr_title"],
-                    details["overview_hr"],
+                    hr_title,
+                    hr_overview,
                     None,
                 )[:3]
                 supabase_upsert(
@@ -370,13 +393,13 @@ def audit_and_upgrade_catalog():
                     [{
                         "archive_id": new_ident,
                         "tmdb_id": mid,
-                        "title": details["hr_title"],
+                        "title": hr_title,
                         "media_type": "movie",
                         "genres": genres,
                         "release_year": rel_year,
                         "rating": round(details["vote_average"], 1),
                         "popularity_score": pop_new,
-                        "description_hr": details["overview_hr"],
+                        "description_hr": hr_overview,
                         "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
                         "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
                         "stream_url": best_vid["stream_url"],
@@ -390,7 +413,7 @@ def audit_and_upgrade_catalog():
                 with mem_lock:
                     stats["upgraded_replaced"] += 1
                 print(
-                    f"  + [NADOGRADNJA {best_vid.get('height') or 'HD'}p | Q:{q_new}] {details['hr_title']} ({rel_year}) [{new_ident}]",
+                    f"  + [NADOGRADNJA {best_vid.get('height') or 'HD'}p | Q:{q_new}] {hr_title} ({rel_year}) [{new_ident}]",
                     flush=True,
                 )
 
@@ -422,8 +445,9 @@ def audit_and_upgrade_catalog():
     print(
         f"=== [CATALOG AUDIT & UPGRADE] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
-        f"Prerangirano verzija: {stats['reranked']} | Multi-Audio potvrđeno: {stats['multi_audio_found']} | "
-        f"Uklonjeno sinkronizacija: {stats['dub_removed']} | Nadograđeno/zamijenjeno: {stats['upgraded_replaced']}. ===",
+        f"Prevedeno na HR: {stats['translated_hr']} | Prerangirano verzija: {stats['reranked']} | "
+        f"Multi-Audio potvrđeno: {stats['multi_audio_found']} | Uklonjeno sinkronizacija: {stats['dub_removed']} | "
+        f"Nadograđeno/zamijenjeno: {stats['upgraded_replaced']}. ===",
         flush=True,
     )
 
