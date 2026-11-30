@@ -9,6 +9,7 @@ from urllib.parse import unquote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mine_hidden_hd_movies import (
+    BLOCKED_LGBT_RE,
     EPISODE_MARKER_RE,
     EXPLICIT_DUB_RE,
     JUNK_NOISE_RE,
@@ -156,7 +157,11 @@ def fetch_all_uploader_items(email, existing_archive_ids, deadline_ts):
             if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob) or EXPLICIT_DUB_RE.search(blob):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
-            if contains_hentai_or_adult(ident, blob) or contains_blocked_regional_or_arabic(ident, blob):
+            if (
+                BLOCKED_LGBT_RE.search(blob)
+                or contains_hentai_or_adult(ident, blob)
+                or contains_blocked_regional_or_arabic(ident, blob)
+            ):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
             docs_by_id[ident] = doc
@@ -225,6 +230,8 @@ def mine_trusted_uploaders():
             return False
         if JUNK_NOISE_RE.search(best["filename"]):
             return False
+        if BLOCKED_LGBT_RE.search(f"{ident} {best['filename']} {raw_title}"):
+            return False
 
         imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
             ident, doc, best, arch_md, allow_item_fallback=(not is_multi_package)
@@ -264,6 +271,21 @@ def mine_trusted_uploaders():
 
         details = get_tmdb_movie_details(mid)
         if not details or not details.get("poster_path"):
+            return False
+
+        full_check_blob = " ".join(
+            str(x) for x in [
+                ident,
+                best.get("filename") or "",
+                raw_title,
+                details.get("orig_title") or "",
+                details.get("hr_title") or "",
+                details.get("overview_hr") or "",
+                arch_md.get("subject") or "",
+                arch_md.get("description") or "",
+            ] if x
+        )
+        if BLOCKED_LGBT_RE.search(full_check_blob):
             return False
 
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
@@ -535,13 +557,13 @@ def mine_trusted_uploaders():
         completed_full_inspection = finished_listing
 
         if docs:
-            pool = ThreadPoolExecutor(max_workers=8)
+            pool = ThreadPoolExecutor(max_workers=16)
             try:
-                for start_i in range(0, len(docs), 16):
+                for start_i in range(0, len(docs), 32):
                     if time.monotonic() > deadline_ts - 30 or inspected_items_in_run >= MAX_ITEMS_PER_RUN:
                         completed_full_inspection = False
                         break
-                    chunk = docs[start_i:start_i + 16]
+                    chunk = docs[start_i:start_i + 32]
                     inspected_items_in_run += len(chunk)
                     futs = [pool.submit(inspect_doc_for_uploader, d, uploader_hits) for d in chunk]
                     try:
