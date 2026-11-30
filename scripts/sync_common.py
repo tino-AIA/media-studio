@@ -123,7 +123,7 @@ ANIMATION_SOURCE_MARKER_RE = re.compile(
 )
 
 KIDS_AND_ANIMATED_SERIES_RE = re.compile(
-    r"(?i)(?:\b(?:barney(?:'s)?|sesame[\s._-]*street|thomas[\s._-]*(?:&|and)[\s._-]*friends|"
+    r"(?i)(?:\b(?:barney(?:'s)?|sesame[\s._-]*street|thomas[\s._-]*(?:&|and)[\s._-]*friends|the[\s._-]*wiggles|"
     r"peppa[\s._-]*pig|paw[\s._-]*patrol|bob[\s._-]*the[\s._-]*builder|teletubbies|"
     r"blue'?s[\s._-]*clues|baby[\s._-]*einstein|veggietales|caillou|my[\s._-]*little[\s._-]*pony)\b)"
 )
@@ -136,12 +136,15 @@ MUSIC_CONCERT_SERIES_RE = re.compile(
     r"(?i)(?:\bclassic[\s._-]*albums\b|\blive[\s._-]*at[\s._-]*wembley\b|\bmtv[\s._-]*unplugged\b|\bvh1[\s._-]*storytellers\b|\brockpalast\b|\blive[\s._-]*aid\b)"
 )
 
+NON_ADULT_GENRE_OVERRIDE_IDS = {27, 9648, 80, 10402, 99, 37, 10752, 878}
+
 HENTAI_AND_ADULT_KEYWORDS = [
     "hentai", "ecchi", "yaoi", "yuri", "erotic", "erotica", "xxx", "porn", "porno",
     "pornography", "adult anime", "adult film", "softcore", "hardcore", "nsfw",
     "nude", "naked", "sex", "uncensored hentai", "overflow", "bible black",
     "la blue girl", "urotsukidoji", "redo of healer", "high school dxd", "interspecies reviewers",
-    "handjob", "blowjob", "femdom", "joi", "cei", "giantess"
+    "handjob", "blowjob", "femdom", "joi", "cei", "giantess",
+    "la putiza", "putiza", "jotos", "maricones", "chichifos"
 ]
 
 SPAM_OR_FAKE_KEYWORDS = [
@@ -153,7 +156,10 @@ SPAM_OR_FAKE_KEYWORDS = [
     "live stream", "livestream", "stage play", "theater production", "homelessness",
     "documentary about", "making of", "totally rad show", "half in the bag",
     "redlettermedia", "nostalgia critic", "cinemasins", "honest trailers", "watchmojo",
-    "holiday special", "tv special", "featurette", "rifftrax", "mockbuster", "classic albums"
+    "holiday special", "tv special", "featurette", "rifftrax", "mockbuster", "classic albums",
+    "thomas & friends", "thomas and friends", "the wiggles", "sesame street",
+    "elmo's potty time", "дискуссионный клуб", "телепередача", "выпуск", "прямой эфир",
+    "doctor who", "doktor who", "clipchamp", "legendary entrance"
 ] + HENTAI_AND_ADULT_KEYWORDS + BLOCKED_REGIONAL_AND_ARABIC_KEYWORDS
 
 NON_MOVIE_SUBTITLE_SUFFIX_RE = re.compile(
@@ -608,8 +614,11 @@ def is_ex_yu_content(orig_lang="", countries=None, *texts):
     return any(kw in blob for kw in EX_YU_KEYWORDS)
 
 
-def contains_hentai_or_adult(*texts):
+def contains_hentai_or_adult(*texts, genre_ids=None):
     blob = " ".join(str(t) for t in texts if t).lower()
+    if genre_ids and (set(genre_ids) & NON_ADULT_GENRE_OVERRIDE_IDS):
+        if not re.search(r"\b(?:hentai|xxx|porn|porno|pornography|softcore|hardcore|nsfw|la putiza|putiza|jotos|maricones|chichifos)\b", blob):
+            return False
     return any(kw in blob for kw in HENTAI_AND_ADULT_KEYWORDS)
 
 
@@ -1367,7 +1376,8 @@ def validate_movie_match(
     if tmdb_details and tmdb_details.get("adult"):
         return False, "adult_flag"
 
-    if contains_hentai_or_adult(ident_lower, raw_arch_title, raw_arch_desc, *expected_titles):
+    g_ids = set(tmdb_details.get("genre_ids") or []) if tmdb_details else set()
+    if contains_hentai_or_adult(ident_lower, raw_arch_title, raw_arch_desc, *expected_titles, genre_ids=g_ids):
         return False, "hentai_or_adult_blocked"
 
     orig_lang = tmdb_details.get("original_language", "") if tmdb_details else ""
@@ -1377,7 +1387,6 @@ def validate_movie_match(
     if is_foreign_dub_without_english(archive_md, identifier, chosen_filename, orig_lang):
         return False, "foreign_dub_without_english"
 
-    g_ids = set(tmdb_details.get("genre_ids") or []) if tmdb_details else set()
     is_anim = 16 in g_ids
     is_doc = 99 in g_ids
 
