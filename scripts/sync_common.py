@@ -144,7 +144,7 @@ HENTAI_AND_ADULT_KEYWORDS = [
     "nude", "naked", "sex", "uncensored hentai", "overflow", "bible black",
     "la blue girl", "urotsukidoji", "redo of healer", "high school dxd", "interspecies reviewers",
     "handjob", "blowjob", "femdom", "joi", "cei", "giantess",
-    "la putiza", "putiza", "jotos", "maricones", "chichifos"
+    "la putiza", "putiza", "jotos", "maricones", "chichifos", "analife", "puss bucket"
 ]
 
 SPAM_OR_FAKE_KEYWORDS = [
@@ -159,13 +159,14 @@ SPAM_OR_FAKE_KEYWORDS = [
     "holiday special", "tv special", "featurette", "rifftrax", "mockbuster", "classic albums",
     "thomas & friends", "thomas and friends", "the wiggles", "sesame street",
     "elmo's potty time", "дискуссионный клуб", "телепередача", "выпуск", "прямой эфир",
-    "doctor who", "doktor who", "clipchamp", "legendary entrance"
+    "doctor who", "doktor who", "clipchamp", "legendary entrance",
+    "tv burp", "benny hill", "smeg outs", "smeg ups", "outtakes", "gag reel"
 ] + HENTAI_AND_ADULT_KEYWORDS + BLOCKED_REGIONAL_AND_ARABIC_KEYWORDS
 
 NON_MOVIE_SUBTITLE_SUFFIX_RE = re.compile(
     r"(?i)\b(?:holiday\s+special|tv\s+special|special|making\s+of|behind\s+the\s+scenes|"
     r"documentary|featurette|parody|rifftrax|mockbuster|review|interview|trailer|"
-    r"teaser|deleted\s+scenes|bloopers|fan\s*film|recap)\b"
+    r"teaser|deleted\s+scenes|bloopers|outtakes|gag\s+reel|fan\s*film|recap)\b"
 )
 
 EXPLICIT_DUB_KEYWORDS = [
@@ -268,6 +269,55 @@ TMDB_MOVIE_GENRE_MAP = {
     18: "Drama",
     36: "Drama"
 }
+
+
+def compute_hollywood_popularity_score(details, rel_year, q_score):
+    """Računa prioritetni popularity_score tako da poznati noviji hollywoodski filmovi idu na vrh ispred opskurnih 10.0 unosa."""
+    tmdb_pop = float(details.get("popularity") or 0.0)
+    vote_avg = float(details.get("vote_average") or 0.0)
+    vote_cnt = int(details.get("vote_count") or 0)
+    orig_lang = str(details.get("original_language") or "").lower()
+    yr = int(rel_year or 0)
+
+    if yr >= 2010:
+        era_bonus = 3500.0
+    elif yr >= 2000:
+        era_bonus = 3000.0
+    elif yr >= 1990:
+        era_bonus = 2200.0
+    elif yr >= 1980:
+        era_bonus = 1600.0
+    elif yr >= 1960:
+        era_bonus = 700.0
+    else:
+        era_bonus = 250.0
+
+    # Ako film ima premalo glasova na TMDB-u, ne nagrađujemo nerealne 9.5 - 10.0 ocjene
+    if vote_cnt > 0 and vote_cnt < 25:
+        rating_bonus = min(vote_avg, 7.0) * 80.0
+    elif vote_avg >= 9.3 and vote_cnt == 0:
+        rating_bonus = 250.0
+    elif vote_avg >= 6.5:
+        rating_bonus = vote_avg * 170.0
+    else:
+        rating_bonus = vote_avg * 90.0
+
+    pop_component = min(tmdb_pop * 120.0, 9000.0)
+    votes_component = min(vote_cnt * 0.4, 2500.0)
+    lang_bonus = 600.0 if orig_lang == "en" else 0.0
+    backdrop_bonus = 400.0 if details.get("backdrop_path") else 0.0
+
+    return round(
+        era_bonus
+        + rating_bonus
+        + pop_component
+        + votes_component
+        + lang_bonus
+        + backdrop_bonus
+        + (float(q_score or 0) * 10.0)
+        + max(0, yr - 1930) * 4.0,
+        2,
+    )
 
 
 def has_animation_live_action_mismatch(is_tmdb_animated, archive_md, *texts):
@@ -617,7 +667,7 @@ def is_ex_yu_content(orig_lang="", countries=None, *texts):
 def contains_hentai_or_adult(*texts, genre_ids=None):
     blob = " ".join(str(t) for t in texts if t).lower()
     if genre_ids and (set(genre_ids) & NON_ADULT_GENRE_OVERRIDE_IDS):
-        if not re.search(r"\b(?:hentai|xxx|porn|porno|pornography|softcore|hardcore|nsfw|la putiza|putiza|jotos|maricones|chichifos)\b", blob):
+        if not re.search(r"\b(?:hentai|xxx|porn|porno|pornography|softcore|hardcore|nsfw|la putiza|putiza|jotos|maricones|chichifos|analife|puss bucket)\b", blob):
             return False
     return any(kw in blob for kw in HENTAI_AND_ADULT_KEYWORDS)
 
@@ -919,11 +969,19 @@ def determine_primary_genres(
         sub_genre = "Disney i Pixar klasici" if is_disney_or_pixar else "Animirani filmovi"
         return ["Animirani klasici", sub_genre]
 
+    g_set = set(genre_ids or [])
+    skip_scifi = (
+        99 in g_set
+        or (18 in g_set and 10749 in g_set and not (g_set & {28, 12, 27}))
+    )
+
     mapped_ordered = []
     if ex_yu_flag:
         mapped_ordered.append("Ex-Yu filmovi")
 
     for gid in genre_ids:
+        if gid == 878 and skip_scifi:
+            continue
         g_name = TMDB_MOVIE_GENRE_MAP.get(gid)
         if g_name and g_name not in mapped_ordered:
             mapped_ordered.append(g_name)
@@ -1283,6 +1341,7 @@ def get_tmdb_movie_details(tmdb_id):
         "poster_path": data.get("poster_path") or "",
         "backdrop_path": data.get("backdrop_path") or "",
         "vote_average": float(data.get("vote_average") or 0.0),
+        "vote_count": int(data.get("vote_count") or 0),
         "popularity": float(data.get("popularity") or 10.0),
         "directors": directors,
         "all_crew": all_crew,
