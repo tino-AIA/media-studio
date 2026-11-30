@@ -253,9 +253,9 @@ fun PlayerScreen(
             .setAllocator(DefaultAllocator(true, 128 * 1024))
             .setBufferDurationsMs(
                 45_000,  // minBufferMs: drži barem 45s unaprijed
-                120_000, // maxBufferMs: puni do 2 minute unaprijed
-                3_500,   // bufferForPlaybackMs: kreni tek kad skupi 3.5s stabilnog videa
-                6_000    // bufferForPlaybackAfterRebufferMs: nakon zastoja napuni 6s prije nastavka
+                120_000, // maxBufferMs: puni do 2 minute unaprijed u pozadini
+                1_500,   // bufferForPlaybackMs: kreni odmah čim skupi 1.5s videa (brz start!)
+                4_000    // bufferForPlaybackAfterRebufferMs: nakon zastoja napuni 4s prije nastavka
             )
             .setTargetBufferBytes(96 * 1024 * 1024) // 96 MB RAM ring-buffer za 2-6 GB fajlove
             .setBackBuffer(15_000, true)
@@ -426,7 +426,7 @@ fun PlayerScreen(
 
     LaunchedEffect(activeStreamUrl, streamAttemptToken) {
         if (activeStreamUrl.isBlank()) return@LaunchedEffect
-        delay(16_000L)
+        delay(12_000L)
         if (duration <= 0L && exoPlayer.playWhenReady && !exhaustedAllFallbacks) {
             switchToFallbackStream("Sporo pokretanje")
         }
@@ -1501,18 +1501,24 @@ fun PlayerScreen(
                                 label = version.label,
                                 isSelected = isSelected,
                                 onClick = {
-                                    val savedPos = exoPlayer.currentPosition
+                                    val savedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                                     selectedVersion = version
                                     activeStreamUrl = version.url
                                     detectedSizeBytes = version.sizeBytes
                                     detectedHeight = version.height
                                     detectedWidth = version.width
                                     detectedVideoFps = 0f
+                                    duration = 0L
+                                    isBuffering = true
+                                    playbackErrorMessage = ""
+                                    triedAlternativeUrls = emptySet()
                                     midStreamRetryCount = 0
                                     stallCountForCurrentStream = 0
                                     exhaustedAllFallbacks = false
                                     fallbackAttemptsUsed = 0
                                     streamAttemptToken++
+                                    quickHudMessage = "⏳ Učitavam: ${version.label}"
+                                    quickHudTick++
                                     startStreamDirect(version.url, savedPos)
                                     showQualityDialog = false
                                 }
