@@ -187,6 +187,35 @@ ROCK_METAL_RE = re.compile(
 _REJECTED_BUFFER = []
 
 
+def sync_discovered_uploaders_to_supabase(uploader_emails):
+    """Trajno sprema sve novootkrivene uploadere u Supabase tablicu trusted_uploaders."""
+    clean_emails = sorted({
+        str(e).strip().lower()
+        for e in (uploader_emails or [])
+        if e and "@" in str(e)
+    })
+    if not clean_emails or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return 0
+    try:
+        r = _HTTP_SESSION.post(
+            f"{SUPABASE_URL}/rest/v1/trusted_uploaders",
+            params={"on_conflict": "email"},
+            headers={
+                "apikey": SUPABASE_SERVICE_KEY,
+                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                "Content-Type": "application/json",
+                "Prefer": "resolution=ignore-duplicates,return=minimal",
+            },
+            json=[{"email": em} for em in clean_emails],
+            timeout=(5, 20),
+        )
+        if r.status_code in (200, 201, 204):
+            return len(clean_emails)
+    except Exception:
+        pass
+    return 0
+
+
 def classify_concert_route(details, arch_md, ident, filename, raw_title):
     """Prepoznaje koncerte i vraća ('concert', ['Rock i Metal' | 'Pop glazba' | 'Klasika i Jazz'])."""
     g_ids = set(details.get("genre_ids") or [])
@@ -300,7 +329,6 @@ def load_miner_checkpoint():
                             "mined_uploaders": list(data.get("mined_uploaders") or []),
                             "queued_uploaders": list(data.get("queued_uploaders") or []),
                         }
-                    # Nasljeđujemo listu uploadera iz v1, ali mjesece ponovno prolazimo za multi-movie pakete + data
                     return {
                         "completed_months": [],
                         "completed_film_years": [],
@@ -510,10 +538,6 @@ def choose_streamable_video_file(videos):
 
 
 def group_multi_movie_files(videos):
-    """
-    Grupira video datoteke unutar multi-movie paketa po normaliziranom imenu/godini,
-    kako bi se za svaki film u paketu odabrala najbolja verzija (.mp4 ili najviši Q).
-    """
     valid_sized = [
         v for v in videos
         if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB
@@ -608,7 +632,6 @@ def mine_hidden_hd_movies():
         "checkpoint:tmdb_first_miner",
     })
 
-    # Pratimo sve postojeće aktivne verzije po tmdb_id i već spremljene stream_url-ove
     tmdb_versions = {}
     existing_stream_urls = set()
     for r in all_movie_rows:
@@ -732,7 +755,6 @@ def mine_hidden_hd_movies():
     discovered_gold_uploaders = []
 
     def process_single_video_file(ident, doc, arch_md, raw_title, best, sibling_videos, is_multi_package, active_deadline):
-        """Obrađuje jedan film (bilo iz pojedinačnog uploada ili kao 1 datoteku iz multi-movie paketa)."""
         if time.monotonic() > active_deadline:
             return False
 
@@ -886,11 +908,11 @@ def mine_hidden_hd_movies():
             upl = doc.get("uploader") or arch_md.get("uploader") or ""
             if isinstance(upl, list):
                 upl = upl[0]
-            upl = str(upl).strip()
-            if upl and float(best.get("size_mb") or 0) >= 800 and upl not in mined_uploaders:
+            upl = str(upl).strip().lower()
+            if upl and "@" in upl and float(best.get("size_mb") or 0) >= 800:
                 if upl not in discovered_gold_uploaders:
                     discovered_gold_uploaders.append(upl)
-                if upl not in queued_uploaders:
+                if upl not in mined_uploaders and upl not in queued_uploaders:
                     queued_uploaders.append(upl)
 
         if replaced_arch_id:
@@ -1007,7 +1029,6 @@ def mine_hidden_hd_movies():
                 mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
 
-        # MULTI-MOVIE PAKET (2 do 80 različitih filmova unutar istog Archive.org itema!)
         if len(grouped_movies) >= 2:
             for best_vid, sibling_grp in grouped_movies:
                 if time.monotonic() > active_deadline:
@@ -1026,7 +1047,6 @@ def mine_hidden_hd_movies():
                 mark_rejected(ident, f"[MULTI-PKG {len(grouped_movies)}] {raw_title}", 0, existing_archive_ids)
             return
 
-        # POJEDINAČNI FILM (1 film u itemu)
         if ident in existing_archive_ids:
             return
 
@@ -1082,7 +1102,13 @@ def mine_hidden_hd_movies():
 
     run_candidate_pool(cand_list, monthly_deadline_ts)
 
-    # Korak 3/3: Praćenje profila uploadera (movies + data)
+    # Automatski upis svih novootkrivenih uploadera u Supabase tablicu trusted_uploaders
+    all_found_uploaders = list(dict.fromkeys(discovered_gold_uploaders + queued_uploaders))
+    saved_upl_cnt = sync_discovered_uploaders_to_supabase(all_found_uploaders)
+    if saved_upl_cnt > 0:
+        print(f"  ✓ Spremljeno/sinkronizirano {saved_upl_cnt} uploadera u Supabase tablicu 'trusted_uploaders'.", flush=True)
+
+    # Korak 3/3: Praćenje profila uploadera (ravnomjerno po svakom profilu + ostatak odrađuje mine_trusted_uploaders.py)
     target_upls = []
     for u in discovered_gold_uploaders + queued_uploaders:
         if u and u not in mined_uploaders and u not in target_upls:
@@ -1092,7 +1118,7 @@ def mine_hidden_hd_movies():
 
     if target_upls and time.monotonic() < deadline_ts - 90:
         print(f"3/3 Praćenje profila {len(target_upls)} BluRay/HD uploadera: {', '.join(target_upls)}...", flush=True)
-        uploader_docs = {}
+        per_uploader_lists = []
         for upl in target_upls:
             if time.monotonic() > deadline_ts - 180:
                 break
@@ -1104,22 +1130,40 @@ def mine_hidden_hd_movies():
                 f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *]'
             )
-            before_u = len(uploader_docs)
+            single_upl_docs = {}
             collect_all_pages_for_query(
                 uq,
-                max_pages=20,
+                max_pages=50,
                 existing_archive_ids=existing_archive_ids,
-                candidate_docs=uploader_docs,
+                candidate_docs=single_upl_docs,
                 deadline_ts=deadline_ts - 150,
             )
-            print(f"  · Uploader '{upl}': +{len(uploader_docs) - before_u} stavki s profila.", flush=True)
-
-        if uploader_docs:
-            upl_list = sorted(
-                uploader_docs.values(),
+            sorted_single = sorted(
+                single_upl_docs.values(),
                 key=lambda d: float(d.get("downloads") or 0),
                 reverse=True,
-            )[:600]
+            )[:120]
+            per_uploader_lists.append(sorted_single)
+            print(f"  · Uploader '{upl}': +{len(single_upl_docs)} stavki na profilu (uzorak za brzi prolaz: {len(sorted_single)}).", flush=True)
+
+        # Round-robin spajanje tako da svaki uploader dobije jednaku priliku prije isteka vremena
+        upl_list = []
+        seen_upl_idents = set()
+        max_len = max((len(lst) for lst in per_uploader_lists), default=0)
+        for idx in range(max_len):
+            for lst in per_uploader_lists:
+                if idx < len(lst):
+                    d_item = lst[idx]
+                    d_id = d_item.get("identifier") or ""
+                    if d_id and d_id not in seen_upl_idents:
+                        seen_upl_idents.add(d_id)
+                        upl_list.append(d_item)
+                if len(upl_list) >= 1000:
+                    break
+            if len(upl_list) >= 1000:
+                break
+
+        if upl_list:
             print(f"  Dubinska inspekcija {len(upl_list)} stavki s profila uploadera...", flush=True)
             run_candidate_pool(upl_list, deadline_ts - 30)
 
