@@ -118,7 +118,8 @@ BLOCKED_LGBT_RE = re.compile(
     r"boy[\s._-]*love|yaoi|bara|twinks?|bareback\w*|pat[\s._-]*rocco|mondo[\s._-]*rocco|"
     r"bruce[\s._-]*labruce|tom[\s._-]*of[\s._-]*finland|bel[\s._-]*ami|corbin[\s._-]*fisher|"
     r"sean[\s._-]*cody|cockyboys|lucas[\s._-]*entertainment|falcon[\s._-]*studios|"
-    r"titan[\s._-]*men|raging[\s._-]*stallion|kristen[\s._-]*bjorn|cazzo[\s._-]*film|istospoln\w*)\b)"
+    r"titan[\s._-]*men|raging[\s._-]*stallion|kristen[\s._-]*bjorn|cazzo[\s._-]*film|istospoln\w*|"
+    r"la[\s._-]*putiza|putiza|jotos|maricones|chichifos)\b)"
 )
 
 BLOCKED_NON_MOVIE_COMPILATION_RE = re.compile(
@@ -181,8 +182,10 @@ JUNK_NOISE_RE = re.compile(
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|olympic|championship|"
     r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|"
     r"clipchamp|legendary[\s._-]+entrance|opening[\s._-]+scene|ending[\s._-]+scene|fight[\s._-]+scene|best[\s._-]+scenes?|movie[\s._-]+clip|"
+    r"thomas[\s._-]*(?:&|and)[\s._-]*friends|the[\s._-]+wiggles|sesame[\s._-]+street|elmo'?s[\s._-]+potty[\s._-]+time|"
     r"wrestling|stardom|tjpw|seadlinnng|oz\s+academy|marvelous\s+10th|"
     r"formula\s*1|grand\s+prix|motogp|nascar|super\s+bowl|world\s+cup|uefa|fifa|highlights|full\s+race|full\s+match)\b|"
+    r"дискуссионный\s+клуб|телепередача|выпуск|прямой\s+эфир|"
     r"tour\s+de\s+france|giro\s+d['\s]?italia|making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
 )
 GENERIC_STEM_RE = re.compile(
@@ -216,7 +219,7 @@ CLASSICAL_JAZZ_RE = re.compile(
 )
 ROCK_METAL_RE = re.compile(
     r"(?i)\b(?:rock|metal|heavy\s+metal|thrash|death\s+metal|black\s+metal|punk|hardcore|grunge|alternative|"
-    r"indie\s+rock|prog\s+rock|psychedelic|gwar|metallica|iron\s+maiden|megadeth|slayer|anthrax|pantera|"
+    r"indie\s+rock|prog\s+rock|psychedelic|gwar|horse\s+the\s+band|metallica|iron\s+maiden|megadeth|slayer|anthrax|pantera|"
     r"slipknot|korn|system\s+of\s+a\s+down|tool|rammstein|ac/?dc|led\s+zeppelin|pink\s+floyd|queen|"
     r"rolling\s+stones|the\s+who|black\s+sabbath|deep\s+purple|judas\s+priest|motorhead|motörhead|"
     r"nirvana|pearl\s+jam|soundgarden|foo\s+fighters|red\s+hot\s+chili|green\s+day|blink[\s._-]*182|"
@@ -571,7 +574,7 @@ def search_tmdb_by_filename_title(title_candidates, parsed_y):
                 n2 = normalize_for_exact_title_compare(h_hr)
                 exact = 1 if (cand_norms and (n1 in cand_norms or n2 in cand_norms)) else 0
                 votes = int(hit.get("vote_count") or 0)
-                if exact == 0 and votes < 20:
+                if exact == 0 and votes < 25:
                     continue
                 ydiff = abs(hy - parsed_y) if (parsed_y > 0 and hy > 0) else 1
                 score = (exact, 1 if votes >= 15 else 0, -ydiff, votes, float(hit.get("popularity") or 0.0))
