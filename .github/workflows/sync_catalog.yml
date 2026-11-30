@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Što sinkronizirati (all, authors, franchises, mine_franchises, mine_tmdb, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers)'
+        description: 'Što sinkronizirati (all, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers)'
         required: true
         default: 'all'
         type: choice
@@ -16,6 +16,7 @@ on:
           - franchises
           - mine_franchises
           - mine_tmdb
+          - unpack_packages
           - fix_cartoon_mixups
           - movies
           - hidden_hd_movies
@@ -119,6 +120,26 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/mine_top_tmdb.py
 
+  unpack-existing-packages:
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'unpack_packages'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Unpack Multi-Movie Packages in Catalog
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -u scripts/unpack_existing_packages.py
+
   mine-adult-movies:
     if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'adult_movies'))
     runs-on: ubuntu-latest
@@ -206,7 +227,7 @@ jobs:
         run: python scripts/sync_concerts.py
 
   mine-franchises:
-    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first]
+    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages]
     if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_franchises')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -227,7 +248,7 @@ jobs:
         run: python -u scripts/mine_franchises.py
 
   sync-authors:
-    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, mine-adult-movies, sync-series-cartoons, sync-concerts]
+    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts]
     if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'authors')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -248,7 +269,7 @@ jobs:
         run: python scripts/sync_authors.py
 
   sync-franchises:
-    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, mine-adult-movies, sync-series-cartoons, sync-concerts, mine-franchises]
+    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts, mine-franchises]
     if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'franchises')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -430,7 +451,7 @@ jobs:
 
   keep-repo-alive:
     if: always()
-    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers]
+    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
