@@ -9,6 +9,7 @@ from urllib.parse import unquote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mine_hidden_hd_movies import (
+    EPISODE_MARKER_RE,
     EXPLICIT_DUB_RE,
     JUNK_NOISE_RE,
     MAX_HD_FILE_SIZE_MB,
@@ -19,7 +20,6 @@ from mine_hidden_hd_movies import (
     NARRATIVE_GENRE_IDS,
     PART1_MARKER_RE,
     PART2_ONLY_RE,
-    EPISODE_MARKER_RE,
     _HTTP_SESSION,
     choose_streamable_video_file,
     classify_concert_route,
@@ -62,51 +62,59 @@ MAX_ITEMS_PER_RUN = 3000
 mem_lock = threading.RLock()
 
 
+def _supabase_headers(prefer=""):
+    headers = {
+        "apikey": SUPABASE_SERVICE_KEY,
+        "Content-Type": "application/json",
+    }
+    if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
+
+
 def fetch_trusted_uploaders(limit=250):
     """Dohvaća aktivne uploadere iz Supabase tablice trusted_uploaders (najprije neskenirane)."""
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        print("  ! Nedostaje SUPABASE_URL ili SUPABASE_SERVICE_KEY.", flush=True)
         return []
     try:
         r = _HTTP_SESSION.get(
             f"{SUPABASE_URL}/rest/v1/trusted_uploaders",
             params={
-                "select": "id,email,total_items_seen,valid_movies_found,last_mined_at",
-                "is_active": "eq.true",
+                "select": "id,email,total_items_seen,valid_movies_found,is_active,last_mined_at",
+                "or": "(is_active.eq.true,is_active.is.null)",
                 "order": "last_mined_at.asc.nullsfirst,total_items_seen.desc",
                 "limit": limit,
             },
-            headers={
-                "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-            },
+            headers=_supabase_headers(),
             timeout=(5, 25),
         )
         if r.status_code == 200:
             return r.json() or []
+        print(f"  ! Supabase odgovor ({r.status_code}): {r.text[:250]}", flush=True)
     except Exception as exc:
         print(f"  ! Greška dohvaćanja trusted_uploaders: {exc}", flush=True)
     return []
 
 
-def update_trusted_uploader_stats(row_id, total_seen, added_valid):
+def update_trusted_uploader_stats(row_id, total_seen, added_valid, mark_mined=True):
     if not row_id or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    payload = {
+        "total_items_seen": int(total_seen),
+        "valid_movies_found": int(added_valid),
+        "is_active": True,
+    }
+    if mark_mined:
+        payload["last_mined_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     try:
         _HTTP_SESSION.patch(
             f"{SUPABASE_URL}/rest/v1/trusted_uploaders",
             params={"id": f"eq.{row_id}"},
-            headers={
-                "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-                "Content-Type": "application/json",
-                "Prefer": "return=minimal",
-            },
-            json={
-                "total_items_seen": int(total_seen),
-                "valid_movies_found": int(added_valid),
-                "last_mined_at": now_iso,
-            },
+            headers=_supabase_headers(prefer="return=minimal"),
+            json=payload,
             timeout=(5, 20),
         )
     except Exception:
@@ -558,26 +566,14 @@ def mine_trusted_uploaders():
 
         new_total_seen = max(prev_seen, total_on_profile)
         new_valid_found = prev_valid + uploader_hits[0]
+        update_trusted_uploader_stats(
+            u_id,
+            new_total_seen,
+            new_valid_found,
+            mark_mined=completed_full_inspection,
+        )
         if completed_full_inspection:
-            update_trusted_uploader_stats(u_id, new_total_seen, new_valid_found)
             processed_uploaders_cnt += 1
-        elif uploader_hits[0] > 0:
-            # Spremamo nove pogotke u bazu, ali ostavljamo last_mined_at nepromijenjen da sljedeći run nastavi ostatak profila
-            try:
-                _HTTP_SESSION.patch(
-                    f"{SUPABASE_URL}/rest/v1/trusted_uploaders",
-                    params={"id": f"eq.{u_id}"},
-                    headers={
-                        "apikey": SUPABASE_SERVICE_KEY,
-                        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-                        "Content-Type": "application/json",
-                        "Prefer": "return=minimal",
-                    },
-                    json={"total_items_seen": new_total_seen, "valid_movies_found": new_valid_found},
-                    timeout=(5, 20),
-                )
-            except Exception:
-                pass
 
     flush_rejected(force=True)
     elapsed = (time.monotonic() - start_ts) / 60.0
