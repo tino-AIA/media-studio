@@ -2028,13 +2028,41 @@ private suspend fun loadAllMovieVersions(
         }
     }
 
+    val isShortCartoonItem = sbItem?.genres?.any {
+        it.equals("Disney kratki crtići", ignoreCase = true) ||
+            it.equals("Klasični crtići", ignoreCase = true) ||
+            it.equals("Ex-Yu crtići", ignoreCase = true)
+    } == true || (sbItem != null && sbItem.tmdbRuntime in 1..44) || (expectedRuntimeMins in 1..44)
+
+    val currentFileStemTitle = if (currentUrl.contains("archive.org/download/")) {
+        cleanMovieTitleForSubtitleSearch(
+            try {
+                URLDecoder.decode(currentUrl.substringAfterLast("/").substringBeforeLast("."), "UTF-8")
+            } catch (_: Exception) {
+                currentUrl.substringAfterLast("/").substringBeforeLast(".")
+            }
+        )
+    } else {
+        ""
+    }
+
     val cleanLocalized = cleanMovieTitleForSubtitleSearch(
-        if (episodeCtx.isSeries) episodeCtx.seriesTitle else movieTitle
+        if (episodeCtx.isSeries) {
+            episodeCtx.seriesTitle
+        } else if (isShortCartoonItem && currentFileStemTitle.length >= 3) {
+            currentFileStemTitle
+        } else {
+            movieTitle
+        }
     )
     val translatedEn = translateTitleToEnglish(cleanLocalized)
-    val targetMovieWords = normalizeTitleWordsForMatch(translatedEn.ifBlank { cleanLocalized })
-    val isAuthorOrMultiCollection = Regex("(?i)\\b(filmography|complete\\s+films|collection|anthology|trilogy|quadrilogy|pack|boxset|box\\s*set)\\b")
-        .containsMatchIn(cleanArchiveId)
+    val targetMovieWords = normalizeTitleWordsForMatch(
+        if (isShortCartoonItem && currentFileStemTitle.length >= 3) currentFileStemTitle
+        else translatedEn.ifBlank { cleanLocalized }
+    )
+    val isAuthorOrMultiCollection = Regex(
+        "(?i)\\b(filmography|complete\\s+films|collection|anthology|trilogy|quadrilogy|pack|boxset|box\\s*set|cartoons|shorts|volumes)\\b"
+    ).containsMatchIn("$cleanArchiveId $movieTitle")
     var detectedMultiMovieBundle = isAuthorOrMultiCollection
 
     if (cleanArchiveId.isNotBlank() && !cleanArchiveId.startsWith("http") && !cleanArchiveId.startsWith("tmdb-tv-")) {
@@ -2043,13 +2071,15 @@ private suspend fun loadAllMovieVersions(
             val md = metaJson.optJSONObject("metadata")
             val itemMetaTitle = md?.opt("title")?.toString().orEmpty()
             val itemIsCollection = isAuthorOrMultiCollection ||
-                Regex("(?i)\\b(filmography|complete\\s+films|collection|anthology|trilogy|quadrilogy|pack|boxset|box\\s*set)\\b").containsMatchIn(itemMetaTitle)
+                Regex("(?i)\\b(filmography|complete\\s+films|collection|anthology|trilogy|quadrilogy|pack|boxset|box\\s*set|cartoons|shorts|volumes)\\b")
+                    .containsMatchIn(itemMetaTitle)
             val itemLangBlob = "$cleanArchiveId $itemMetaTitle ${md?.opt("language")?.toString().orEmpty()}"
 
             val files = metaJson.optJSONArray("files")
             if (files != null) {
                 var maxItemRuntimeSecs = detectedPrimaryRuntimeSecs
                 val distinctFeatureStems = mutableSetOf<String>()
+                val minBundleFileBytes = if (isShortCartoonItem) 20_000_000L else 250_000_000L
                 for (i in 0 until files.length()) {
                     val f = files.optJSONObject(i) ?: continue
                     val name = f.optString("name")
@@ -2057,7 +2087,7 @@ private suspend fun loadAllMovieVersions(
                     if (!lower.endsWith(".mp4") && !lower.endsWith(".mkv") && !lower.endsWith(".avi")) continue
                     if (UNWANTED_CLIP_REGEX.containsMatchIn(lower)) continue
                     val sizeB = f.optString("size").toLongOrNull() ?: 0L
-                    if (sizeB >= 250_000_000L) {
+                    if (sizeB >= minBundleFileBytes) {
                         val stem = lower.substringAfterLast("/").substringBeforeLast(".")
                             .replace(Regex("(?i)\\.(ia|1080p|720p|480p|x264|x265|bluray|webrip|dvdrip).*$"), "")
                             .trim()
@@ -2073,7 +2103,7 @@ private suspend fun loadAllMovieVersions(
                 if (maxItemRuntimeSecs > detectedPrimaryRuntimeSecs) {
                     detectedPrimaryRuntimeSecs = maxItemRuntimeSecs
                 }
-                val minFeatureSecs = if (!episodeCtx.isSeries && maxItemRuntimeSecs >= 3600) {
+                val minFeatureSecs = if (!episodeCtx.isSeries && !isShortCartoonItem && maxItemRuntimeSecs >= 3600) {
                     (maxItemRuntimeSecs * 0.60).toInt().coerceAtLeast(2700)
                 } else {
                     0
@@ -2087,7 +2117,7 @@ private suspend fun loadAllMovieVersions(
                     if (UNWANTED_CLIP_REGEX.containsMatchIn(lower)) continue
 
                     val sizeBytes = f.optString("size").toLongOrNull() ?: 0L
-                    if (sizeBytes < 25_000_000L) continue
+                    if (sizeBytes < (if (isShortCartoonItem) 10_000_000L else 25_000_000L)) continue
 
                     val encoded = name.split("/").joinToString("/") { part ->
                         URLEncoder.encode(part, "UTF-8").replace("+", "%20")
@@ -2220,7 +2250,7 @@ private suspend fun loadAllMovieVersions(
                                 if (!afName.endsWith(".mp4") && !afName.endsWith(".mkv")) continue
                                 if (UNWANTED_CLIP_REGEX.containsMatchIn(afName)) continue
                                 val afSize = af.optString("size").toLongOrNull() ?: 0L
-                                if (afSize < (if (episodeCtx.isSeries) 80_000_000L else 200_000_000L)) continue
+                                if (afSize < (if (episodeCtx.isSeries) 80_000_000L else if (isShortCartoonItem) 15_000_000L else 200_000_000L)) continue
 
                                 val fileYear = Regex("(19\\d{2}|20\\d{2})").find(rawName)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                                 if (targetYear > 0 && fileYear > 0 && abs(fileYear - targetYear) > 5) {
