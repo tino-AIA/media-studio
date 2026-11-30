@@ -52,6 +52,7 @@ from sync_common import (
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
     clean_filename_to_title,
+    compute_hollywood_popularity_score,
     compute_true_quality_score,
     contains_blocked_regional_or_arabic,
     contains_hentai_or_adult,
@@ -119,7 +120,7 @@ BLOCKED_LGBT_RE = re.compile(
     r"bruce[\s._-]*labruce|tom[\s._-]*of[\s._-]*finland|bel[\s._-]*ami|corbin[\s._-]*fisher|"
     r"sean[\s._-]*cody|cockyboys|lucas[\s._-]*entertainment|falcon[\s._-]*studios|"
     r"titan[\s._-]*men|raging[\s._-]*stallion|kristen[\s._-]*bjorn|cazzo[\s._-]*film|istospoln\w*|"
-    r"la[\s._-]*putiza|putiza|jotos|maricones|chichifos)\b)"
+    r"la[\s._-]*putiza|putiza|jotos|maricones|chichifos|analife|puss[\s._-]*bucket)\b)"
 )
 
 BLOCKED_NON_MOVIE_COMPILATION_RE = re.compile(
@@ -183,6 +184,7 @@ JUNK_NOISE_RE = re.compile(
     r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|"
     r"clipchamp|legendary[\s._-]+entrance|opening[\s._-]+scene|ending[\s._-]+scene|fight[\s._-]+scene|best[\s._-]+scenes?|movie[\s._-]+clip|"
     r"thomas[\s._-]*(?:&|and)[\s._-]*friends|the[\s._-]+wiggles|sesame[\s._-]+street|elmo'?s[\s._-]+potty[\s._-]+time|"
+    r"tv[\s._-]+burp|benny[\s._-]+hill|smeg[\s._-]+outs|smeg[\s._-]+ups|outtakes|gag[\s._-]+reel|"
     r"wrestling|stardom|tjpw|seadlinnng|oz\s+academy|marvelous\s+10th|"
     r"formula\s*1|grand\s+prix|motogp|nascar|super\s+bowl|world\s+cup|uefa|fifa|highlights|full\s+race|full\s+match)\b|"
     r"дискуссионный\s+клуб|телепередача|выпуск|прямой\s+эфир|"
@@ -295,7 +297,8 @@ def classify_concert_route(details, arch_md, ident, filename, raw_title):
     elif 10402 in g_ids and re.search(
         r"(?i)\b(?:beatles|the\s+beatles|john\s+lennon|paul\s+mccartney|george\s+harrison|ringo\s+starr|"
         r"elvis\s+presley|michael\s+jackson|prince|madonna|david\s+bowie|bob\s+dylan|rolling\s+stones|"
-        r"pink\s+floyd|queen|led\s+zeppelin|abba|bee\s+gees|spice\s+girls|one\s+direction|bts)\b",
+        r"pink\s+floyd|queen|led\s+zeppelin|abba|bee\s+gees|spice\s+girls|one\s+direction|bts|"
+        r"weird\s+al\s+yankovic)\b",
         blob,
     ):
         is_concert = True
@@ -1096,7 +1099,7 @@ def mine_hidden_hd_movies():
         if not verify_stream_url_playable(best["stream_url"]):
             return False
 
-        pop_score = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (q_score * 10.0)
+        pop_score = compute_hollywood_popularity_score(details, rel_year, q_score)
         norm_t = normalize_for_exact_title_compare(details["hr_title"])
         ty_key = (norm_t, rel_year)
         replaced_arch_id = None
@@ -1190,7 +1193,7 @@ def mine_hidden_hd_movies():
                 mp4_alt = pick_best_mp4_alternative(sibling_videos, exclude_url=best["stream_url"])
                 if mp4_alt and mp4_alt.get("stream_url") and f"{save_archive_id},mp4" not in existing_archive_ids:
                     alt_q = mp4_alt.get("quality_score") or max(10, q_score - 5)
-                    alt_pop = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (alt_q * 10.0)
+                    alt_pop = compute_hollywood_popularity_score(details, rel_year, alt_q)
                     with mem_lock:
                         existing_archive_ids.add(f"{save_archive_id},mp4")
                         existing_stream_urls.add(mp4_alt["stream_url"])
