@@ -1,6 +1,7 @@
 package com.example.mediastudio.ui.screens
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -42,7 +43,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -90,6 +95,55 @@ private val UNWANTED_CLIP_REGEX = Regex(
         "a[\\s._-]*look[\\s._-]*back|charlie[\\s._-]*rose|gag[\\s._-]*reel|scorsese[\\s._-]*on[\\s._-]*scorsese|" +
         "crossing[\\s._-]*criminal|stills[\\s._-]*with[\\s._-]*score)"
 )
+
+@UnstableApi
+private object StreamDiskCacheHolder {
+    @Volatile
+    private var instance: SimpleCache? = null
+
+    fun get(context: Context): SimpleCache {
+        return instance ?: synchronized(this) {
+            instance ?: run {
+                val appCtx = context.applicationContext
+                val cacheDir = File(appCtx.cacheDir, "exo_hd_stream_cache")
+                val evictor = LeastRecentlyUsedCacheEvictor(350L * 1024L * 1024L) // 350 MB disk buffer
+                val dbProvider = StandaloneDatabaseProvider(appCtx)
+                SimpleCache(cacheDir, evictor, dbProvider).also { instance = it }
+            }
+        }
+    }
+}
+
+private suspend fun resolveDirectArchiveCdnUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
+    val httpsUrl = if (rawUrl.startsWith("http://archive.org/")) {
+        "https://" + rawUrl.removePrefix("http://")
+    } else {
+        rawUrl
+    }
+    if (!httpsUrl.contains("archive.org/download/")) return@withContext httpsUrl
+
+    var current = httpsUrl
+    try {
+        repeat(4) {
+            val conn = URL(current).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "HEAD"
+            conn.setRequestProperty("User-Agent", STREAM_USER_AGENT)
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            val code = conn.responseCode
+            val loc = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (code in 300..399 && !loc.isNullOrBlank()) {
+                current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+            } else {
+                return@withContext current
+            }
+        }
+    } catch (_: Exception) {
+    }
+    current
+}
 
 data class SrtCue(
     val startMs: Long,
@@ -192,29 +246,34 @@ fun PlayerScreen(
 
     val exoPlayer = remember {
         val loadControl = DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, 64 * 1024))
+            .setAllocator(DefaultAllocator(true, 128 * 1024))
             .setBufferDurationsMs(
-                22_000,
-                50_000,
-                1_500,
-                3_000
+                45_000,  // minBufferMs: drži barem 45s unaprijed
+                120_000, // maxBufferMs: puni do 2 minute unaprijed
+                3_500,   // bufferForPlaybackMs: kreni tek kad skupi 3.5s stabilnog videa
+                6_000    // bufferForPlaybackAfterRebufferMs: nakon zastoja napuni 6s prije nastavka
             )
-            .setTargetBufferBytes(28 * 1024 * 1024)
-            .setBackBuffer(8_000, true)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setTargetBufferBytes(96 * 1024 * 1024) // 96 MB RAM ring-buffer za 2-6 GB fajlove
+            .setBackBuffer(15_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(STREAM_USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(22_000)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(35_000)
             .setDefaultRequestProperties(
                 mapOf(
                     "Accept-Encoding" to "identity",
                     "Connection" to "keep-alive"
                 )
             )
+
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(StreamDiskCacheHolder.get(context))
+            .setUpstreamDataSourceFactory(httpDataSourceFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -228,8 +287,8 @@ fun PlayerScreen(
         val player = ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(httpDataSourceFactory)
-                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(3))
+                DefaultMediaSourceFactory(cacheDataSourceFactory)
+                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
             )
             .build()
 
@@ -244,14 +303,12 @@ fun PlayerScreen(
     }
 
     fun startStreamDirect(remoteUrl: String, startPositionMs: Long) {
-        val safeHttpsUrl = if (remoteUrl.startsWith("http://archive.org/")) {
-            "https://" + remoteUrl.removePrefix("http://")
-        } else {
-            remoteUrl
+        coroutineScope.launch {
+            val resolvedCdnUrl = resolveDirectArchiveCdnUrl(remoteUrl)
+            exoPlayer.setMediaItem(MediaItem.fromUri(resolvedCdnUrl), startPositionMs)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
         }
-        exoPlayer.setMediaItem(MediaItem.fromUri(safeHttpsUrl), startPositionMs)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
     }
 
     fun switchToFallbackStream(reasonLabel: String) {
@@ -301,10 +358,18 @@ fun PlayerScreen(
                 pool.filter { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) &&
                         opt.url !in triedAlternativeUrls &&
-                        (opt.sizeBytes in 1L..1_450_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
+                        (opt.sizeBytes in 1L..1_600_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
                 }
             } else {
                 emptyList()
+            }
+
+            // Kod zastoja teškog fajla prebacujemo samo ako stvarno postoji lakša kopija; inače nastavljamo puniti postojeći stream!
+            if (reasonLabel.contains("Zastoj", ignoreCase = true) && lighterCandidates.isEmpty()) {
+                fallbackAttemptsUsed--
+                quickHudMessage = "⏳ Puni se međuspremnik (velika datoteka)..."
+                quickHudTick++
+                return@launch
             }
 
             val candidate = audioSafeCandidates.firstOrNull()?.url
@@ -345,7 +410,7 @@ fun PlayerScreen(
 
     LaunchedEffect(activeStreamUrl, streamAttemptToken) {
         if (activeStreamUrl.isBlank()) return@LaunchedEffect
-        delay(10_000L)
+        delay(16_000L)
         if (duration <= 0L && exoPlayer.playWhenReady && !exhaustedAllFallbacks) {
             switchToFallbackStream("Sporo pokretanje")
         }
@@ -353,12 +418,19 @@ fun PlayerScreen(
 
     LaunchedEffect(isBuffering, isPlaying, activeStreamUrl, streamAttemptToken) {
         if (isBuffering && isPlaying && duration > 0L && activeStreamUrl.isNotBlank() && !exhaustedAllFallbacks) {
-            delay(5_000L)
+            delay(8_500L)
             if (isBuffering && isPlaying && !exhaustedAllFallbacks) {
                 stallCountForCurrentStream++
-                val isHeavyFile = detectedSizeBytes > 1_350_000_000L || detectedHeight >= 1080
-                if (isHeavyFile || stallCountForCurrentStream >= 2) {
+                val hasLighterOption = availableVersions.any { opt ->
+                    !urlsMatchArchiveFile(opt.url, activeStreamUrl) &&
+                        opt.url !in triedAlternativeUrls &&
+                        (opt.sizeBytes in 1L..1_600_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
+                }
+                if (hasLighterOption && stallCountForCurrentStream >= 2) {
                     switchToFallbackStream("Zastoj Full HD toka")
+                } else if (stallCountForCurrentStream == 1) {
+                    quickHudMessage = "⏳ Punjenje video spremnika..."
+                    quickHudTick++
                 }
             }
         }
@@ -516,8 +588,8 @@ fun PlayerScreen(
                 }
                 val bestOption = discoveredVersions.first()
                 val currentRank = currentMatched?.languageRank ?: classifyVersionLanguageRank("$cleanArchiveId $activeStreamUrl")
-                val currentIsHeavy = (currentMatched?.sizeBytes ?: 0L) > 1_650_000_000L &&
-                    bestOption.sizeBytes in 250_000_000L..1_450_000_000L &&
+                val currentIsHeavy = (currentMatched?.sizeBytes ?: 0L) > 1_850_000_000L &&
+                    bestOption.sizeBytes in 250_000_000L..1_550_000_000L &&
                     bestOption.height >= 720
 
                 if ((currentRank >= 2 && bestOption.languageRank < currentRank && !urlsMatchArchiveFile(bestOption.url, activeStreamUrl)) ||
@@ -801,12 +873,12 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                if (resumePos > 3_000L && midStreamRetryCount < 2 && activeStreamUrl.isNotBlank()) {
+                if (resumePos > 3_000L && midStreamRetryCount < 4 && activeStreamUrl.isNotBlank()) {
                     midStreamRetryCount++
                     isBuffering = true
                     playbackErrorMessage = ""
                     coroutineScope.launch {
-                        delay(700L * midStreamRetryCount)
+                        delay(800L * midStreamRetryCount)
                         streamAttemptToken++
                         startStreamDirect(activeStreamUrl, resumePos)
                     }
@@ -1868,7 +1940,6 @@ private suspend fun loadAllMovieVersions(
         }
     }
 
-    // 1. Učitaj sve verzije i fallback_url iz Supabase kataloga (uključujući MP4 rezervu za epizode i filmove)
     if (sbItem != null) {
         if (sbItem.mediaType == "series") {
             val matchedEp = sbItem.episodes.firstOrNull { ep ->
