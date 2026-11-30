@@ -87,7 +87,6 @@ CURATED_FRANCHISES = [
     (2602, "Krik (Scream)", 26),
     (656, "Slagalica strave (Saw)", 27),
     (91361, "Noć vještica (Halloween)", 28),
-    (1960, "Zla smrt (Evil Dead)", 29),
     (1709, "Planet majmuna", 30),
     (422837, "Blade Runner", 31),
     (31562, "Jason Bourne", 32),
@@ -120,7 +119,22 @@ EXCLUDED_FRANCHISE_RE = re.compile(
     r"zastrašujuća\s+datoteka|senshi\s+kaiki|senritsu\s+kaiki|"
     r"crno\s+sunce\s+731|men\s+behind\s+the\s+sun|"
     r"\bzatoichi\b|"
-    r"vuk\s+samotnjak|lone\s+wolf\s+and\s+cub)"
+    r"vuk\s+samotnjak|lone\s+wolf\s+and\s+cub|"
+    r"zla\s+smrt|evil\s+dead|"
+    r"na\s+dužnosti|in\s+the\s+line\s+of\s+duty|"
+    r"ludi\s+bumpkins|\bbumpkins\b|"
+    r"dječja\s+igra|child'?s\s+play|"
+    r"jeepers\s+creepers|"
+    r"saga\s+o\s+kitakyushu|\bkitakyushu\b|"
+    r"zastrašivač|\bboogeyman\b|"
+    r"brončani|\bbronze\b|"
+    r"drakula|\bdracula\b|"
+    r"sretne\s+zvijezde|lucky\s+stars|"
+    r"\bpauci\b|\bspiders\b|"
+    r"\bnastavi\b|carry\s+on|"
+    r"\bbrat\b|\bbrother\b|"
+    r"\bsanjuro\b|"
+    r"bad\s+seed)"
 )
 
 
