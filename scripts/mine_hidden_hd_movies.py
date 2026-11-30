@@ -100,9 +100,9 @@ MIN_ITEM_SIZE_BYTES = 400_000_000
 MAX_VERSIONS_PER_MOVIE = 3
 CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_monthly_v2"
 
-EAST_ASIAN_LANGS = {"ja", "ko", "zh", "cn", "th", "vi"}
-MIN_EAST_ASIAN_TMDB_RATING = 7.6
-MIN_EAST_ASIAN_TMDB_POPULARITY = 12.0
+RESTRICTED_REGIONAL_LANGS = {"ja", "ko", "zh", "cn", "th", "vi", "el", "tr", "he", "iw"}
+MIN_RESTRICTED_LANG_TMDB_RATING = 7.6
+MIN_RESTRICTED_LANG_TMDB_POPULARITY = 12.0
 
 BLOCKED_LGBT_RE = re.compile(
     r"(?i)(?:\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\w*|homosexual\w*|queer|lgbt\w*|"
@@ -113,16 +113,23 @@ BLOCKED_LGBT_RE = re.compile(
     r"titan[\s._-]*men|raging[\s._-]*stallion|kristen[\s._-]*bjorn|cazzo[\s._-]*film|istospoln\w*)\b)"
 )
 
+BLOCKED_NON_MOVIE_COMPILATION_RE = re.compile(
+    r"(?i)(?:\b(?:computer\s+animation\s+(?:showcase|classics|celebration|magic)|"
+    r"computer\s+(?:visions|magic|dreams)|mind'?s\s+eye\b.*(?:computer|animation)|"
+    r"animation\s+(?:showcase|festival|anthology|compilation|demo|reel)|"
+    r"siggraph|demoreel|demo[\s._-]*reel|vhs[\s._-]*rip\s+compilation)\b)"
+)
+
 
 def is_allowed_east_asian_movie(details, target_media_type):
-    """Propušta japanske/azijske filmove samo ako su vrhunski po TMDB-u."""
+    """Propušta istočnoazijske, grčke, turske i izraelske filmove samo ako su vrhunski po TMDB-u."""
     if target_media_type != "movie":
         return True
     orig_lang = (details.get("original_language") or "").lower()
-    if orig_lang in EAST_ASIAN_LANGS:
+    if orig_lang in RESTRICTED_REGIONAL_LANGS:
         vote_avg = float(details.get("vote_average") or 0.0)
         tmdb_pop = float(details.get("popularity") or 0.0)
-        if vote_avg < MIN_EAST_ASIAN_TMDB_RATING or tmdb_pop < MIN_EAST_ASIAN_TMDB_POPULARITY:
+        if vote_avg < MIN_RESTRICTED_LANG_TMDB_RATING or tmdb_pop < MIN_RESTRICTED_LANG_TMDB_POPULARITY:
             return False
     return True
 
@@ -633,6 +640,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
                 continue
             if (
                 BLOCKED_LGBT_RE.search(blob)
+                or BLOCKED_NON_MOVIE_COMPILATION_RE.search(blob)
                 or contains_hentai_or_adult(ident, blob)
                 or contains_blocked_regional_or_arabic(ident, blob)
             ):
@@ -802,7 +810,10 @@ def mine_hidden_hd_movies():
             return False
         if JUNK_NOISE_RE.search(best["filename"]):
             return False
-        if BLOCKED_LGBT_RE.search(f"{ident} {best['filename']} {raw_title}"):
+        if (
+            BLOCKED_LGBT_RE.search(f"{ident} {best['filename']} {raw_title}")
+            or BLOCKED_NON_MOVIE_COMPILATION_RE.search(f"{ident} {best['filename']} {raw_title}")
+        ):
             return False
 
         imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
@@ -860,7 +871,7 @@ def mine_hidden_hd_movies():
                 arch_md.get("description") or "",
             ] if x
         )
-        if BLOCKED_LGBT_RE.search(full_check_blob):
+        if BLOCKED_LGBT_RE.search(full_check_blob) or BLOCKED_NON_MOVIE_COMPILATION_RE.search(full_check_blob):
             return False
 
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
