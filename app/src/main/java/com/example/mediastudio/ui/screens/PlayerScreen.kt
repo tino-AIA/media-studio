@@ -96,6 +96,10 @@ private val UNWANTED_CLIP_REGEX = Regex(
         "crossing[\\s._-]*criminal|stills[\\s._-]*with[\\s._-]*score)"
 )
 
+private val AV1_CODEC_FILE_REGEX = Regex("(?i)(?:^|[\\s._(\\[-])[aA][vV]1(?:$|[\\s._)\\]-])")
+
+private fun isAv1StreamOrName(text: String): Boolean = AV1_CODEC_FILE_REGEX.containsMatchIn(text)
+
 @UnstableApi
 private object StreamDiskCacheHolder {
     @Volatile
@@ -314,7 +318,9 @@ fun PlayerScreen(
     fun switchToFallbackStream(reasonLabel: String) {
         if (exhaustedAllFallbacks || fallbackAttemptsUsed >= 4) {
             isBuffering = false
-            playbackErrorMessage = "Video zapis nije javno dostupan na Archive.org-u ili format nije podržan."
+            if (duration <= 0L) {
+                playbackErrorMessage = "Video zapis nije javno dostupan na Archive.org-u ili format nije podržan."
+            }
             return
         }
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -343,21 +349,28 @@ fun PlayerScreen(
                 }
             }
 
-            val isAudioFallback = reasonLabel.contains("audio", ignoreCase = true)
-            val audioSafeCandidates = if (isAudioFallback) {
+            val isCodecOrAudioFallback = reasonLabel.contains("kodek", ignoreCase = true) ||
+                reasonLabel.contains("audio", ignoreCase = true)
+
+            val compatibleCandidates = if (isCodecOrAudioFallback) {
                 pool.filter { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) &&
                         opt.url !in triedAlternativeUrls &&
-                        opt.url.substringBefore("?").endsWith(".mp4", ignoreCase = true)
+                        !isAv1StreamOrName("${opt.label} ${opt.url}")
                 }
             } else {
                 emptyList()
+            }
+
+            val compatibleMp4Candidates = compatibleCandidates.filter { opt ->
+                opt.url.substringBefore("?").endsWith(".mp4", ignoreCase = true)
             }
 
             val lighterCandidates = if (reasonLabel.contains("Zastoj", ignoreCase = true)) {
                 pool.filter { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) &&
                         opt.url !in triedAlternativeUrls &&
+                        !isAv1StreamOrName("${opt.label} ${opt.url}") &&
                         (opt.sizeBytes in 1L..1_600_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
                 }
             } else {
@@ -372,7 +385,8 @@ fun PlayerScreen(
                 return@launch
             }
 
-            val candidate = audioSafeCandidates.firstOrNull()?.url
+            val candidate = compatibleMp4Candidates.firstOrNull()?.url
+                ?: compatibleCandidates.firstOrNull()?.url
                 ?: lighterCandidates.firstOrNull()?.url
                 ?: pool.firstOrNull { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) && opt.url !in triedAlternativeUrls
@@ -392,8 +406,8 @@ fun PlayerScreen(
                 stallCountForCurrentStream = 0
                 streamAttemptToken++
                 startStreamDirect(candidate, resumePos)
-                quickHudMessage = if (isAudioFallback) {
-                    "🔊 $reasonLabel — prebačeno na MP4 verziju"
+                quickHudMessage = if (isCodecOrAudioFallback) {
+                    "🎬 $reasonLabel — prebačeno na kompatibilnu kopiju"
                 } else {
                     "⚡ $reasonLabel — prebačeno na lakšu/bržu kopiju"
                 }
@@ -401,7 +415,9 @@ fun PlayerScreen(
             } else {
                 exhaustedAllFallbacks = true
                 isBuffering = false
-                if (duration <= 0L) {
+                if (reasonLabel.contains("video kodek", ignoreCase = true)) {
+                    playbackErrorMessage = "Video kodek (AV1/HEVC) nije podržan na ovom uređaju, a kompatibilna MP4 verzija još nije dostupna."
+                } else if (duration <= 0L) {
                     playbackErrorMessage = "Video zapis nije javno dostupan na Archive.org-u ili format nije podržan."
                 }
             }
@@ -424,6 +440,7 @@ fun PlayerScreen(
                 val hasLighterOption = availableVersions.any { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) &&
                         opt.url !in triedAlternativeUrls &&
+                        !isAv1StreamOrName("${opt.label} ${opt.url}") &&
                         (opt.sizeBytes in 1L..1_600_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
                 }
                 if (hasLighterOption && stallCountForCurrentStream >= 2) {
@@ -540,7 +557,7 @@ fun PlayerScreen(
                     languageRank = classifyVersionLanguageRank("${it.label} ${it.url}"),
                     sizeBytes = it.sizeBytes,
                     height = it.height,
-                    smoothnessScore = scoreVersionSmoothness(it.label, it.height, it.sizeBytes, it.url.contains(".ia.mp4", true))
+                    smoothnessScore = scoreVersionSmoothness("${it.label} ${it.url}", it.height, it.sizeBytes, it.url.contains(".ia.mp4", true))
                 )
             }.sortedWith(
                 compareBy<PlayerVersionOption> { it.languageRank }
@@ -588,12 +605,13 @@ fun PlayerScreen(
                 }
                 val bestOption = discoveredVersions.first()
                 val currentRank = currentMatched?.languageRank ?: classifyVersionLanguageRank("$cleanArchiveId $activeStreamUrl")
+                val currentIsAv1 = isAv1StreamOrName(activeStreamUrl) && !isAv1StreamOrName(bestOption.url)
                 val currentIsHeavy = (currentMatched?.sizeBytes ?: 0L) > 1_850_000_000L &&
                     bestOption.sizeBytes in 250_000_000L..1_550_000_000L &&
                     bestOption.height >= 720
 
-                if ((currentRank >= 2 && bestOption.languageRank < currentRank && !urlsMatchArchiveFile(bestOption.url, activeStreamUrl)) ||
-                    (currentIsHeavy && !urlsMatchArchiveFile(bestOption.url, activeStreamUrl))
+                if (!urlsMatchArchiveFile(bestOption.url, activeStreamUrl) &&
+                    (currentIsAv1 || (currentRank >= 2 && bestOption.languageRank < currentRank) || currentIsHeavy)
                 ) {
                     val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     selectedVersion = bestOption
@@ -606,10 +624,10 @@ fun PlayerScreen(
                     stallCountForCurrentStream = 0
                     streamAttemptToken++
                     startStreamDirect(bestOption.url, resumePos)
-                    quickHudMessage = if (currentIsHeavy) {
-                        "⚡ Odabrana glatka verzija (${formatFileSizeHuman(bestOption.sizeBytes)})"
-                    } else {
-                        "🔊 Odabrana engleska verzija (ostale u ⚙ Verzije)"
+                    quickHudMessage = when {
+                        currentIsAv1 -> "🎬 Odabrana kompatibilna verzija (AV1 ostaje pod ⚙ Verzije)"
+                        currentIsHeavy -> "⚡ Odabrana glatka verzija (${formatFileSizeHuman(bestOption.sizeBytes)})"
+                        else -> "🔊 Odabrana engleska verzija (ostale u ⚙ Verzije)"
                     }
                     quickHudTick++
                 } else {
@@ -819,7 +837,7 @@ fun PlayerScreen(
     LaunchedEffect(quickHudTick) {
         if (quickHudMessage.isNotEmpty()) {
             val durationMs = when {
-                quickHudMessage.startsWith("🔊") || quickHudMessage.startsWith("⚡") -> 4500L
+                quickHudMessage.startsWith("🔊") || quickHudMessage.startsWith("⚡") || quickHudMessage.startsWith("🎬") -> 4500L
                 quickHudMessage.startsWith("💬") || quickHudMessage.startsWith("🌐") ||
                     quickHudMessage.startsWith("✅") || quickHudMessage.startsWith("🎞️") -> 3500L
                 else -> 2000L
@@ -895,15 +913,23 @@ fun PlayerScreen(
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
                 val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                val totalVideoTracks = videoGroups.sumOf { it.length }
+                var hasPlayableVideoTrack = false
                 for (vg in videoGroups) {
                     for (i in 0 until vg.length) {
-                        if (vg.isTrackSelected(i)) {
+                        if (vg.isTrackSupported(i) && vg.isTrackSelected(i)) {
+                            hasPlayableVideoTrack = true
                             val fmt = vg.getTrackFormat(i)
                             if (fmt.frameRate in 15f..120f) detectedVideoFps = fmt.frameRate
                             if (fmt.width > 0) detectedWidth = fmt.width
                             if (fmt.height > 0) detectedHeight = fmt.height
                         }
                     }
+                }
+
+                if (totalVideoTracks > 0 && !hasPlayableVideoTrack && !exhaustedAllFallbacks) {
+                    switchToFallbackStream("Nepodržan video kodek (AV1/HEVC)")
+                    return
                 }
 
                 val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -1675,6 +1701,11 @@ private fun scoreVersionSmoothness(labelOrName: String, height: Int, sizeBytes: 
         score -= 250L
     }
 
+    // AV1 ostaje dopušten kao 3. (rezervna) opcija za novije uređaje, ali uvijek iza H.264/MP4 verzija
+    if (isAv1StreamOrName(labelOrName)) {
+        score -= 550L
+    }
+
     if (Regex("(?i)\\b(vhs|cam|ts|telesync|scr|screener)\\b").containsMatchIn(labelOrName)) {
         score -= 300L
     }
@@ -1907,7 +1938,8 @@ private fun buildVersionDisplayLabel(
         2 -> "STRANI AUDIO"
         else -> ""
     }
-    val metaParts = listOf(langTag, resTag, sizeTag, extraTag).filter { it.isNotBlank() }
+    val codecTag = if (isAv1StreamOrName(filename) && !extraTag.contains("AV1", true)) "AV1" else ""
+    val metaParts = listOf(langTag, resTag, sizeTag, codecTag, extraTag).filter { it.isNotBlank() }
     return if (metaParts.isNotEmpty()) {
         "$cleanName (${metaParts.joinToString(" • ")})"
     } else {
@@ -1955,7 +1987,7 @@ private suspend fun loadAllMovieVersions(
                             label = buildVersionDisplayLabel(matchedEp.url, 0, 0, 0L, 0, if (isMp4) "MP4" else "1080p MKV"),
                             url = matchedEp.url,
                             languageRank = 0,
-                            smoothnessScore = if (isMp4) 550L else 600L
+                            smoothnessScore = scoreVersionSmoothness(matchedEp.url, 0, 0L, isMp4) + if (isMp4) 430L else 480L
                         )
                     )
                 }
@@ -1983,7 +2015,7 @@ private suspend fun loadAllMovieVersions(
                         label = buildVersionDisplayLabel(row.streamUrl, 0, 0, 0L, rank, if (isMp4Row) "MP4" else "MKV"),
                         url = row.streamUrl,
                         languageRank = rank,
-                        smoothnessScore = if (isMp4Row) 540L else 580L
+                        smoothnessScore = scoreVersionSmoothness(row.streamUrl, 0, 0L, isMp4Row) + if (isMp4Row) 420L else 460L
                     )
                 )
             }
@@ -2245,7 +2277,7 @@ private suspend fun loadAllMovieVersions(
                 label = buildVersionDisplayLabel(currentUrl, 0, 0, 0L, rank, "Trenutna"),
                 url = currentUrl,
                 languageRank = rank,
-                smoothnessScore = 100L
+                smoothnessScore = scoreVersionSmoothness(currentUrl, 0, 0L, false)
             )
         )
     }
@@ -2663,6 +2695,7 @@ private suspend fun findCompatibleMp4Fallback(
             val name = f.optString("name")
             if (!name.endsWith(".mp4", ignoreCase = true)) continue
             if (UNWANTED_CLIP_REGEX.containsMatchIn(name)) continue
+            if (isAv1StreamOrName(name)) continue
             val size = f.optString("size").toLongOrNull() ?: 0L
             if (size < 20_000_000L) continue
 
