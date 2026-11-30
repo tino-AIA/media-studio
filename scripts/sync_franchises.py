@@ -56,10 +56,10 @@ from sync_common import (
     translate_to_croatian,
 )
 
-# Fiksni kurirani popis 175 hollywoodskih franšiza (kategorije 1-7):
+# Fiksni kurirani popis 176 hollywoodskih franšiza (kategorije 1-7):
 # (TMDB Collection ID ili 0 ako se razrješava po EN nazivu, Hrvatski naziv, Poredak, EN pojam za pretragu kolekcije)
 CURATED_HOLLYWOOD_FRANCHISES = [
-    # 1. Sci-Fi, svemir i distopija (30)
+    # 1. Sci-Fi, svemir i distopija (31)
     (10, "Ratovi zvijezda (Star Wars)", 1, "Star Wars Collection"),
     (2344, "Matrix", 2, "The Matrix Collection"),
     (726871, "Dina (Dune)", 3, "Dune Collection"),
@@ -99,7 +99,7 @@ CURATED_HOLLYWOOD_FRANCHISES = [
     (8537, "Superman", 35, "Superman Collection"),
     (748, "X-Men", 36, "X-Men Collection"),
     (448150, "Deadpool", 37, "Deadpool Collection"),
-    (453993, "Wolverine", 38, "The Wolverine Collection"),
+    (0, "Wolverine", 38, "The Wolverine Collection"),
     (131292, "Iron Man", 39, "Iron Man Collection"),
     (131295, "Kapetan Amerika (Captain America)", 40, "Captain America Collection"),
     (131296, "Thor", 41, "Thor Collection"),
@@ -111,7 +111,7 @@ CURATED_HOLLYWOOD_FRANCHISES = [
     (9744, "Fantastična četvorka (Fantastic Four)", 47, "Fantastic Four Collection"),
     (468552, "Wonder Woman", 48, "Wonder Woman Collection"),
     (573693, "Aquaman", 49, "Aquaman Collection"),
-    (531241, "Odred otpisanih (Suicide Squad)", 50, "Suicide Squad Collection"),
+    (0, "Odred otpisanih (Suicide Squad)", 50, "Suicide Squad Collection"),
     (735, "Blade", 51, "Blade Collection"),
     (17235, "Hellboy", 52, "Hellboy Collection"),
     (23456, "Sin City", 53, "Sin City Collection"),
@@ -157,7 +157,7 @@ CURATED_HOLLYWOOD_FRANCHISES = [
     (553717, "Creed", 89, "Creed Collection"),
     (5039, "Rambo", 90, "Rambo Collection"),
     (126125, "Plaćenici (The Expendables)", 91, "The Expendables Collection"),
-    (135483, "96 sati (Taken)", 92, "Taken Collection"),
+    (0, "96 sati (Taken)", 92, "Taken Collection"),
     (523855, "Pravednik (The Equalizer)", 93, "The Equalizer Collection"),
     (403374, "Jack Reacher", 94, "Jack Reacher Collection"),
     (0, "Jack Ryan", 95, "Jack Ryan Collection"),
@@ -209,7 +209,7 @@ CURATED_HOLLYWOOD_FRANCHISES = [
     (9338, "Policijska akademija (Police Academy)", 137, "Police Academy Collection"),
     (37139, "Goli pištolj (The Naked Gun)", 138, "The Naked Gun Collection"),
     (91663, "Ima li pilota u avionu? (Airplane!)", 139, "Airplane! Collection"),
-    (9649, "Kakvi frajeri! (Hot Shots!)", 140, "Hot Shots! Collection"),
+    (0, "Kakvi frajeri! (Hot Shots!)", 140, "Hot Shots! Collection"),
     (86119, "Mamurluk (The Hangover)", 141, "The Hangover Collection"),
     (51509, "Dozvola za brak (Meet the Parents / Fockers)", 142, "Meet the Parents Collection"),
     (9888, "Sam u kući (Home Alone)", 143, "Home Alone Collection"),
@@ -226,7 +226,7 @@ CURATED_HOLLYWOOD_FRANCHISES = [
     (212562, "21 Jump Street", 154, "Jump Street Collection"),
     (214626, "Ted", 155, "Ted Collection"),
     (11716, "Obitelj Addams (The Addams Family)", 156, "The Addams Family Collection"),
-    (91746, "Beethoven", 157, "Beethoven Collection"),
+    (0, "Beethoven", 157, "Beethoven Collection"),
     (161766, "Obitelj Kremenko (The Flintstones)", 158, "The Flintstones Collection"),
     (20560, "Scooby-Doo", 159, "Scooby-Doo Collection"),
     (10453, "Garfield", 160, "Garfield Collection"),
@@ -283,6 +283,35 @@ def supabase_delete_franchise_movies(franchise_db_id):
     try:
         requests.delete(
             url,
+            headers={
+                "apikey": SUPABASE_SERVICE_KEY,
+                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+            },
+            timeout=(5, 15),
+        )
+    except Exception:
+        pass
+
+
+def supabase_delete_franchise_by_collection_id(tmdb_collection_id):
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/franchises",
+            params={"select": "id", "tmdb_collection_id": f"eq.{tmdb_collection_id}"},
+            headers={
+                "apikey": SUPABASE_SERVICE_KEY,
+                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+            },
+            timeout=(5, 15),
+        )
+        for row in (r.json() or []):
+            fid = row.get("id")
+            if fid:
+                supabase_delete_franchise_movies(fid)
+        requests.delete(
+            f"{SUPABASE_URL}/rest/v1/franchises?tmdb_collection_id=eq.{tmdb_collection_id}",
             headers={
                 "apikey": SUPABASE_SERVICE_KEY,
                 "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
@@ -366,6 +395,9 @@ def run_franchises_sync():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_SYNC_DURATION_SECONDS
     print("=== [FRANŠIZE] Sinkronizacija fiksnog popisa hollywoodskih franšiza iz Supabase kataloga ===", flush=True)
+
+    # Ukloni stari pogrešni zapis za Suicide Squad (531241 je bio Spider-Man MCU)
+    supabase_delete_franchise_by_collection_id(531241)
 
     _, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
 
