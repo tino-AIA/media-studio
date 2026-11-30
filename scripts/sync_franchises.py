@@ -56,10 +56,10 @@ from sync_common import (
     translate_to_croatian,
 )
 
-# Fiksni kurirani popis 176 hollywoodskih franšiza (kategorije 1-7):
+# Fiksni kurirani popis hollywoodskih franšiza:
 # (TMDB Collection ID ili 0 ako se razrješava po EN nazivu, Hrvatski naziv, Poredak, EN pojam za pretragu kolekcije)
 CURATED_HOLLYWOOD_FRANCHISES = [
-    # 1. Sci-Fi, svemir i distopija (31)
+    # 1. Sci-Fi, svemir i distopija
     (10, "Ratovi zvijezda (Star Wars)", 1, "Star Wars Collection"),
     (2344, "Matrix", 2, "The Matrix Collection"),
     (726871, "Dina (Dune)", 3, "Dune Collection"),
@@ -86,168 +86,173 @@ CURATED_HOLLYWOOD_FRANCHISES = [
     (535313, "MonsterVerse (Godzilla & Kong)", 24, "Godzilla Collection"),
     (374509, "Godzilla (Showa)", 25, "Godzilla (Showa) Collection"),
     (374512, "Godzilla (Millennium)", 26, "Godzilla (Millennium) Collection"),
-    (0, "King Kong", 27, "King Kong Collection"),
-    (0, "Zvjezdana vrata (Stargate)", 28, "Stargate Collection"),
-    (10522, "Svemirski marinci (Starship Troopers)", 29, "Starship Troopers Collection"),
-    (432, "Kocka (Cube)", 30, "Cube Collection"),
-    (256322, "Purge (Pročišćenje)", 31, "The Purge Collection"),
+    (161766, "Gamera (Showa)", 27, "Gamera Collection"),
+    (0, "King Kong", 28, "King Kong Collection"),
+    (0, "Zvjezdana vrata (Stargate)", 29, "Stargate Collection"),
+    (10522, "Svemirski marinci (Starship Troopers)", 30, "Starship Troopers Collection"),
+    (432, "Kocka (Cube)", 31, "Cube Collection"),
+    (256322, "Purge (Pročišćenje)", 32, "The Purge Collection"),
 
-    # 2. Superjunaci i stripovski univerzumi (25)
-    (86311, "Osvetnici (Avengers)", 32, "The Avengers Collection"),
-    (556, "Spider-Man", 33, "Spider-Man Collection"),
-    (263, "Vitez tame (Batman / Dark Knight)", 34, "The Dark Knight Collection"),
-    (8537, "Superman", 35, "Superman Collection"),
-    (748, "X-Men", 36, "X-Men Collection"),
-    (448150, "Deadpool", 37, "Deadpool Collection"),
-    (0, "Wolverine", 38, "The Wolverine Collection"),
-    (131292, "Iron Man", 39, "Iron Man Collection"),
-    (131295, "Kapetan Amerika (Captain America)", 40, "Captain America Collection"),
-    (131296, "Thor", 41, "Thor Collection"),
-    (284433, "Čuvari galaksije (Guardians of the Galaxy)", 42, "Guardians of the Galaxy Collection"),
-    (529892, "Black Panther", 43, "Black Panther Collection"),
-    (618529, "Doktor Strange (Doctor Strange)", 44, "Doctor Strange Collection"),
-    (422834, "Ant-Man", 45, "Ant-Man Collection"),
-    (558216, "Venom", 46, "Venom Collection"),
-    (9744, "Fantastična četvorka (Fantastic Four)", 47, "Fantastic Four Collection"),
-    (468552, "Wonder Woman", 48, "Wonder Woman Collection"),
-    (573693, "Aquaman", 49, "Aquaman Collection"),
-    (0, "Odred otpisanih (Suicide Squad)", 50, "Suicide Squad Collection"),
-    (735, "Blade", 51, "Blade Collection"),
-    (17235, "Hellboy", 52, "Hellboy Collection"),
-    (23456, "Sin City", 53, "Sin City Collection"),
-    (230161, "Kick-Ass", 54, "Kick-Ass Collection"),
-    (391860, "Kingsman", 55, "Kingsman Collection"),
-    (1582, "Nindža kornjače (Teenage Mutant Ninja Turtles)", 56, "Teenage Mutant Ninja Turtles Collection"),
+    # 2. Superjunaci i stripovski univerzumi
+    (86311, "Osvetnici (Avengers)", 33, "The Avengers Collection"),
+    (556, "Spider-Man", 34, "Spider-Man Collection"),
+    (263, "Vitez tame (Batman / Dark Knight)", 35, "The Dark Knight Collection"),
+    (8537, "Superman", 36, "Superman Collection"),
+    (748, "X-Men", 37, "X-Men Collection"),
+    (448150, "Deadpool", 38, "Deadpool Collection"),
+    (0, "Wolverine", 39, "The Wolverine Collection"),
+    (131292, "Iron Man", 40, "Iron Man Collection"),
+    (131295, "Kapetan Amerika (Captain America)", 41, "Captain America Collection"),
+    (131296, "Thor", 42, "Thor Collection"),
+    (284433, "Čuvari galaksije (Guardians of the Galaxy)", 43, "Guardians of the Galaxy Collection"),
+    (529892, "Black Panther", 44, "Black Panther Collection"),
+    (618529, "Doktor Strange (Doctor Strange)", 45, "Doctor Strange Collection"),
+    (422834, "Ant-Man", 46, "Ant-Man Collection"),
+    (558216, "Venom", 47, "Venom Collection"),
+    (9744, "Fantastična četvorka (Fantastic Four)", 48, "Fantastic Four Collection"),
+    (468552, "Wonder Woman", 49, "Wonder Woman Collection"),
+    (573693, "Aquaman", 50, "Aquaman Collection"),
+    (0, "Odred otpisanih (Suicide Squad)", 51, "Suicide Squad Collection"),
+    (735, "Blade", 52, "Blade Collection"),
+    (17235, "Hellboy", 53, "Hellboy Collection"),
+    (23456, "Sin City", 54, "Sin City Collection"),
+    (230161, "Kick-Ass", 55, "Kick-Ass Collection"),
+    (391860, "Kingsman", 56, "Kingsman Collection"),
+    (1582, "Nindža kornjače (Teenage Mutant Ninja Turtles)", 57, "Teenage Mutant Ninja Turtles Collection"),
 
-    # 3. Avantura i fantastika (25)
-    (84, "Indiana Jones", 57, "Indiana Jones Collection"),
-    (119, "Gospodar prstenova (The Lord of the Rings)", 58, "The Lord of the Rings Collection"),
-    (121938, "Hobit (The Hobbit)", 59, "The Hobbit Collection"),
-    (1241, "Harry Potter", 60, "Harry Potter Collection"),
-    (435259, "Čudesne zvijeri (Fantastic Beasts)", 61, "Fantastic Beasts Collection"),
-    (295, "Pirati s Kariba (Pirates of the Caribbean)", 62, "Pirates of the Caribbean Collection"),
-    (328, "Jurski park / Jurski svijet (Jurassic Park)", 63, "Jurassic Park Collection"),
-    (1733, "Mumija (The Mummy)", 64, "The Mummy Collection"),
-    (420, "Kronike iz Narnije (The Chronicles of Narnia)", 65, "The Chronicles of Narnia Collection"),
-    (52984, "Nacionalno blago (National Treasure)", 66, "National Treasure Collection"),
-    (495527, "Jumanji", 67, "Jumanji Collection"),
-    (85943, "Noć u muzeju (Night at the Museum)", 68, "Night at the Museum Collection"),
-    (2467, "Tomb Raider", 69, "Tomb Raider Collection"),
-    (9328, "Conan (Konan barbarin)", 70, "Conan the Barbarian Collection"),
-    (8050, "Gorštak (Highlander)", 71, "Highlander Collection"),
-    (1657, "Zorro", 72, "Zorro Collection"),
-    (0, "Tarzan", 73, "Tarzan Collection"),
-    (33514, "Sumrak saga (Twilight)", 74, "The Twilight Collection"),
-    (2326, "Underworld (Podzemni svijet)", 75, "Underworld Collection"),
-    (2980, "Istjerivači duhova (Ghostbusters)", 76, "Ghostbusters Collection"),
-    (248534, "Gremlini (Gremlins)", 77, "Gremlins Collection"),
-    (0, "Charlie i tvornica čokolade / Wonka", 78, "Charlie and the Chocolate Factory Collection"),
-    (0, "Čarobnjak iz Oza / Wicked", 79, "The Wizard of Oz Collection"),
-    (261590, "Alisa u zemlji čudesa (Alice in Wonderland)", 80, "Alice in Wonderland Collection"),
-    (135483, "Percy Jackson", 81, "Percy Jackson Collection"),
+    # 3. Avantura i fantastika
+    (84, "Indiana Jones", 58, "Indiana Jones Collection"),
+    (119, "Gospodar prstenova (The Lord of the Rings)", 59, "The Lord of the Rings Collection"),
+    (121938, "Hobit (The Hobbit)", 60, "The Hobbit Collection"),
+    (1241, "Harry Potter", 61, "Harry Potter Collection"),
+    (435259, "Čudesne zvijeri (Fantastic Beasts)", 62, "Fantastic Beasts Collection"),
+    (295, "Pirati s Kariba (Pirates of the Caribbean)", 63, "Pirates of the Caribbean Collection"),
+    (328, "Jurski park / Jurski svijet (Jurassic Park)", 64, "Jurassic Park Collection"),
+    (1733, "Mumija (The Mummy)", 65, "The Mummy Collection"),
+    (420, "Kronike iz Narnije (The Chronicles of Narnia)", 66, "The Chronicles of Narnia Collection"),
+    (52984, "Nacionalno blago (National Treasure)", 67, "National Treasure Collection"),
+    (495527, "Jumanji", 68, "Jumanji Collection"),
+    (85943, "Noć u muzeju (Night at the Museum)", 69, "Night at the Museum Collection"),
+    (2467, "Tomb Raider", 70, "Tomb Raider Collection"),
+    (9328, "Conan (Konan barbarin)", 71, "Conan the Barbarian Collection"),
+    (8050, "Gorštak (Highlander)", 72, "Highlander Collection"),
+    (1657, "Zorro", 73, "Zorro Collection"),
+    (0, "Tarzan", 74, "Tarzan Collection"),
+    (33514, "Sumrak saga (Twilight)", 75, "The Twilight Collection"),
+    (2326, "Underworld (Podzemni svijet)", 76, "Underworld Collection"),
+    (2980, "Istjerivači duhova (Ghostbusters)", 77, "Ghostbusters Collection"),
+    (248534, "Gremlini (Gremlins)", 78, "Gremlins Collection"),
+    (0, "Charlie i tvornica čokolade / Wonka", 79, "Charlie and the Chocolate Factory Collection"),
+    (0, "Čarobnjak iz Oza / Wicked", 80, "The Wizard of Oz Collection"),
+    (0, "Alisa u zemlji čudesa (Alice in Wonderland)", 81, "Alice in Wonderland Collection"),
+    (135483, "Percy Jackson", 82, "Percy Jackson Collection"),
 
-    # 4. Akcija, špijunaža i borilački filmovi (35)
-    (645, "James Bond (007)", 82, "James Bond Collection"),
-    (87359, "Nemoguća misija (Mission: Impossible)", 83, "Mission: Impossible Collection"),
-    (404609, "John Wick", 84, "John Wick Collection"),
-    (1570, "Umri muški (Die Hard)", 85, "Die Hard Collection"),
-    (9485, "Brzi i žestoki (Fast & Furious)", 86, "The Fast and the Furious Collection"),
-    (31562, "Jason Bourne", 87, "The Bourne Collection"),
-    (1575, "Rocky", 88, "Rocky Collection"),
-    (553717, "Creed", 89, "Creed Collection"),
-    (5039, "Rambo", 90, "Rambo Collection"),
-    (126125, "Plaćenici (The Expendables)", 91, "The Expendables Collection"),
-    (0, "96 sati (Taken)", 92, "Taken Collection"),
-    (523855, "Pravednik (The Equalizer)", 93, "The Equalizer Collection"),
-    (403374, "Jack Reacher", 94, "Jack Reacher Collection"),
-    (0, "Jack Ryan", 95, "Jack Ryan Collection"),
-    (531330, "Top Gun", 96, "Top Gun Collection"),
-    (945, "Smrtonosno oružje (Lethal Weapon)", 97, "Lethal Weapon Collection"),
-    (14890, "Zločesti dečki (Bad Boys)", 98, "Bad Boys Collection"),
-    (90863, "Gas do daske (Rush Hour)", 99, "Rush Hour Collection"),
-    (9518, "Transporter", 100, "The Transporter Collection"),
-    (52785, "xXx", 101, "xXx Collection"),
-    (61830, "Ubrzanje (Crank)", 102, "Crank Collection"),
-    (184035, "Machete", 103, "Machete Collection"),
-    (9649, "Desperado / El Mariachi", 104, "Mexico Trilogy"),
-    (2883, "Kill Bill", 105, "Kill Bill Collection"),
-    (10713, "Univerzalni vojnik (Universal Soldier)", 106, "Universal Soldier Collection"),
-    (9887, "Krvavi sport (Bloodsport)", 107, "Bloodsport Collection"),
-    (8580, "Karate Kid", 108, "The Karate Kid Collection"),
-    (2345, "Brzina (Speed)", 109, "Speed Collection"),
-    (115838, "Bijeg iz New Yorka / L.A.-a (Escape from New York)", 110, "Escape from New York Collection"),
-    (10456, "Prljavi Harry (Dirty Harry)", 111, "Dirty Harry Collection"),
-    (96665, "Death Wish (Posljednja želja)", 112, "Death Wish Collection"),
-    (119674, "Smokey i Bandit", 113, "Smokey and the Bandit Collection"),
-    (103372, "Cannonball Run", 114, "The Cannonball Run Collection"),
-    (85861, "Beverly Hills Cop (Policajac s Beverly Hillsa)", 115, "Beverly Hills Cop Collection"),
-    (9329, "48 sati (48 Hrs.)", 116, "48 Hrs. Collection"),
+    # 4. Akcija, špijunaža i borilački filmovi
+    (645, "James Bond (007)", 83, "James Bond Collection"),
+    (87359, "Nemoguća misija (Mission: Impossible)", 84, "Mission: Impossible Collection"),
+    (404609, "John Wick", 85, "John Wick Collection"),
+    (1570, "Umri muški (Die Hard)", 86, "Die Hard Collection"),
+    (9485, "Brzi i žestoki (Fast & Furious)", 87, "The Fast and the Furious Collection"),
+    (31562, "Jason Bourne", 88, "The Bourne Collection"),
+    (1575, "Rocky", 89, "Rocky Collection"),
+    (553717, "Creed", 90, "Creed Collection"),
+    (5039, "Rambo", 91, "Rambo Collection"),
+    (126125, "Plaćenici (The Expendables)", 92, "The Expendables Collection"),
+    (0, "96 sati (Taken)", 93, "Taken Collection"),
+    (523855, "Pravednik (The Equalizer)", 94, "The Equalizer Collection"),
+    (403374, "Jack Reacher", 95, "Jack Reacher Collection"),
+    (0, "Jack Ryan", 96, "Jack Ryan Collection"),
+    (531330, "Top Gun", 97, "Top Gun Collection"),
+    (945, "Smrtonosno oružje (Lethal Weapon)", 98, "Lethal Weapon Collection"),
+    (14890, "Zločesti dečki (Bad Boys)", 99, "Bad Boys Collection"),
+    (90863, "Gas do daske (Rush Hour)", 100, "Rush Hour Collection"),
+    (9518, "Transporter", 101, "The Transporter Collection"),
+    (52785, "xXx", 102, "xXx Collection"),
+    (61830, "Ubrzanje (Crank)", 103, "Crank Collection"),
+    (184035, "Machete", 104, "Machete Collection"),
+    (9649, "Desperado / El Mariachi", 105, "Mexico Trilogy"),
+    (2883, "Kill Bill", 106, "Kill Bill Collection"),
+    (10713, "Univerzalni vojnik (Universal Soldier)", 107, "Universal Soldier Collection"),
+    (9887, "Krvavi sport (Bloodsport)", 108, "Bloodsport Collection"),
+    (8580, "Karate Kid", 109, "The Karate Kid Collection"),
+    (2345, "Brzina (Speed)", 110, "Speed Collection"),
+    (115838, "Bijeg iz New Yorka / L.A.-a (Escape from New York)", 111, "Escape from New York Collection"),
+    (10456, "Prljavi Harry (Dirty Harry)", 112, "Dirty Harry Collection"),
+    (96665, "Death Wish (Posljednja želja)", 113, "Death Wish Collection"),
+    (0, "Smokey i Bandit", 114, "Smokey and the Bandit Collection"),
+    (0, "Cannonball Run", 115, "The Cannonball Run Collection"),
+    (85861, "Beverly Hills Cop (Policajac s Beverly Hillsa)", 116, "Beverly Hills Cop Collection"),
+    (9329, "48 sati (48 Hrs.)", 117, "48 Hrs. Collection"),
 
-    # 5. Krimi, triler i drama (20)
-    (230, "Kum (The Godfather)", 117, "The Godfather Collection"),
-    (304, "Oceanovih 11 (Ocean's Trilogy)", 118, "Ocean's Collection"),
-    (382685, "Majstori iluzije (Now You See Me)", 119, "Now You See Me Collection"),
-    (544669, "Da Vincijev kod / Robert Langdon", 120, "Robert Langdon Collection"),
-    (9743, "Hannibal Lecter (Kad jaganjci utihnu)", 121, "Hannibal Lecter Collection"),
-    (722971, "Nož u leđa (Knives Out)", 122, "Knives Out Collection"),
-    (221537, "Francuska veza (The French Connection)", 123, "The French Connection Collection"),
-    (286023, "Kineska četvrt (Chinatown)", 124, "Chinatown Collection"),
-    (115762, "Wall Street", 125, "Wall Street Collection"),
-    (495149, "Sicario", 126, "Sicario Collection"),
-    (451844, "Unbreakable / Split / Glass (Eastrail 177)", 127, "Eastrail 177 Trilogy"),
-    (123800, "Prije svitanja (Before Trilogy)", 128, "The Before Collection"),
-    (344830, "Pedeset nijansi (Fifty Shades)", 129, "Fifty Shades Collection"),
-    (315595, "Magic Mike", 130, "Magic Mike Collection"),
-    (91746, "Step Up", 131, "Step Up Collection"),
-    (306008, "Pitch Perfect (Na putu do zvijezda)", 132, "Pitch Perfect Collection"),
-    (456379, "Mamma Mia!", 133, "Mamma Mia! Collection"),
-    (10455, "Bridget Jones", 134, "Bridget Jones Collection"),
-    (9818, "Seks i grad (Sex and the City)", 135, "Sex and the City Collection"),
-    (837007, "Downton Abbey", 136, "Downton Abbey Collection"),
+    # 5. Krimi, triler i drama
+    (230, "Kum (The Godfather)", 118, "The Godfather Collection"),
+    (304, "Oceanovih 11 (Ocean's Trilogy)", 119, "Ocean's Collection"),
+    (382685, "Majstori iluzije (Now You See Me)", 120, "Now You See Me Collection"),
+    (544669, "Da Vincijev kod / Robert Langdon", 121, "Robert Langdon Collection"),
+    (9743, "Hannibal Lecter (Kad jaganjci utihnu)", 122, "Hannibal Lecter Collection"),
+    (722971, "Nož u leđa (Knives Out)", 123, "Knives Out Collection"),
+    (221537, "Francuska veza (The French Connection)", 124, "The French Connection Collection"),
+    (286023, "Kineska četvrt (Chinatown)", 125, "Chinatown Collection"),
+    (115762, "Wall Street", 126, "Wall Street Collection"),
+    (495149, "Sicario", 127, "Sicario Collection"),
+    (451844, "Unbreakable / Split / Glass (Eastrail 177)", 128, "Eastrail 177 Trilogy"),
+    (123800, "Prije svitanja (Before Trilogy)", 129, "The Before Collection"),
+    (344830, "Pedeset nijansi (Fifty Shades)", 130, "Fifty Shades Collection"),
+    (315595, "Magic Mike", 131, "Magic Mike Collection"),
+    (91746, "Step Up", 132, "Step Up Collection"),
+    (306008, "Pitch Perfect (Na putu do zvijezda)", 133, "Pitch Perfect Collection"),
+    (456379, "Mamma Mia!", 134, "Mamma Mia! Collection"),
+    (0, "Bridget Jones", 135, "Bridget Jones Collection"),
+    (9818, "Seks i grad (Sex and the City)", 136, "Sex and the City Collection"),
+    (837007, "Downton Abbey", 137, "Downton Abbey Collection"),
 
-    # 6. Komedija i obiteljski klasici (25)
-    (9338, "Policijska akademija (Police Academy)", 137, "Police Academy Collection"),
-    (37139, "Goli pištolj (The Naked Gun)", 138, "The Naked Gun Collection"),
-    (91663, "Ima li pilota u avionu? (Airplane!)", 139, "Airplane! Collection"),
-    (0, "Kakvi frajeri! (Hot Shots!)", 140, "Hot Shots! Collection"),
-    (86119, "Mamurluk (The Hangover)", 141, "The Hangover Collection"),
-    (51509, "Dozvola za brak (Meet the Parents / Fockers)", 142, "Meet the Parents Collection"),
-    (9888, "Sam u kući (Home Alone)", 143, "Home Alone Collection"),
-    (2806, "Američka pita (American Pie)", 144, "American Pie Collection"),
-    (4246, "Mrak film (Scary Movie)", 145, "Scary Movie Collection"),
-    (1006, "Austin Powers", 146, "Austin Powers Collection"),
-    (937, "Pink Panther (Inspektor Clouseau)", 147, "The Pink Panther (Original) Collection"),
-    (91698, "Glup i gluplji (Dumb and Dumber)", 148, "Dumb and Dumber Collection"),
-    (3167, "Ace Ventura", 149, "Ace Ventura Collection"),
-    (112399, "Wayneov svijet (Wayne's World)", 150, "Wayne's World Collection"),
-    (91797, "Bill & Ted", 151, "Bill & Ted Collection"),
-    (374511, "Zoolander", 152, "Zoolander Collection"),
-    (227067, "Voditelj uzvraća udarac (Anchorman)", 153, "Anchorman Collection"),
-    (212562, "21 Jump Street", 154, "Jump Street Collection"),
-    (214626, "Ted", 155, "Ted Collection"),
-    (11716, "Obitelj Addams (The Addams Family)", 156, "The Addams Family Collection"),
-    (0, "Beethoven", 157, "Beethoven Collection"),
-    (161766, "Obitelj Kremenko (The Flintstones)", 158, "The Flintstones Collection"),
-    (20560, "Scooby-Doo", 159, "Scooby-Doo Collection"),
-    (10453, "Garfield", 160, "Garfield Collection"),
-    (720879, "Sonic (Jež Sonic)", 161, "Sonic the Hedgehog Collection"),
+    # 6. Komedija i obiteljski klasici
+    (9338, "Policijska akademija (Police Academy)", 138, "Police Academy Collection"),
+    (37139, "Goli pištolj (The Naked Gun)", 139, "The Naked Gun Collection"),
+    (91663, "Ima li pilota u avionu? (Airplane!)", 140, "Airplane! Collection"),
+    (0, "Kakvi frajeri! (Hot Shots!)", 141, "Hot Shots! Collection"),
+    (86119, "Mamurluk (The Hangover)", 142, "The Hangover Collection"),
+    (51509, "Dozvola za brak (Meet the Parents / Fockers)", 143, "Meet the Parents Collection"),
+    (9888, "Sam u kući (Home Alone)", 144, "Home Alone Collection"),
+    (2806, "Američka pita (American Pie)", 145, "American Pie Collection"),
+    (4246, "Mrak film (Scary Movie)", 146, "Scary Movie Collection"),
+    (1006, "Austin Powers", 147, "Austin Powers Collection"),
+    (937, "Pink Panther (Inspektor Clouseau)", 148, "The Pink Panther (Original) Collection"),
+    (103372, "Mr. Bean", 149, "Mr. Bean Collection"),
+    (91698, "Glup i gluplji (Dumb and Dumber)", 150, "Dumb and Dumber Collection"),
+    (3167, "Ace Ventura", 151, "Ace Ventura Collection"),
+    (112399, "Wayneov svijet (Wayne's World)", 152, "Wayne's World Collection"),
+    (91797, "Bill & Ted", 153, "Bill & Ted Collection"),
+    (374511, "Zoolander", 154, "Zoolander Collection"),
+    (227067, "Voditelj uzvraća udarac (Anchorman)", 155, "Anchorman Collection"),
+    (212562, "21 Jump Street", 156, "Jump Street Collection"),
+    (214626, "Ted", 157, "Ted Collection"),
+    (11716, "Obitelj Addams (The Addams Family)", 158, "The Addams Family Collection"),
+    (0, "Beethoven", 159, "Beethoven Collection"),
+    (0, "Obitelj Kremenko (The Flintstones)", 160, "The Flintstones Collection"),
+    (20560, "Scooby-Doo", 161, "Scooby-Doo Collection"),
+    (0, "Garfield", 162, "Garfield Collection"),
+    (720879, "Sonic (Jež Sonic)", 163, "Sonic the Hedgehog Collection"),
 
-    # 7. Kultni horori i trileri (15)
-    (2602, "Krik (Scream)", 162, "Scream Collection"),
-    (656, "Slagalica strave (Saw)", 163, "Saw Collection"),
-    (91361, "Noć vještica (Halloween)", 164, "Halloween Collection"),
-    (8581, "Strava u Ulici brijestova (A Nightmare on Elm Street)", 165, "A Nightmare on Elm Street Collection"),
-    (9735, "Petak 13. (Friday the 13th)", 166, "Friday the 13th Collection"),
-    (313086, "Prizivanja (The Conjuring Universe)", 167, "The Conjuring Collection"),
-    (228446, "Insidious (Podmuklo)", 168, "Insidious Collection"),
-    (477962, "Ono (It)", 169, "It Collection"),
-    (12263, "Egzorcist (The Exorcist)", 170, "The Exorcist Collection"),
-    (10919, "Pretkazanje (The Omen)", 171, "The Omen Collection"),
-    (8864, "Put bez povratka (Final Destination)", 172, "Final Destination Collection"),
-    (17255, "Resident Evil", 173, "Resident Evil Collection"),
-    (1565, "28 dana kasnije (28 Days Later)", 174, "28 Days/Weeks Later Collection"),
-    (304378, "Zora živih mrtvaca (Romero Dead Series)", 175, "Living Dead Collection"),
-    (9332, "Drhtaji (Tremors)", 176, "Tremors Collection"),
+    # 7. Kultni horori i trileri
+    (2602, "Krik (Scream)", 164, "Scream Collection"),
+    (656, "Slagalica strave (Saw)", 165, "Saw Collection"),
+    (91361, "Noć vještica (Halloween)", 166, "Halloween Collection"),
+    (8581, "Strava u Ulici brijestova (A Nightmare on Elm Street)", 167, "A Nightmare on Elm Street Collection"),
+    (9735, "Petak 13. (Friday the 13th)", 168, "Friday the 13th Collection"),
+    (10455, "Dječja igra (Chucky / Child's Play)", 169, "Child's Play Collection"),
+    (119674, "Psiho (Psycho)", 170, "The Psycho Collection"),
+    (10453, "Poltergeist", 171, "The Poltergeist Collection"),
+    (261590, "Noć živih mrtvaca (Living Dead)", 172, "Living Dead Collection"),
+    (313086, "Prizivanja (The Conjuring Universe)", 173, "The Conjuring Collection"),
+    (228446, "Insidious (Podmuklo)", 174, "Insidious Collection"),
+    (477962, "Ono (It)", 175, "It Collection"),
+    (12263, "Egzorcist (The Exorcist)", 176, "The Exorcist Collection"),
+    (10919, "Pretkazanje (The Omen)", 177, "The Omen Collection"),
+    (8864, "Put bez povratka (Final Destination)", 178, "Final Destination Collection"),
+    (17255, "Resident Evil", 179, "Resident Evil Collection"),
+    (1565, "28 dana kasnije (28 Days Later)", 180, "28 Days/Weeks Later Collection"),
+    (9332, "Drhtaji (Tremors)", 181, "Tremors Collection"),
 ]
 
 # Dodatni ručno uključeni TMDB ID-jevi za specifične franšize (npr. Dina 1984 + 2021 + 2024, Men in Black + International)
@@ -333,7 +338,25 @@ def resolve_collection_id_by_name(en_query):
     results = (res or {}).get("results") or []
     if not results:
         return 0
+    q_norm = re.sub(r"[^a-z0-9]+", " ", en_query.lower().replace("collection", "")).strip()
+    for item in results:
+        cand_name = (item.get("name") or "").lower()
+        c_norm = re.sub(r"[^a-z0-9]+", " ", cand_name.replace("collection", "")).strip()
+        if q_norm and (q_norm == c_norm or q_norm in c_norm or c_norm in q_norm):
+            return int(item.get("id") or 0)
     return int(results[0].get("id") or 0)
+
+
+def collection_matches_expected(en_actual_name, en_hint):
+    """Provjerava podudara li se stvarni TMDB naziv kolekcije s očekivanim engleskim pojmom."""
+    if not en_actual_name or not en_hint:
+        return True
+    stop = {"the", "a", "an", "of", "and", "collection", "trilogy", "series", "saga", "original", "showa", "millennium"}
+    t1 = {w for w in re.split(r"[^a-z0-9]+", en_actual_name.lower()) if w and w not in stop}
+    t2 = {w for w in re.split(r"[^a-z0-9]+", en_hint.lower()) if w and w not in stop}
+    if not t1 or not t2:
+        return True
+    return bool(t1 & t2)
 
 
 def fetch_tmdb_collection_info(collection_id, custom_hr_name="", en_search_hint=""):
@@ -355,7 +378,15 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name="", en_search_hint=
         return None
 
     src = data or en_data
-    raw_name = (src.get("name") or (en_data or {}).get("name") or "").strip()
+    en_actual_name = ((en_data or {}).get("name") or src.get("name") or "").strip()
+    if en_search_hint and not collection_matches_expected(en_actual_name, en_search_hint):
+        if int(collection_id or 0) > 0:
+            fallback_cid = resolve_collection_id_by_name(en_search_hint)
+            if fallback_cid > 0 and fallback_cid != cid:
+                return fetch_tmdb_collection_info(fallback_cid, custom_hr_name, en_search_hint)
+        return None
+
+    raw_name = (src.get("name") or en_actual_name).strip()
 
     clean_name = custom_hr_name.strip()
     if not clean_name:
@@ -397,8 +428,9 @@ def run_franchises_sync():
     deadline_ts = start_ts + MAX_SYNC_DURATION_SECONDS
     print("=== [FRANŠIZE] Sinkronizacija fiksnog popisa hollywoodskih franšiza iz Supabase kataloga ===", flush=True)
 
-    # Ukloni stari pogrešni zapis za Suicide Squad (531241 je bio Spider-Man MCU)
+    # Ukloni stari pogrešni zapis za Suicide Squad i duplicirani Romero Living Dead (304378)
     supabase_delete_franchise_by_collection_id(531241)
+    supabase_delete_franchise_by_collection_id(304378)
 
     _, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
 
