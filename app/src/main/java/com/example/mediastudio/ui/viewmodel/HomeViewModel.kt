@@ -192,6 +192,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val blockedRegionalWordRegex = Regex(
         "\\b(${blockedRegionalAndArabicKeywords.joinToString("|") { Regex.escape(it) }})\\b"
     )
+    private val eastAsianTagRegex = Regex(
+        "(?i)(?:\\b(?:jpn|toho|toei|shochiku|kadokawa|daiei|nikkatsu|twn|hkg|chn|kor)\\b|[\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF])"
+    )
     private val yearParenRegex = Regex("\\(\\d{4}\\)")
     private val nonAlnumTitleRegex = Regex("[^a-z0-9čćžšđ]")
     private val nonSearchCharRegex = Regex("[^a-z0-9čćžšđ\\s]")
@@ -774,6 +777,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return blockedRegionalWordRegex.containsMatchIn(lower)
     }
 
+    private fun isEastAsianNicheItem(item: SupabaseCatalogItem): Boolean {
+        return eastAsianTagRegex.containsMatchIn("${item.title} ${item.archiveId}")
+    }
+
     private fun isBlockedSpecificAdult(item: SupabaseCatalogItem): Boolean {
         val rawBlob = "${item.title} ${item.archiveId} ${item.descriptionHr} ${item.genres.joinToString(" ")}"
         if (blockedMaleGayRegex.containsMatchIn(rawBlob)) return true
@@ -884,7 +891,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         minRating: Double = 6.0
     ): List<SupabaseCatalogItem> {
         val comparator = compareByDescending<SupabaseCatalogItem> {
-            it.popularityScore + (it.rating * 180.0)
+            val penalty = if (isEastAsianNicheItem(it) && it.rating < 8.0) -2500.0 else 0.0
+            it.popularityScore + (it.rating * 180.0) + penalty
         }.thenByDescending { it.rating }
 
         val highRated = items.filter { it.rating >= minRating }.sortedWith(comparator)
@@ -1046,8 +1054,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val classics = liveActionMovies
                         .filter { it.archiveId !in usedMovieIdsOnHome && !isExYuItem(it) }
                         .sortedWith(
-                            compareByDescending<SupabaseCatalogItem> { it.rating }
-                                .thenByDescending { it.popularityScore }
+                            compareByDescending<SupabaseCatalogItem> {
+                                if (isEastAsianNicheItem(it) && it.rating < 8.0) it.rating - 1.5 else it.rating
+                            }.thenByDescending { it.popularityScore }
                         )
                         .take(20)
                         .map { it.toArchiveMovie() }
@@ -1193,7 +1202,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         concerts: List<Pair<GenreOption, List<ArchiveMovie>>>
     ) {
         val featuredFromDb = (snap.liveActionMovies + snap.liveActionSeries)
-            .filter { it.isFeatured && it.posterUrl.isNotBlank() }
+            .filter { it.isFeatured && it.posterUrl.isNotBlank() && !isEastAsianNicheItem(it) }
             .sortedByDescending { it.popularityScore }
             .take(5)
             .map { it.toArchiveMovie() to (it.mediaType == "series") }
@@ -1600,7 +1609,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 rankTop10Items(typedItems, minRating = 6.0)
             }
             genre.title == "Klasici i Najgledanije" -> typedItems.sortedWith(
-                compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
+                compareByDescending<SupabaseCatalogItem> {
+                    if (isEastAsianNicheItem(it) && it.rating < 8.0) it.rating - 1.5 else it.rating
+                }.thenByDescending { it.popularityScore }
             )
             genre.title == "Ex-Yu klasici" || genre.title == "Ex-Yu serije" -> typedItems.filter { isExYuItem(it) }.sortedWith(
                 compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
@@ -1611,8 +1622,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             else -> typedItems.filter { item ->
                 item.genres.any { it.equals(genre.title, ignoreCase = true) }
             }.sortedWith(
-                compareByDescending<SupabaseCatalogItem> { it.rating }
-                    .thenByDescending { it.popularityScore }
+                compareByDescending<SupabaseCatalogItem> {
+                    if (isEastAsianNicheItem(it) && it.rating < 8.0) it.rating - 1.5 else it.rating
+                }.thenByDescending { it.popularityScore }
             )
         }
     }
