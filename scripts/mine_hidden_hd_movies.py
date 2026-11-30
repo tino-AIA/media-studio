@@ -78,7 +78,7 @@ mem_lock = threading.RLock()
 
 def _create_fresh_http_session():
     sess = requests.Session()
-    adp = requests.adapters.HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=0)
+    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=0)
     sess.mount("https://", adp)
     sess.mount("http://", adp)
     if hasattr(sc, "session"):
@@ -89,13 +89,13 @@ def _create_fresh_http_session():
 _HTTP_SESSION = _create_fresh_http_session()
 
 MAX_MINE_DURATION_SECONDS = 50 * 60
-TARGET_CANDIDATES_PER_RUN = 2500
+TARGET_CANDIDATES_PER_RUN = 1200
 UPLOADER_RESERVE_SECONDS = 10 * 60
 MIN_MOVIE_YEAR = 1930
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 350
 MAX_HD_FILE_SIZE_MB = 14000
-MAX_FILES_PER_MULTI_ITEM = 80
+MAX_FILES_PER_MULTI_ITEM = 25
 MIN_ITEM_SIZE_BYTES = 400_000_000
 MAX_VERSIONS_PER_MOVIE = 3
 CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_monthly_v2"
@@ -133,10 +133,9 @@ def build_monthly_windows():
 
 ALLOWED_COLLECTION_FILTER = (
     '(collection:opensource_movies OR collection:additional_collections_video '
-    'OR collection:community_media OR collection:moviesandfilms '
-    'OR collection:feature_films OR collection:feature_films_unsorted '
-    'OR collection:dvdtray OR collection:dvdtray_inbox '
-    'OR collection:vhsvault OR collection:anime_miscellaneous)'
+    'OR collection:moviesandfilms OR collection:feature_films '
+    'OR collection:feature_films_unsorted OR collection:dvdtray '
+    'OR collection:dvdtray_inbox OR collection:vhsvault)'
 )
 
 HD_SIGNAL_FILTER = (
@@ -583,11 +582,11 @@ def group_multi_movie_files(videos):
     return selected
 
 
-def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts):
+def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts, max_candidates=None):
     total_found = 0
     finished_all = True
     for page in range(1, max_pages + 1):
-        if time.monotonic() > deadline_ts:
+        if time.monotonic() > deadline_ts or (max_candidates and len(candidate_docs) >= max_candidates):
             finished_all = False
             break
         data = direct_json_get(
@@ -611,6 +610,9 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
         if not docs:
             break
         for doc in docs:
+            if max_candidates and len(candidate_docs) >= max_candidates:
+                finished_all = False
+                break
             ident = (doc.get("identifier") or "").strip()
             if not ident or ident in candidate_docs:
                 continue
@@ -624,7 +626,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
             candidate_docs[ident] = doc
-        if page * 100 >= total_found:
+        if not finished_all or page * 100 >= total_found:
             break
     return total_found, finished_all
 
@@ -717,6 +719,7 @@ def mine_hidden_hd_movies():
                 existing_archive_ids=existing_archive_ids,
                 candidate_docs=candidate_docs,
                 deadline_ts=monthly_deadline_ts,
+                max_candidates=TARGET_CANDIDATES_PER_RUN,
             )
             if finished_all:
                 newly_completed_months.append(m_label)
@@ -752,6 +755,7 @@ def mine_hidden_hd_movies():
                 existing_archive_ids=existing_archive_ids,
                 candidate_docs=candidate_docs,
                 deadline_ts=monthly_deadline_ts,
+                max_candidates=TARGET_CANDIDATES_PER_RUN,
             )
             if finished_all:
                 newly_completed_years.append(fy)
@@ -1098,12 +1102,12 @@ def mine_hidden_hd_movies():
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
 
     def run_candidate_pool(items_to_inspect, active_deadline):
-        pool = ThreadPoolExecutor(max_workers=8)
+        pool = ThreadPoolExecutor(max_workers=16)
         try:
-            for start_i in range(0, len(items_to_inspect), 16):
+            for start_i in range(0, len(items_to_inspect), 32):
                 if time.monotonic() > active_deadline:
                     break
-                chunk = items_to_inspect[start_i:start_i + 16]
+                chunk = items_to_inspect[start_i:start_i + 32]
                 futs = [pool.submit(inspect_hd_candidate, d, active_deadline) for d in chunk]
                 try:
                     for fut in as_completed(futs, timeout=min(45, max(2.0, active_deadline - time.monotonic()))):
@@ -1115,9 +1119,9 @@ def mine_hidden_hd_movies():
                     for f in futs:
                         f.cancel()
                 flush_rejected(force=True)
-                if (start_i // 16 + 1) % 8 == 0:
+                if (start_i // 32 + 1) % 4 == 0:
                     print(
-                        f"  ... Obrađeno {min(start_i + 16, len(items_to_inspect))}/{len(items_to_inspect)} kandidata "
+                        f"  ... Obrađeno {min(start_i + 32, len(items_to_inspect))}/{len(items_to_inspect)} kandidata "
                         f"(novi: {added_count[0]}, nadograđeni: {upgraded_count[0]}, koncerti: {added_concerts[0]})...",
                         flush=True,
                     )
@@ -1159,12 +1163,13 @@ def mine_hidden_hd_movies():
                 existing_archive_ids=existing_archive_ids,
                 candidate_docs=single_upl_docs,
                 deadline_ts=deadline_ts - 150,
+                max_candidates=200,
             )
             sorted_single = sorted(
                 single_upl_docs.values(),
                 key=lambda d: float(d.get("downloads") or 0),
                 reverse=True,
-            )[:120]
+            )[:100]
             per_uploader_lists.append(sorted_single)
             print(f"  · Uploader '{upl}': +{len(single_upl_docs)} stavki na profilu (uzorak za brzi prolaz: {len(sorted_single)}).", flush=True)
 
@@ -1179,9 +1184,9 @@ def mine_hidden_hd_movies():
                     if d_id and d_id not in seen_upl_idents:
                         seen_upl_idents.add(d_id)
                         upl_list.append(d_item)
-                if len(upl_list) >= 1000:
+                if len(upl_list) >= 800:
                     break
-            if len(upl_list) >= 1000:
+            if len(upl_list) >= 800:
                 break
 
         if upl_list:
