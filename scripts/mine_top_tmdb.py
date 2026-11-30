@@ -71,12 +71,12 @@ from sync_common import (
 mem_lock = threading.RLock()
 
 CHECKPOINT_ARCHIVE_ID = "checkpoint:tmdb_first_miner"
-MAX_MINE_DURATION_SECONDS = 42 * 60
-TARGET_CANDIDATES_PER_RUN = 1400
-MIN_HD_FILE_SIZE_MB = 300
-DEFAULT_MAX_FILE_SIZE_MB = 14000
+MAX_MINE_DURATION_SECONDS = 40 * 60
+TARGET_CANDIDATES_PER_RUN = 1600
+MIN_HD_FILE_SIZE_MB = 280
+DEFAULT_MAX_FILE_SIZE_MB = 15000
 EPIC_MAX_FILE_SIZE_MB = 38000
-MIN_ITEM_SIZE_BYTES = 320_000_000
+MIN_ITEM_SIZE_BYTES = 290_000_000
 
 PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
 PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*1\b")
@@ -107,7 +107,7 @@ SITE_PREFIX_RE = re.compile(r"(?i)^(?:sanet\.st|www\.[a-z0-9\-]+\.[a-z]{2,4})[\s
 
 def load_tmdb_miner_state():
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
-        return {"year_cursor": 2025, "page_cursor": 1, "mode": "popular"}
+        return {"year_cursor": 2022, "page_cursor": 1, "mode": "vote_count"}
     try:
         r = requests.get(
             f"{SUPABASE_URL}/rest/v1/catalog_items",
@@ -129,7 +129,7 @@ def load_tmdb_miner_state():
                 return data
     except Exception:
         pass
-    return {"year_cursor": 2025, "page_cursor": 1, "mode": "popular"}
+    return {"year_cursor": 2022, "page_cursor": 1, "mode": "vote_count"}
 
 
 def save_tmdb_miner_state(state):
@@ -178,14 +178,14 @@ def has_non_original_dub(arch_md, ident, filename, raw_title, orig_lang):
 
 
 def collect_missing_tmdb_targets(seen_tmdb_ids, state, deadline_ts):
-    """Prikuplja s TMDB-a igrane filmove (bez animacije i dokumentaraca) po godinama i popularnosti."""
+    """Prikuplja s TMDB-a igrane filmove po godinama i broju glasova (najpoznatiji naslovi)."""
     targets = []
     seen_local = set()
-    year_cursor = int(state.get("year_cursor") or 2025)
+    year_cursor = int(state.get("year_cursor") or 2022)
     page_cursor = int(state.get("page_cursor") or 1)
-    mode = state.get("mode") or "popular"
+    mode = state.get("mode") or "vote_count"
 
-    sort_by = "popularity.desc" if mode == "popular" else "vote_count.desc"
+    sort_by = "vote_count.desc" if mode == "vote_count" else "popularity.desc"
 
     while len(targets) < TARGET_CANDIDATES_PER_RUN and time.monotonic() < deadline_ts:
         data = safe_get(
@@ -198,7 +198,7 @@ def collect_missing_tmdb_targets(seen_tmdb_ids, state, deadline_ts):
                 "include_video": "false",
                 "primary_release_year": year_cursor,
                 "without_genres": "16,99,10402",
-                "vote_count.gte": 40,
+                "vote_count.gte": 60,
                 "page": page_cursor,
             },
         )
@@ -220,89 +220,67 @@ def collect_missing_tmdb_targets(seen_tmdb_ids, state, deadline_ts):
         if not results or page_cursor > total_pages:
             page_cursor = 1
             year_cursor -= 1
-            if year_cursor < 1940:
-                year_cursor = 2026
-                mode = "vote_count" if mode == "popular" else "popular"
-                sort_by = "popularity.desc" if mode == "popular" else "vote_count.desc"
+            if year_cursor < 1935:
+                year_cursor = 2024
+                mode = "popularity" if mode == "vote_count" else "vote_count"
+                sort_by = "vote_count.desc" if mode == "vote_count" else "popularity.desc"
 
-    new_state = {
+    return targets, {
         "year_cursor": year_cursor,
         "page_cursor": page_cursor,
         "mode": mode,
     }
-    return targets, new_state
 
 
-def search_archive_movies_and_data(details, imdb_id):
-    """Pretražuje i mediatype:movies i mediatype:data na Archive.org-u po IMDb ID-u, naslovu i slugu."""
+def search_archive_single_combined_query(details):
+    """1 brzi kombinirani upit (movies + data) bez krutog format: filtra kako bi uhvatio i h.264/data uploadove."""
     rel_year = extract_year_from_text(details.get("release_date") or "")
     orig_t = (details.get("orig_title") or "").strip()
     en_t = (details.get("en_title") or "").strip()
 
-    queries = []
-    if imdb_id:
-        queries.append(
-            f'mediatype:(movies OR data) AND "{imdb_id}" AND format:("MPEG4" OR "Matroska") '
-            f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] AND -subject:trailer'
-        )
-
-    title_variants = []
+    or_clauses = []
+    seen_terms = set()
     for t in (orig_t, en_t):
         cleaned = re.sub(r"[^\w\s:'\-&]", " ", t).strip()
         cleaned = re.sub(r"\s+", " ", cleaned)
-        if len(cleaned) >= 2 and cleaned.lower() not in {x.lower() for x in title_variants}:
-            title_variants.append(cleaned)
-        no_colon = re.sub(r"[:\-–—]", " ", cleaned)
-        no_colon = re.sub(r"\s+", " ", no_colon).strip()
-        if len(no_colon) >= 2 and no_colon.lower() not in {x.lower() for x in title_variants}:
-            title_variants.append(no_colon)
+        if len(cleaned) >= 2 and cleaned.lower() not in seen_terms:
+            seen_terms.add(cleaned.lower())
+            slug_part = re.sub(r"[^a-z0-9]+", "*", cleaned.lower()).strip("*")
+            if rel_year > 0:
+                or_clauses.append(f'(title:"{cleaned}" AND "{rel_year}")')
+                if len(slug_part) >= 4:
+                    or_clauses.append(f'(identifier:*{slug_part}*{rel_year}*)')
+            else:
+                or_clauses.append(f'title:"{cleaned}"')
 
-    for tv in title_variants[:2]:
-        slug_part = re.sub(r"[^a-z0-9]+", "*", tv.lower()).strip("*")
-        queries.append(
-            f'mediatype:(movies OR data) AND (title:"{tv}" OR identifier:*{slug_part}*) '
-            f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
-            f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
-        )
-        if rel_year > 0:
-            queries.append(
-                f'mediatype:(movies OR data) AND "{tv}" AND "{rel_year}" '
-                f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
-                f'AND -subject:trailer AND -subject:news'
-            )
+    if not or_clauses:
+        return []
 
-    docs_by_ident = {}
-    for q in queries[:5]:
-        data = safe_get(
-            "https://archive.org/advancedsearch.php",
-            params={
-                "q": q,
-                "fl[]": ["identifier", "title", "year", "downloads", "subject"],
-                "sort[]": "downloads desc",
-                "rows": 18,
-                "output": "json",
-            },
-        )
-        for doc in (data or {}).get("response", {}).get("docs", []):
-            ident = (doc.get("identifier") or "").strip()
-            if ident and ident not in docs_by_ident:
-                docs_by_ident[ident] = doc
+    q = (
+        f'mediatype:(movies OR data) AND ({" OR ".join(or_clauses)}) '
+        f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+        f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
+    )
 
-    return sorted(
-        docs_by_ident.values(),
-        key=lambda d: float(d.get("downloads") or 0),
-        reverse=True,
-    )[:20]
+    data = safe_get(
+        "https://archive.org/advancedsearch.php",
+        params={
+            "q": q,
+            "fl[]": ["identifier", "title", "year", "downloads", "subject"],
+            "sort[]": "downloads desc",
+            "rows": 12,
+            "output": "json",
+        },
+    )
+    return (data or {}).get("response", {}).get("docs", [])[:12]
 
 
 def pick_matching_video_from_multi_item(videos, expected_titles, rel_year, max_size_mb):
-    """Podržava i pojedinačne uploadove i multi-movie kolekcije (gdje je u jednom itemu više filmova)."""
     valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= max_size_mb]
     if not valid_sized:
         return None, False
 
     stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in valid_sized}
-    # Ako item sadrži više različitih filmova (> 3 različita imena datoteka), filtriramo samo one koji odgovaraju naslovu
     if len(stems) > 3:
         expected_norms = [normalize_for_exact_title_compare(t) for t in expected_titles if t]
         matched_vids = []
@@ -338,7 +316,7 @@ def pick_matching_video_from_multi_item(videos, expected_titles, rel_year, max_s
 def mine_top_tmdb():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [TMDB-FIRST MINER] Ciljano rudarenje najpopularnijih igranih filmova (movies + data) ===", flush=True)
+    print("=== [TMDB-FIRST MINER v2] Brzo ciljano rudarenje (1 kombinirani upit + movies/data) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, _ = fetch_existing_catalog_state("movie")
     state = load_tmdb_miner_state()
@@ -373,13 +351,10 @@ def mine_top_tmdb():
         rel_year = extract_year_from_text(details.get("release_date") or "")
         max_size_for_movie = EPIC_MAX_FILE_SIZE_MB if tmdb_rt >= 145 else DEFAULT_MAX_FILE_SIZE_MB
 
-        ext_data = safe_get(f"{TMDB_BASE}/movie/{mid}/external_ids", {"api_key": TMDB_API_KEY})
-        imdb_id = str((ext_data or {}).get("imdb_id") or "").strip().lower()
-
-        candidate_docs = search_archive_movies_and_data(details, imdb_id)
+        candidate_docs = search_archive_single_combined_query(details)
         with mem_lock:
             checked_count[0] += 1
-            if checked_count[0] % 100 == 0:
+            if checked_count[0] % 150 == 0:
                 print(
                     f"  ... Obrađeno {checked_count[0]}/{len(targets)} TMDB filmova (pronađeno novih: {added_count[0]})...",
                     flush=True,
@@ -564,7 +539,7 @@ def mine_top_tmdb():
             flush=True,
         )
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    with ThreadPoolExecutor(max_workers=20) as pool:
         futures = [pool.submit(process_tmdb_movie, mid) for mid in targets]
         for fut in as_completed(futures):
             try:
@@ -575,7 +550,7 @@ def mine_top_tmdb():
     save_tmdb_miner_state(next_state)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [TMDB-FIRST MINER] Završeno za {elapsed:.1f} min! Dodano {added_count[0]} novih filmova "
+        f"=== [TMDB-FIRST MINER v2] Završeno za {elapsed:.1f} min! Dodano {added_count[0]} novih filmova "
         f"(sljedeći kurs: {next_state.get('year_cursor')}, str. {next_state.get('page_cursor')}). ===",
         flush=True,
     )
