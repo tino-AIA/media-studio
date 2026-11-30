@@ -250,9 +250,10 @@ CURATED_HOLLYWOOD_FRANCHISES = [
     (9332, "Drhtaji (Tremors)", 176, "Tremors Collection"),
 ]
 
-# Dodatni ručno uključeni TMDB ID-jevi za specifične franšize (npr. Dina 1984 + 2021 + 2024 u jednoj sagi)
+# Dodatni ručno uključeni TMDB ID-jevi za specifične franšize (npr. Dina 1984 + 2021 + 2024, Men in Black + International)
 EXTRA_FRANCHISE_TMDB_IDS = {
     726871: [841, 438631, 693134],
+    86055: [607, 608, 41154, 479455],
 }
 
 MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE = 2
