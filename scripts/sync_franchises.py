@@ -107,6 +107,22 @@ MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE = 2
 MAX_SYNC_DURATION_SECONDS = 45 * 60
 NON_FEATURE_TITLE_RE = re.compile(r"(?i)\b(?:stand[\s-]*up|specijali?\s+uživo|live\s+at|concert|tour)\b")
 
+# Isključene manje interesantne franšize (provjerava i izvorni EN/JP naziv i prevedeni HR naziv)
+EXCLUDED_FRANCHISE_RE = re.compile(
+    r"(?i)(?:yakuza\s+papiri|battles\s+without\s+honor|"
+    r"re[\s-]*animator|"
+    r"eko\s+eko\s+azarak|"
+    r"\brikyu\b|"
+    r"neustrašiva\s+hijena|fearless\s+hyena|"
+    r"36\.?\s*komora\s+shaolina|36th\s+chamber\s+of\s+shaolin|"
+    r"budistička\s+trilogija|buddhist\s+trilogy|"
+    r"nedovoljno\s+nadareni|les\s+sous[\s-]*dou[ée]s|under[\s-]*gifted|"
+    r"zastrašujuća\s+datoteka|senshi\s+kaiki|senritsu\s+kaiki|"
+    r"crno\s+sunce\s+731|men\s+behind\s+the\s+sun|"
+    r"\bzatoichi\b|"
+    r"vuk\s+samotnjak|lone\s+wolf\s+and\s+cub)"
+)
+
 
 def is_live_action_feature(details):
     """Vraća True isključivo za dugometražne igrane filmove (bez animacije, dokumentaraca, stand-upa i kratkih filmova)."""
@@ -155,7 +171,10 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
 
     src = data or en_data
     raw_name = (src.get("name") or (en_data or {}).get("name") or "").strip()
+    en_raw_name = ((en_data or {}).get("name") or "").strip()
     if NON_FEATURE_TITLE_RE.search(raw_name):
+        return None
+    if EXCLUDED_FRANCHISE_RE.search(f"{raw_name} {en_raw_name}"):
         return None
 
     clean_name = custom_hr_name.strip()
@@ -168,7 +187,7 @@ def fetch_tmdb_collection_info(collection_id, custom_hr_name=""):
         translated = translate_to_croatian(base_n) if base_n else raw_name
         clean_name = translated.strip(" -–—:")
 
-    if NON_FEATURE_TITLE_RE.search(clean_name):
+    if NON_FEATURE_TITLE_RE.search(clean_name) or EXCLUDED_FRANCHISE_RE.search(clean_name):
         return None
 
     overview = ((data or {}).get("overview") or "").strip()
@@ -240,6 +259,9 @@ def discover_extra_collections_from_catalog(catalog_by_tmdb, known_collection_id
         btc = (data or {}).get("belongs_to_collection")
         if btc and btc.get("id"):
             cid = int(btc["id"])
+            cname = str(btc.get("name") or "")
+            if EXCLUDED_FRANCHISE_RE.search(cname):
+                return None
             if cid not in known_collection_ids:
                 return cid
         return None
