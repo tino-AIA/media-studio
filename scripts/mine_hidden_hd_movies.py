@@ -104,6 +104,15 @@ EAST_ASIAN_LANGS = {"ja", "ko", "zh", "cn", "th", "vi"}
 MIN_EAST_ASIAN_TMDB_RATING = 7.6
 MIN_EAST_ASIAN_TMDB_POPULARITY = 12.0
 
+BLOCKED_LGBT_RE = re.compile(
+    r"(?i)(?:\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\w*|homosexual\w*|queer|lgbt\w*|"
+    r"all[\s._-]*male|male[\s._-]*gay|men[\s._-]*on[\s._-]*men|man[\s._-]*on[\s._-]*man|"
+    r"boy[\s._-]*love|yaoi|bara|twinks?|bareback\w*|pat[\s._-]*rocco|mondo[\s._-]*rocco|"
+    r"bruce[\s._-]*labruce|tom[\s._-]*of[\s._-]*finland|bel[\s._-]*ami|corbin[\s._-]*fisher|"
+    r"sean[\s._-]*cody|cockyboys|lucas[\s._-]*entertainment|falcon[\s._-]*studios|"
+    r"titan[\s._-]*men|raging[\s._-]*stallion|kristen[\s._-]*bjorn|cazzo[\s._-]*film|istospoln\w*)\b)"
+)
+
 
 def is_allowed_east_asian_movie(details, target_media_type):
     """Propušta japanske/azijske filmove samo ako su vrhunski po TMDB-u."""
@@ -622,7 +631,11 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
             if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob) or EXPLICIT_DUB_RE.search(blob):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
-            if contains_hentai_or_adult(ident, blob) or contains_blocked_regional_or_arabic(ident, blob):
+            if (
+                BLOCKED_LGBT_RE.search(blob)
+                or contains_hentai_or_adult(ident, blob)
+                or contains_blocked_regional_or_arabic(ident, blob)
+            ):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
             candidate_docs[ident] = doc
@@ -789,6 +802,8 @@ def mine_hidden_hd_movies():
             return False
         if JUNK_NOISE_RE.search(best["filename"]):
             return False
+        if BLOCKED_LGBT_RE.search(f"{ident} {best['filename']} {raw_title}"):
+            return False
 
         imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
             ident, doc, best, arch_md, allow_item_fallback=(not is_multi_package)
@@ -831,6 +846,21 @@ def mine_hidden_hd_movies():
 
         details = get_tmdb_movie_details(mid)
         if not details or not details.get("poster_path"):
+            return False
+
+        full_check_blob = " ".join(
+            str(x) for x in [
+                ident,
+                best.get("filename") or "",
+                raw_title,
+                details.get("orig_title") or "",
+                details.get("hr_title") or "",
+                details.get("overview_hr") or "",
+                arch_md.get("subject") or "",
+                arch_md.get("description") or "",
+            ] if x
+        )
+        if BLOCKED_LGBT_RE.search(full_check_blob):
             return False
 
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
