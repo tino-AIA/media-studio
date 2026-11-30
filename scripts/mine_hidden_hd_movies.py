@@ -100,6 +100,23 @@ MIN_ITEM_SIZE_BYTES = 400_000_000
 MAX_VERSIONS_PER_MOVIE = 3
 CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_monthly_v2"
 
+EAST_ASIAN_LANGS = {"ja", "ko", "zh", "cn", "th", "vi"}
+MIN_EAST_ASIAN_TMDB_RATING = 7.6
+MIN_EAST_ASIAN_TMDB_POPULARITY = 12.0
+
+
+def is_allowed_east_asian_movie(details, target_media_type):
+    """Propušta japanske/azijske filmove samo ako su vrhunski po TMDB-u."""
+    if target_media_type != "movie":
+        return True
+    orig_lang = (details.get("original_language") or "").lower()
+    if orig_lang in EAST_ASIAN_LANGS:
+        vote_avg = float(details.get("vote_average") or 0.0)
+        tmdb_pop = float(details.get("popularity") or 0.0)
+        if vote_avg < MIN_EAST_ASIAN_TMDB_RATING or tmdb_pop < MIN_EAST_ASIAN_TMDB_POPULARITY:
+            return False
+    return True
+
 
 def build_monthly_windows():
     """Svi mjeseci uploada od 2026-12 unatrag do 2006-01 (cijela povijest Archive.org videa)."""
@@ -187,6 +204,18 @@ ROCK_METAL_RE = re.compile(
 _REJECTED_BUFFER = []
 
 
+def _supabase_headers(prefer=""):
+    headers = {
+        "apikey": SUPABASE_SERVICE_KEY,
+        "Content-Type": "application/json",
+    }
+    if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
+
+
 def sync_discovered_uploaders_to_supabase(uploader_emails):
     """Trajno sprema sve novootkrivene uploadere u Supabase tablicu trusted_uploaders."""
     clean_emails = sorted({
@@ -200,13 +229,8 @@ def sync_discovered_uploaders_to_supabase(uploader_emails):
         r = _HTTP_SESSION.post(
             f"{SUPABASE_URL}/rest/v1/trusted_uploaders",
             params={"on_conflict": "email"},
-            headers={
-                "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-                "Content-Type": "application/json",
-                "Prefer": "resolution=ignore-duplicates,return=minimal",
-            },
-            json=[{"email": em} for em in clean_emails],
+            headers=_supabase_headers(prefer="resolution=ignore-duplicates,return=minimal"),
+            json=[{"email": em, "is_active": True} for em in clean_emails],
             timeout=(5, 20),
         )
         if r.status_code in (200, 201, 204):
@@ -312,10 +336,7 @@ def load_miner_checkpoint():
                     "archive_id": f"eq.{cid}",
                     "limit": 1,
                 },
-                headers={
-                    "apikey": SUPABASE_SERVICE_KEY,
-                    "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-                },
+                headers=_supabase_headers(),
                 timeout=(5, 20),
             )
             if r.status_code == 200:
@@ -811,6 +832,9 @@ def mine_hidden_hd_movies():
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
         target_media_type = concert_mtype or "movie"
 
+        if not is_allowed_east_asian_movie(details, target_media_type):
+            return False
+
         g_ids_set = set(details.get("genre_ids") or [])
         if target_media_type == "movie" and 99 in g_ids_set and not (g_ids_set & (NARRATIVE_GENRE_IDS - {10770})):
             return False
@@ -1102,13 +1126,11 @@ def mine_hidden_hd_movies():
 
     run_candidate_pool(cand_list, monthly_deadline_ts)
 
-    # Automatski upis svih novootkrivenih uploadera u Supabase tablicu trusted_uploaders
     all_found_uploaders = list(dict.fromkeys(discovered_gold_uploaders + queued_uploaders))
     saved_upl_cnt = sync_discovered_uploaders_to_supabase(all_found_uploaders)
     if saved_upl_cnt > 0:
         print(f"  ✓ Spremljeno/sinkronizirano {saved_upl_cnt} uploadera u Supabase tablicu 'trusted_uploaders'.", flush=True)
 
-    # Korak 3/3: Praćenje profila uploadera (ravnomjerno po svakom profilu + ostatak odrađuje mine_trusted_uploaders.py)
     target_upls = []
     for u in discovered_gold_uploaders + queued_uploaders:
         if u and u not in mined_uploaders and u not in target_upls:
@@ -1146,7 +1168,6 @@ def mine_hidden_hd_movies():
             per_uploader_lists.append(sorted_single)
             print(f"  · Uploader '{upl}': +{len(single_upl_docs)} stavki na profilu (uzorak za brzi prolaz: {len(sorted_single)}).", flush=True)
 
-        # Round-robin spajanje tako da svaki uploader dobije jednaku priliku prije isteka vremena
         upl_list = []
         seen_upl_idents = set()
         max_len = max((len(lst) for lst in per_uploader_lists), default=0)
