@@ -93,12 +93,18 @@ object SupabaseRepository {
         "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,popularity_score," +
             "poster_url,stream_url,is_featured,is_valid,tmdb_runtime,archive_runtime"
 
-    private const val CATALOG_CACHE_FILE = "supabase_catalog_ultralite_v4.json"
+    private const val CATALOG_CACHE_FILE = "supabase_catalog_ultralite_v5.json"
     private const val FRANCHISES_CACHE_FILE = "supabase_franchises_cache.json"
 
     private val JUNK_MEDIA_REGEX = Regex(
         "(?i)(commentary|watch[\\s._-]*along|walkthrough|longplay|gameplay|playthrough|speedrun|" +
             "trailer|teaser|preview|review|reaction|reacts|ps2|ps3|ps4|gamecube|xbox|nintendo|wii|pcsx2|dolphin|emulator)"
+    )
+
+    private val SHORT_CARTOON_GENRES = setOf(
+        "Disney kratki crtići",
+        "Klasični crtići",
+        "Ex-Yu crtići"
     )
 
     private var filesDirRef: File? = null
@@ -135,6 +141,7 @@ object SupabaseRepository {
                 "supabase_catalog_cache.json",
                 "supabase_catalog_lite_v2.json",
                 "supabase_catalog_ultralite_v3.json",
+                "supabase_catalog_ultralite_v4.json",
                 "supabase_author_movies_cache.json"
             ).forEach { oldName ->
                 try { File(fDir, oldName).delete() } catch (_: Exception) { }
@@ -383,12 +390,15 @@ object SupabaseRepository {
         val junkBlob = "${item.archiveId}${item.streamUrl}"
         if (JUNK_MEDIA_REGEX.containsMatchIn(junkBlob)) return true
 
+        val isShortCartoon = item.genres.any { it in SHORT_CARTOON_GENRES } ||
+            item.title.contains("kratki", ignoreCase = true)
+
         if (item.mediaType == "movie" && item.archiveRuntime > 0) {
             if (item.tmdbRuntime >= 65) {
                 val minAllowed = (item.tmdbRuntime * 0.72).toInt()
                 val maxAllowed = (item.tmdbRuntime * 1.30).toInt()
                 if (item.archiveRuntime !in minAllowed..maxAllowed) return true
-            } else if (item.archiveRuntime < 45 && !item.title.contains("kratki", ignoreCase = true)) {
+            } else if (item.archiveRuntime < 45 && !isShortCartoon) {
                 return true
             }
         }
