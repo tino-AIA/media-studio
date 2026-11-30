@@ -21,6 +21,7 @@ from mine_hidden_hd_movies import (
     PART1_MARKER_RE,
     PART2_ONLY_RE,
     _HTTP_SESSION,
+    _supabase_headers,
     choose_streamable_video_file,
     classify_concert_route,
     direct_json_get,
@@ -28,6 +29,7 @@ from mine_hidden_hd_movies import (
     flush_rejected,
     group_multi_movie_files,
     has_non_original_dub_audio,
+    is_allowed_east_asian_movie,
     lookup_tmdb_by_imdb_id,
     mark_rejected,
     search_tmdb_by_filename_title,
@@ -60,18 +62,6 @@ MAX_PAGES_PER_UPLOADER = 100
 MAX_ITEMS_PER_RUN = 3000
 
 mem_lock = threading.RLock()
-
-
-def _supabase_headers(prefer=""):
-    headers = {
-        "apikey": SUPABASE_SERVICE_KEY,
-        "Content-Type": "application/json",
-    }
-    if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
-        headers["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
-    if prefer:
-        headers["Prefer"] = prefer
-    return headers
 
 
 def fetch_trusted_uploaders(limit=250):
@@ -278,6 +268,9 @@ def mine_trusted_uploaders():
 
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
         target_media_type = concert_mtype or "movie"
+
+        if not is_allowed_east_asian_movie(details, target_media_type):
+            return False
 
         g_ids_set = set(details.get("genre_ids") or [])
         if target_media_type == "movie" and 99 in g_ids_set and not (g_ids_set & (NARRATIVE_GENRE_IDS - {10770})):
