@@ -214,6 +214,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "gag reel", "blooper", "unboxing", "reaction", "commercial", "promo"
     )
 
+    private val shortCartoonNoiseRegex = Regex(
+        "(?i)(?:friday\\s+night\\s+funkin|zagrajmy|let'?s\\s*play|playthrough|walkthrough|longplay|" +
+            "speedrun|retromat|funny\\s+cartoon\\s+for\\s+kids|cartoon\\s+love\\s+story|" +
+            "sings\\s+goofy\\s+goober|animation\\s+breakdowns?|secret\\s+galaxy|the\\s+history\\s+of\\s+chip|" +
+            "discovery\\s+education|cut\\s+sequence\\s+from|music\\s+and\\s+effects|minecraft|roblox|gacha\\s+life)"
+    )
+
     private val animationKeywords = listOf(
         "animirani", "crtani", "crtić", "cartoon", "animation", "anime", "pixar", "disney",
         "looney tunes", "tom and jerry", "bugs bunny", "popeye", "ghibli", "chihiro",
@@ -780,6 +787,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return animationKeywords.any { blob.contains(it) }
     }
 
+    private fun isShortCartoonNoise(item: SupabaseCatalogItem): Boolean {
+        return shortCartoonNoiseRegex.containsMatchIn("${item.title} ${item.archiveId} ${item.streamUrl}")
+    }
+
     private fun isDisneyOrPixarItem(item: SupabaseCatalogItem): Boolean {
         if (item.genres.any {
                 it.equals("Disney i Pixar klasici", ignoreCase = true) ||
@@ -868,8 +879,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 else -> {
                     if (isAdultOrEroticItem(item)) adultList.add(item)
-                    else if (isAnimatedItem(item)) animMovies.add(item)
-                    else liveMovies.add(item)
+                    else if (isAnimatedItem(item)) {
+                        if (!isShortCartoonNoise(item)) animMovies.add(item)
+                    } else liveMovies.add(item)
                 }
             }
         }
@@ -997,7 +1009,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val shortCartoons = animatedMoviesAndShorts.filter { item ->
-            item.genres.any {
+            !isShortCartoonNoise(item) && item.genres.any {
                 it.equals("Klasični crtići", ignoreCase = true) ||
                     it.equals("Disney kratki crtići", ignoreCase = true)
             }
@@ -1472,7 +1484,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (genre.isAnimationCategory) {
             val animMovies = snap.animatedMoviesAndShorts
             val shortCartoons = animMovies.filter { item ->
-                item.genres.any { g ->
+                !isShortCartoonNoise(item) && item.genres.any { g ->
                     g.equals("Klasični crtići", ignoreCase = true) ||
                         g.equals("Disney kratki crtići", ignoreCase = true)
                 }
