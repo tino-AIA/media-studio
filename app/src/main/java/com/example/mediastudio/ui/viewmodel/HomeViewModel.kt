@@ -265,6 +265,37 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "smogovci", "otpisani", "bolji život", "vruć vetar", "kamiondžije"
     )
 
+    private val iconicConcertArtists = listOf(
+        "queen", "pink floyd", "led zeppelin", "metallica", "ac/dc", "acdc", "iron maiden",
+        "nirvana", "guns n' roses", "guns n roses", "u2", "rolling stones", "beatles",
+        "david bowie", "michael jackson", "madonna", "prince", "elton john", "eric clapton",
+        "dire straits", "depeche mode", "coldplay", "radiohead", "pearl jam",
+        "red hot chili peppers", "foo fighters", "black sabbath", "deep purple",
+        "bob marley", "bob dylan", "bruce springsteen", "the who", "jimi hendrix",
+        "doors", "eagles", "fleetwood mac", "phil collins", "genesis", "sting", "police",
+        "bon jovi", "aerosmith", "van halen", "kiss", "judas priest", "slayer", "megadeth",
+        "pantera", "rammstein", "system of a down", "linkin park", "rage against the machine",
+        "green day", "oasis", "blur", "cure", "smiths", "rem", "r.e.m.", "talking heads",
+        "frank sinatra", "elvis presley", "whitney houston", "celine dion", "adele",
+        "beyonce", "beyoncé", "taylor swift", "lady gaga", "robbie williams", "george michael",
+        "tina turner", "stevie wonder", "ray charles", "aretha franklin", "james brown",
+        "pavarotti", "luciano pavarotti", "three tenors", "andrea bocelli", "andre rieu",
+        "andré rieu", "philharmonic", "symphony", "berliner philharmoniker", "wiener philharmoniker",
+        "miles davis", "john coltrane", "louis armstrong", "ella fitzgerald", "b.b. king", "bb king"
+    )
+
+    private val officialConcertMarkersRegex = Regex(
+        "(?i)\\b(official|dvd|blu-?ray|bdrip|brrip|remastered|restored|1080p|720p|4k|2160p|" +
+            "unplugged|mtv\\s+unplugged|live\\s+aid|woodstock|wembley|madison\\s+square\\s+garden|" +
+            "royal\\s+albert\\s+hall|red\\s+rocks|montreux|glastonbury|rock\\s+in\\s+rio|" +
+            "live\\s+at\\s+pompeii|live\\s+at\\s+budokan|live\\s+at\\s+the\\s+apollo|pulse|delicate\\s+sound)\\b"
+    )
+
+    private val bootlegConcertPenaltyRegex = Regex(
+        "(?i)\\b(bootleg|audience|fancam|fan\\s*cam|camrip|handheld|taper|aud\\d*|rehearsal|" +
+            "soundcheck|karaoke|tribute|cover\\s+band|audio\\s+only|interview|behind\\s+the\\s+scenes)\\b"
+    )
+
     val exactAuthorOrder = listOf(
         "Martin Scorsese", "Steven Spielberg", "Quentin Tarantino", "Stanley Kubrick",
         "Christopher Nolan", "Ridley Scott", "James Cameron", "Peter Jackson",
@@ -818,6 +849,36 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun computeConcertPriorityScore(item: SupabaseCatalogItem): Double {
+        val blob = "${item.title} ${item.archiveId} ${item.streamUrl}".lowercase()
+        var score = item.popularityScore + (item.rating * 250.0)
+
+        if (item.tmdbId > 0) score += 2200.0
+        if (item.isFeatured) score += 1500.0
+        if (officialConcertMarkersRegex.containsMatchIn(blob)) score += 1800.0
+        if (iconicConcertArtists.any { blob.contains(it) }) score += 2000.0
+
+        score += when (computeQualityTier(item)) {
+            2 -> 900.0
+            0 -> -400.0
+            else -> 0.0
+        }
+
+        if (bootlegConcertPenaltyRegex.containsMatchIn(blob)) {
+            score -= 3500.0
+        }
+
+        return score
+    }
+
+    private fun rankConcertItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
+        return items.sortedWith(
+            compareByDescending<SupabaseCatalogItem> { computeConcertPriorityScore(it) }
+                .thenByDescending { it.rating }
+                .thenByDescending { it.popularityScore }
+        )
+    }
+
     private fun rankTop10Items(
         items: List<SupabaseCatalogItem>,
         minRating: Double = 6.0
@@ -1103,14 +1164,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        val rankedConcerts = rankConcertItems(concerts)
         val builtConcertCategories = concertGenreDefinitions.mapNotNull { genre ->
             if (genre.title.startsWith("Top 10")) {
-                val top10 = rankTop10Items(concerts, minRating = 0.0).take(10).map { it.toArchiveMovie() }
+                val top10 = rankedConcerts.take(10).map { it.toArchiveMovie() }
                 if (top10.isNotEmpty()) genre to top10 else null
             } else {
-                val matching = concerts.filter { item ->
+                val matching = rankedConcerts.filter { item ->
                     item.genres.any { it.equals(genre.title, ignoreCase = true) }
-                }.sortedByDescending { it.popularityScore }.take(20).map { it.toArchiveMovie() }
+                }.take(20).map { it.toArchiveMovie() }
                 if (matching.isNotEmpty()) genre to matching else null
             }
         }
@@ -1532,15 +1594,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         return when {
-            genre.title.startsWith("Top 10") -> rankTop10Items(
-                typedItems,
-                minRating = if (genre.isConcertCategory) 0.0 else 6.0
-            )
+            genre.title.startsWith("Top 10") -> if (genre.isConcertCategory) {
+                rankConcertItems(typedItems)
+            } else {
+                rankTop10Items(typedItems, minRating = 6.0)
+            }
             genre.title == "Klasici i Najgledanije" -> typedItems.sortedWith(
                 compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
             )
             genre.title == "Ex-Yu klasici" || genre.title == "Ex-Yu serije" -> typedItems.filter { isExYuItem(it) }.sortedWith(
                 compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
+            )
+            genre.isConcertCategory -> rankConcertItems(
+                typedItems.filter { item -> item.genres.any { it.equals(genre.title, ignoreCase = true) } }
             )
             else -> typedItems.filter { item ->
                 item.genres.any { it.equals(genre.title, ignoreCase = true) }
