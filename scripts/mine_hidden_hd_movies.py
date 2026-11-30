@@ -105,6 +105,11 @@ RESTRICTED_REGIONAL_LANGS = {"ja", "ko", "zh", "cn", "th", "vi", "el", "tr", "he
 MIN_RESTRICTED_LANG_TMDB_RATING = 7.6
 MIN_RESTRICTED_LANG_TMDB_POPULARITY = 12.0
 
+MULTI_PACKAGE_HINT_RE = re.compile(
+    r"(?i)\b(?:filmography|complete|collection|anthology|trilogy|quadrilogy|"
+    r"pack|boxset|box[\s._-]*set|volumes|vol\.?\s*\d|movies|films|cartoons)\b"
+)
+
 BLOCKED_LGBT_RE = re.compile(
     r"(?i)(?:\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\w*|homosexual\w*|queer|lgbt\w*|"
     r"all[\s._-]*male|male[\s._-]*gay|men[\s._-]*on[\s._-]*men|man[\s._-]*on[\s._-]*man|"
@@ -369,7 +374,6 @@ def probe_archive_upload_year_counts():
         pass
 
     if not year_counts:
-        # Fallback: brza provjera siječnja i srpnja svake godine da prepoznamo gustoću uploada po godinama
         for yr in range(2026, 2005, -1):
             sample_q = (
                 f'mediatype:(movies OR data) AND {ALLOWED_COLLECTION_FILTER} '
@@ -706,6 +710,9 @@ def collect_pages_slice_for_query(
                 continue
             if ident.lower().startswith(("youtube-", "yt-")):
                 continue
+            if ident in existing_archive_ids:
+                if not MULTI_PACKAGE_HINT_RE.search(f"{ident} {doc.get('title') or ''}"):
+                    continue
             blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''}"
             if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob) or EXPLICIT_DUB_RE.search(blob):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
@@ -795,7 +802,6 @@ def mine_hidden_hd_movies():
         pages_done = max(0, int(st.get("next_page") or 1) - 1)
         added_so_far = int(st.get("added") or 0)
         hit_bonus = added_so_far * 250
-        # Prioritet: mjeseci s najviše HD stavki + dobrim učinkom, uz blago pomicanje naprijed ako je već obrađeno puno stranica
         score = max(known_found, est_density * 10) + hit_bonus - (pages_done * 80)
         return (score, m_lbl)
 
@@ -849,7 +855,7 @@ def mine_hidden_hd_movies():
             slice_updates[m_label] = st
             print(
                 f"  · Mjesec {m_label} (str. {start_pg}->{next_pg - 1}): ukupno {num_found} HD stavki -> "
-                f"+{len(candidate_docs) - before_cnt} kandidata (ukupno u redu: {len(candidate_docs)}){' [DOVRŠEN]' if finished_all else ''}.",
+                f"+{len(candidate_docs) - before_cnt} novih kandidata (ukupno u redu: {len(candidate_docs)}){' [DOVRŠEN]' if finished_all else ''}.",
                 flush=True,
             )
     else:
@@ -1310,7 +1316,6 @@ def mine_hidden_hd_movies():
 
     run_candidate_pool(cand_list, monthly_deadline_ts)
 
-    # Ažuriraj statistiku mjesečnih isječaka i odmah spremi checkpoint
     for m_k, st_val in slice_updates.items():
         month_stats[m_k] = st_val
 
@@ -1331,7 +1336,6 @@ def mine_hidden_hd_movies():
         ust = uploader_stats.get(u) or {}
         hits = int(ust.get("hits") or 0)
         insp = int(ust.get("inspected") or 0)
-        # Uploaderi s potvrđenim pogocima idu prvi; oni s >25 pregleda i 0 pogodaka idu na dno
         if insp >= 25 and hits == 0:
             return (-100, -insp)
         rate = (hits / max(1, insp)) if insp > 0 else 0.25
@@ -1376,7 +1380,7 @@ def mine_hidden_hd_movies():
                 reverse=True,
             )[:80]
             per_uploader_lists.append(sorted_single)
-            print(f"  · Uploader '{upl}': +{len(single_upl_docs)} stavki na profilu (uzorak: {len(sorted_single)}).", flush=True)
+            print(f"  · Uploader '{upl}': +{len(single_upl_docs)} novih stavki na profilu (uzorak: {len(sorted_single)}).", flush=True)
 
         upl_list = []
         seen_upl_idents = set()
