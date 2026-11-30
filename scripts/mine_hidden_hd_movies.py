@@ -88,8 +88,8 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_MINE_DURATION_SECONDS = 50 * 60
-TARGET_CANDIDATES_PER_RUN = 1200
+MAX_MINE_DURATION_SECONDS = 42 * 60
+TARGET_CANDIDATES_PER_RUN = 800
 UPLOADER_RESERVE_SECONDS = 10 * 60
 MIN_MOVIE_YEAR = 1930
 MAX_MOVIE_YEAR = 2026
@@ -184,8 +184,9 @@ GENERIC_STEM_RE = re.compile(
 
 EXPLICIT_DUB_RE = re.compile(
     r"(?i)(?:^|[\s._(\[-])(?:lat|latino|castellano|doblado|espanol|español|audio[\s._-]*esp|"
+    r"peliculasbluray|cinecalidad|gnula|repelis|cuevana|wawacity|zone[\s._-]*telechargement|torrent9|cpasbien|"
     r"dublado|vff|vfq|truefrench|italian[\s._-]*dub|german[\s._-]*dub|russian[\s._-]*dub|"
-    r"hindi[\s._-]*dub|lektor|dubbed)(?:$|[\s._)\]-])"
+    r"hindi[\s._-]*dub|lektor|pldub|dubbed)(?:$|[\s._)\]-])"
 )
 FOREIGN_TAG_RE = re.compile(
     r"(?i)(?:^|[\s._(\[-])(?:esp|spa|spanish|french|fra|fre|italian|ita|german|ger|deu|deutsch|"
@@ -622,6 +623,9 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
         resp = data.get("response") or {}
         if page == 1:
             total_found = int(resp.get("numFound") or 0)
+            if total_found == 0:
+                finished_all = False
+                break
         docs = resp.get("docs") or []
         if not docs:
             break
@@ -723,7 +727,7 @@ def mine_hidden_hd_movies():
     if pending_months:
         print(f"1/3 Iscrpno mjesečno skeniranje movies + data (cilj ~{TARGET_CANDIDATES_PER_RUN} kandidata)...", flush=True)
         for m_label, d_from, d_to in pending_months:
-            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > monthly_deadline_ts - 600:
+            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > monthly_deadline_ts - 480:
                 break
             q = (
                 f'mediatype:(movies OR data) AND {ALLOWED_COLLECTION_FILTER} '
@@ -731,6 +735,7 @@ def mine_hidden_hd_movies():
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
                 f'AND publicdate:[{d_from} TO {d_to}] '
                 f'AND {HD_SIGNAL_FILTER} '
+                f'AND NOT access-restricted-item:true '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
             before_cnt = len(candidate_docs)
@@ -759,7 +764,7 @@ def mine_hidden_hd_movies():
             pending_years = all_film_years
         print("1/3 Dodatno skeniranje po godini produkcije filma (1950–2026)...", flush=True)
         for fy in pending_years:
-            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > monthly_deadline_ts - 600:
+            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > monthly_deadline_ts - 480:
                 break
             q = (
                 f'mediatype:(movies OR data) AND {ALLOWED_COLLECTION_FILTER} '
@@ -767,6 +772,7 @@ def mine_hidden_hd_movies():
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
                 f'AND year:{fy} '
                 f'AND {HD_SIGNAL_FILTER} '
+                f'AND NOT access-restricted-item:true '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
             before_cnt = len(candidate_docs)
@@ -898,8 +904,13 @@ def mine_hidden_hd_movies():
             return False
 
         tmdb_rt = int(details.get("runtime") or 0)
+        size_mb_val = float(best.get("size_mb") or 0)
         if tmdb_rt >= 65 and arch_rt > 0:
             if not (int(tmdb_rt * 0.72) <= arch_rt <= int(tmdb_rt * 1.30)):
+                return False
+        elif tmdb_rt >= 75 and arch_rt == 0:
+            min_required_mb = 650.0 if int(best.get("height") or 0) >= 1000 else 450.0
+            if size_mb_val < min_required_mb:
                 return False
         elif 0 < arch_rt < 45:
             return False
@@ -1171,6 +1182,15 @@ def mine_hidden_hd_movies():
 
     run_candidate_pool(cand_list, monthly_deadline_ts)
 
+    completed_months.update(newly_completed_months)
+    completed_film_years.update(newly_completed_years)
+    save_miner_checkpoint({
+        "completed_months": sorted(completed_months),
+        "completed_film_years": sorted(completed_film_years),
+        "mined_uploaders": sorted(mined_uploaders)[-600:],
+        "queued_uploaders": queued_uploaders[-200:],
+    })
+
     all_found_uploaders = list(dict.fromkeys(discovered_gold_uploaders + queued_uploaders))
     saved_upl_cnt = sync_discovered_uploaders_to_supabase(all_found_uploaders)
     if saved_upl_cnt > 0:
@@ -1195,7 +1215,8 @@ def mine_hidden_hd_movies():
             uq = (
                 f'mediatype:(movies OR data) AND uploader:"{upl}" '
                 f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
-                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *]'
+                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+                f'AND NOT access-restricted-item:true'
             )
             single_upl_docs = {}
             collect_all_pages_for_query(
@@ -1236,8 +1257,6 @@ def mine_hidden_hd_movies():
 
     flush_rejected(force=True)
 
-    completed_months.update(newly_completed_months)
-    completed_film_years.update(newly_completed_years)
     save_miner_checkpoint({
         "completed_months": sorted(completed_months),
         "completed_film_years": sorted(completed_film_years),
