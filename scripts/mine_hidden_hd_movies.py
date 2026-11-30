@@ -52,7 +52,6 @@ from sync_common import (
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
     clean_filename_to_title,
-    compute_aspect_tier,
     compute_true_quality_score,
     contains_blocked_regional_or_arabic,
     contains_hentai_or_adult,
@@ -92,13 +91,14 @@ _HTTP_SESSION = _create_fresh_http_session()
 MAX_MINE_DURATION_SECONDS = 50 * 60
 TARGET_CANDIDATES_PER_RUN = 2500
 UPLOADER_RESERVE_SECONDS = 10 * 60
-MIN_MOVIE_YEAR = 1970
+MIN_MOVIE_YEAR = 1930
 MAX_MOVIE_YEAR = 2026
-MIN_HD_FILE_SIZE_MB = 420
-MAX_HD_FILE_SIZE_MB = 8500
-MIN_ITEM_SIZE_BYTES = 500_000_000
+MIN_HD_FILE_SIZE_MB = 350
+MAX_HD_FILE_SIZE_MB = 14000
+MAX_FILES_PER_MULTI_ITEM = 80
+MIN_ITEM_SIZE_BYTES = 400_000_000
 MAX_VERSIONS_PER_MOVIE = 3
-CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_monthly_v1"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:hd_miner_monthly_v2"
 
 
 def build_monthly_windows():
@@ -126,7 +126,8 @@ HD_SIGNAL_FILTER = (
     '(1080p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip OR WEB-DL OR WEBRip '
     'OR HDRip OR x265 OR HEVC OR REMUX OR x264 OR H264 OR Criterion OR Arrow '
     'OR Eureka OR "Kino Lorber" OR Imprint OR Radiance OR "Disk Kino" OR BFI '
-    'OR "Vinegar Syndrome" OR "Shout Factory" OR Indicator OR Carlotta OR "Second Sight" OR DVD)'
+    'OR "Vinegar Syndrome" OR "Shout Factory" OR Indicator OR Carlotta OR "Second Sight" '
+    'OR filmography OR trilogy OR anthology OR collection OR DVD)'
 )
 
 IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
@@ -273,32 +274,41 @@ def direct_json_get(url, params=None, timeout=(2.5, 4)):
 
 
 def load_miner_checkpoint():
-    try:
-        r = _HTTP_SESSION.get(
-            f"{SUPABASE_URL}/rest/v1/catalog_items",
-            params={
-                "select": "description_hr",
-                "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}",
-                "limit": 1,
-            },
-            headers={
-                "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-            },
-            timeout=(5, 20),
-        )
-        if r.status_code == 200:
-            rows = r.json() or []
-            if rows and rows[0].get("description_hr"):
-                data = json.loads(rows[0]["description_hr"])
-                return {
-                    "completed_months": list(data.get("completed_months") or []),
-                    "completed_film_years": list(data.get("completed_film_years") or []),
-                    "mined_uploaders": list(data.get("mined_uploaders") or []),
-                    "queued_uploaders": list(data.get("queued_uploaders") or []),
-                }
-    except Exception:
-        pass
+    for cid in (CHECKPOINT_ARCHIVE_ID, "checkpoint:hd_miner_monthly_v1"):
+        try:
+            r = _HTTP_SESSION.get(
+                f"{SUPABASE_URL}/rest/v1/catalog_items",
+                params={
+                    "select": "description_hr",
+                    "archive_id": f"eq.{cid}",
+                    "limit": 1,
+                },
+                headers={
+                    "apikey": SUPABASE_SERVICE_KEY,
+                    "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                },
+                timeout=(5, 20),
+            )
+            if r.status_code == 200:
+                rows = r.json() or []
+                if rows and rows[0].get("description_hr"):
+                    data = json.loads(rows[0]["description_hr"])
+                    if cid == CHECKPOINT_ARCHIVE_ID:
+                        return {
+                            "completed_months": list(data.get("completed_months") or []),
+                            "completed_film_years": list(data.get("completed_film_years") or []),
+                            "mined_uploaders": list(data.get("mined_uploaders") or []),
+                            "queued_uploaders": list(data.get("queued_uploaders") or []),
+                        }
+                    # Nasljeđujemo listu uploadera iz v1, ali mjesece ponovno prolazimo za multi-movie pakete + data
+                    return {
+                        "completed_months": [],
+                        "completed_film_years": [],
+                        "mined_uploaders": list(data.get("mined_uploaders") or []),
+                        "queued_uploaders": list(data.get("queued_uploaders") or []),
+                    }
+        except Exception:
+            pass
     return {
         "completed_months": [],
         "completed_film_years": [],
@@ -314,7 +324,7 @@ def save_miner_checkpoint(state):
             [{
                 "archive_id": CHECKPOINT_ARCHIVE_ID,
                 "tmdb_id": 0,
-                "title": "HD Miner Monthly Checkpoint v1",
+                "title": "HD Miner Monthly + Multi-Movie Checkpoint v2",
                 "media_type": "movie",
                 "genres": [],
                 "release_year": 0,
@@ -436,52 +446,53 @@ def search_tmdb_by_filename_title(title_candidates, parsed_y):
     return None
 
 
-def extract_hidden_movie_candidates(ident, doc, videos, arch_md):
-    meta_blob = " ".join(
-        str(x) for x in [
-            ident,
-            doc.get("title"),
-            doc.get("description"),
-            doc.get("subject"),
-            arch_md.get("title"),
-            arch_md.get("description"),
-            arch_md.get("external-identifier"),
-        ] if x
-    )
-    imdb_match = IMDB_ID_RE.search(meta_blob)
+def extract_candidates_for_file(ident, doc, video_obj, arch_md, allow_item_fallback=True):
+    """Izvlači IMDb ID, kandidate naslova i godinu za pojedinačnu datoteku (ili cijeli item)."""
+    fn = unquote(str(video_obj.get("filename") or ""))
+    imdb_match = IMDB_ID_RE.search(fn)
+    if not imdb_match and allow_item_fallback:
+        meta_blob = " ".join(
+            str(x) for x in [
+                ident,
+                doc.get("title"),
+                doc.get("description"),
+                doc.get("subject"),
+                arch_md.get("title"),
+                arch_md.get("description"),
+                arch_md.get("external-identifier"),
+            ] if x
+        )
+        imdb_match = IMDB_ID_RE.search(meta_blob)
     imdb_id = imdb_match.group(1).lower() if imdb_match else ""
 
     title_candidates = []
     detected_year = 0
 
-    sorted_vids = sorted(videos, key=lambda v: float(v.get("size_mb") or 0), reverse=True)
-    for v in sorted_vids[:3]:
-        fn = unquote(str(v.get("filename") or ""))
-        parts = [p for p in fn.split("/") if p]
-        for part in reversed(parts):
-            stem = os.path.splitext(part)[0]
-            if GENERIC_STEM_RE.match(stem):
-                continue
-            cleaned, y = clean_filename_to_title(stem, fallback_to_stem=False)
-            if cleaned and len(cleaned) >= 2 and not GENERIC_STEM_RE.match(cleaned):
-                if cleaned.lower() not in {t.lower() for t in title_candidates}:
-                    title_candidates.append(cleaned)
-                if not detected_year and y:
-                    detected_year = y
-
-    raw_title = arch_md.get("title") or doc.get("title") or ""
-    if isinstance(raw_title, list):
-        raw_title = raw_title[0]
-    for fallback_src in (str(raw_title), ident.replace("-", " ").replace("_", " ")):
-        cleaned, y = clean_filename_to_title(fallback_src, fallback_to_stem=False)
-        if cleaned and len(cleaned) >= 3 and not GENERIC_STEM_RE.match(cleaned):
+    parts = [p for p in fn.split("/") if p]
+    for part in reversed(parts):
+        stem = os.path.splitext(part)[0]
+        if GENERIC_STEM_RE.match(stem):
+            continue
+        cleaned, y = clean_filename_to_title(stem, fallback_to_stem=False)
+        if cleaned and len(cleaned) >= 2 and not GENERIC_STEM_RE.match(cleaned):
             if cleaned.lower() not in {t.lower() for t in title_candidates}:
                 title_candidates.append(cleaned)
             if not detected_year and y:
                 detected_year = y
 
-    if not detected_year:
-        detected_year = extract_year_from_text(str(arch_md.get("year") or doc.get("year") or ""))
+    if allow_item_fallback:
+        raw_title = arch_md.get("title") or doc.get("title") or ""
+        if isinstance(raw_title, list):
+            raw_title = raw_title[0]
+        for fallback_src in (str(raw_title), ident.replace("-", " ").replace("_", " ")):
+            cleaned, y = clean_filename_to_title(fallback_src, fallback_to_stem=False)
+            if cleaned and len(cleaned) >= 3 and not GENERIC_STEM_RE.match(cleaned):
+                if cleaned.lower() not in {t.lower() for t in title_candidates}:
+                    title_candidates.append(cleaned)
+                if not detected_year and y:
+                    detected_year = y
+        if not detected_year:
+            detected_year = extract_year_from_text(str(arch_md.get("year") or doc.get("year") or ""))
 
     return imdb_id, title_candidates, detected_year
 
@@ -496,6 +507,35 @@ def choose_streamable_video_file(videos):
         if best_mp4:
             return best_mp4
     return pick_best_video_file(valid_sized)
+
+
+def group_multi_movie_files(videos):
+    """
+    Grupira video datoteke unutar multi-movie paketa po normaliziranom imenu/godini,
+    kako bi se za svaki film u paketu odabrala najbolja verzija (.mp4 ili najviši Q).
+    """
+    valid_sized = [
+        v for v in videos
+        if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB
+        and not JUNK_NOISE_RE.search(v.get("filename") or "")
+        and not PART2_ONLY_RE.search(v.get("filename") or "")
+    ]
+    groups = {}
+    for v in valid_sized:
+        fn = unquote(str(v.get("filename") or ""))
+        base = os.path.basename(fn)
+        stem = os.path.splitext(base)[0]
+        cleaned, y = clean_filename_to_title(stem, fallback_to_stem=True)
+        norm = normalize_for_exact_title_compare(cleaned) or stem.lower()
+        key = (norm, y)
+        groups.setdefault(key, []).append(v)
+
+    selected = []
+    for key, grp in list(groups.items())[:MAX_FILES_PER_MULTI_ITEM]:
+        best = choose_streamable_video_file(grp)
+        if best:
+            selected.append((best, grp))
+    return selected
 
 
 def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_docs, deadline_ts):
@@ -527,7 +567,7 @@ def collect_all_pages_for_query(q, max_pages, existing_archive_ids, candidate_do
             break
         for doc in docs:
             ident = (doc.get("identifier") or "").strip()
-            if not ident or ident in existing_archive_ids or ident in candidate_docs:
+            if not ident or ident in candidate_docs:
                 continue
             if ident.lower().startswith(("youtube-", "yt-")):
                 continue
@@ -549,7 +589,7 @@ def mine_hidden_hd_movies():
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     monthly_deadline_ts = deadline_ts - UPLOADER_RESERVE_SECONDS
     print(
-        f"=== [EXHAUSTIVE HD MINER] Mjesečno rudarenje + praćenje profila uploadera (do {MAX_VERSIONS_PER_MOVIE} verzije) ===",
+        f"=== [EXHAUSTIVE HD MINER v2] Mjesečno + Multi-Movie paketi + Uploaderi (do {MAX_VERSIONS_PER_MOVIE} verzije) ===",
         flush=True,
     )
 
@@ -561,19 +601,24 @@ def mine_hidden_hd_movies():
 
     existing_archive_ids.update({
         CHECKPOINT_ARCHIVE_ID,
+        "checkpoint:hd_miner_monthly_v1",
         "checkpoint:hd_miner_state_v1",
         "checkpoint:hd_miner_state_v2",
         "checkpoint:hd_miner_state_v3",
+        "checkpoint:tmdb_first_miner",
     })
 
-    # Pratimo sve postojeće aktivne verzije po tmdb_id: list[dict(archive_id, quality_score, pop_score)]
+    # Pratimo sve postojeće aktivne verzije po tmdb_id i već spremljene stream_url-ove
     tmdb_versions = {}
+    existing_stream_urls = set()
     for r in all_movie_rows:
+        s_url = str(r.get("stream_url") or "")
+        if s_url:
+            existing_stream_urls.add(s_url)
         if not r.get("is_valid", True):
             continue
         mid = int(r.get("tmdb_id") or 0)
         if mid > 0:
-            s_url = str(r.get("stream_url") or "")
             arch_id = str(r.get("archive_id") or "")
             fn_guess = unquote(s_url.split("/")[-1]) if "/" in s_url else arch_id
             q_est = compute_true_quality_score(fn_guess)
@@ -609,13 +654,13 @@ def mine_hidden_hd_movies():
     newly_completed_years = []
 
     if pending_months:
-        print(f"1/3 Iscrpno mjesečno skeniranje (cilj ~{TARGET_CANDIDATES_PER_RUN} kandidata, uz rezervu za uploadere)...", flush=True)
+        print(f"1/3 Iscrpno mjesečno skeniranje movies + data (cilj ~{TARGET_CANDIDATES_PER_RUN} kandidata)...", flush=True)
         for m_label, d_from, d_to in pending_months:
             if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > monthly_deadline_ts - 600:
                 break
             q = (
-                f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
-                f'AND format:("MPEG4" OR "Matroska") '
+                f'mediatype:(movies OR data) AND {ALLOWED_COLLECTION_FILTER} '
+                f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
                 f'AND publicdate:[{d_from} TO {d_to}] '
                 f'AND {HD_SIGNAL_FILTER} '
@@ -637,20 +682,20 @@ def mine_hidden_hd_movies():
                 flush=True,
             )
     else:
-        all_film_years = list(range(2026, 1989, -1))
+        all_film_years = list(range(2026, 1949, -1))
         pending_years = [y for y in all_film_years if y not in completed_film_years]
         if not pending_years:
-            print("  Svi mjeseci (2006–2026) i sve godine filmova (1990–2026) su završeni — resetiranje!", flush=True)
+            print("  Svi mjeseci (2006–2026) i sve godine filmova (1950–2026) su završeni — resetiranje!", flush=True)
             completed_months.clear()
             completed_film_years.clear()
             pending_years = all_film_years
-        print("1/3 Dodatno skeniranje po godini produkcije filma (1990–2026)...", flush=True)
+        print("1/3 Dodatno skeniranje po godini produkcije filma (1950–2026)...", flush=True)
         for fy in pending_years:
             if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > monthly_deadline_ts - 600:
                 break
             q = (
-                f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
-                f'AND format:("MPEG4" OR "Matroska") '
+                f'mediatype:(movies OR data) AND {ALLOWED_COLLECTION_FILTER} '
+                f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
                 f'AND year:{fy} '
                 f'AND {HD_SIGNAL_FILTER} '
@@ -679,65 +724,46 @@ def mine_hidden_hd_movies():
         reverse=True,
     )
 
-    print(f"2/3 Dubinska inspekcija {len(cand_list)} prikupljenih kandidata...", flush=True)
+    print(f"2/3 Dubinska inspekcija {len(cand_list)} prikupljenih kandidata (uklj. Multi-Movie pakete)...", flush=True)
 
     added_count = [0]
     upgraded_count = [0]
     added_concerts = [0]
     discovered_gold_uploaders = []
 
-    def inspect_hd_candidate(doc, active_deadline):
+    def process_single_video_file(ident, doc, arch_md, raw_title, best, sibling_videos, is_multi_package, active_deadline):
+        """Obrađuje jedan film (bilo iz pojedinačnog uploada ili kao 1 datoteku iz multi-movie paketa)."""
         if time.monotonic() > active_deadline:
-            return
-        ident = doc.get("identifier") or ""
-        raw_title = doc.get("title") or ident
-        if isinstance(raw_title, list):
-            raw_title = raw_title[0]
-
-        videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
-        if not videos:
-            mark_rejected(ident, raw_title, 0, existing_archive_ids)
-            return
-
-        ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
-        stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
-        if ep_hits >= 2 or len(stems) > 4:
-            mark_rejected(ident, raw_title, 0, existing_archive_ids)
-            return
-
-        part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
-        if part1_videos:
-            best = choose_streamable_video_file(part1_videos)
-        else:
-            non_part2 = [v for v in videos if not PART2_ONLY_RE.search(v.get("filename") or "")]
-            if not non_part2:
-                mark_rejected(ident, raw_title, 0, existing_archive_ids)
-                return
-            best = choose_streamable_video_file(non_part2)
+            return False
 
         if not best or float(best.get("size_mb") or 0) > MAX_HD_FILE_SIZE_MB:
-            mark_rejected(ident, raw_title, 0, existing_archive_ids)
-            return
-
+            return False
+        if best["stream_url"] in existing_stream_urls:
+            return False
         if JUNK_NOISE_RE.search(best["filename"]):
-            mark_rejected(ident, raw_title, 0, existing_archive_ids)
-            return
+            return False
 
-        imdb_id, title_candidates, parsed_y = extract_hidden_movie_candidates(ident, doc, videos, arch_md)
+        imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
+            ident, doc, best, arch_md, allow_item_fallback=(not is_multi_package)
+        )
         if not imdb_id and not title_candidates:
-            mark_rejected(ident, raw_title, parsed_y, existing_archive_ids)
-            return
+            return False
 
         chosen_hit = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
-        match_via = f"IMDb:{imdb_id}" if chosen_hit else "FILENAME/TMDB"
+        match_via = f"IMDb:{imdb_id}" if chosen_hit else ("MULTI-PKG/TMDB" if is_multi_package else "FILENAME/TMDB")
         if chosen_hit is None and title_candidates:
             chosen_hit = search_tmdb_by_filename_title(title_candidates, parsed_y)
 
         if chosen_hit is None:
-            mark_rejected(ident, title_candidates[0] if title_candidates else raw_title, parsed_y, existing_archive_ids)
-            return
+            return False
 
         mid = int(chosen_hit["id"])
+        save_archive_id = f"{ident},tmdb-{mid}" if (is_multi_package or ident in existing_archive_ids) else ident
+
+        with mem_lock:
+            if save_archive_id in existing_archive_ids:
+                return False
+
         is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
         arch_rt = int(best.get("duration_mins") or 0)
         q_score = best.get("quality_score") or compute_true_quality_score(
@@ -749,59 +775,51 @@ def mine_hidden_hd_movies():
             best.get("is_derivative", False),
         )
 
-        # Brza provjera prije TMDB detalja: ako film već ima 3 verzije, nastavi samo ako je novi q_score strogo bolji od najslabije!
         with mem_lock:
             existing_vers = tmdb_versions.get(mid, [])
             if len(existing_vers) >= MAX_VERSIONS_PER_MOVIE:
                 weakest_q = existing_vers[-1]["quality_score"]
                 if q_score <= weakest_q:
-                    return
+                    return False
 
         details = get_tmdb_movie_details(mid)
         if not details or not details.get("poster_path"):
-            mark_rejected(ident, raw_title, parsed_y, existing_archive_ids)
-            return
+            return False
 
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
         target_media_type = concert_mtype or "movie"
 
-        # Preskačemo TV dokumentarce bez igranog žanra da ne završavaju u Drama
         g_ids_set = set(details.get("genre_ids") or [])
         if target_media_type == "movie" and 99 in g_ids_set and not (g_ids_set & (NARRATIVE_GENRE_IDS - {10770})):
-            mark_rejected(ident, raw_title, parsed_y, existing_archive_ids)
-            return
+            return False
 
         with mem_lock:
             if target_media_type == "concert":
                 if mid in seen_concert_tmdb_ids:
-                    return
+                    return False
             else:
                 existing_vers = tmdb_versions.get(mid, [])
                 if len(existing_vers) >= MAX_VERSIONS_PER_MOVIE and q_score <= existing_vers[-1]["quality_score"]:
-                    return
+                    return False
 
         rel_year = extract_year_from_text(details.get("release_date") or "") or parsed_y
         if 0 < rel_year < MIN_MOVIE_YEAR:
-            mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
-            return
+            return False
 
         tmdb_rt = int(details.get("runtime") or 0)
         if tmdb_rt >= 65 and arch_rt > 0:
             if not (int(tmdb_rt * 0.72) <= arch_rt <= int(tmdb_rt * 1.30)):
-                mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
-                return
+                return False
         elif 0 < arch_rt < 45:
-            mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
-            return
+            return False
 
         expected_titles = list({details["orig_title"], details["hr_title"], details.get("en_title", "")} | set(title_candidates))
         if not imdb_id:
-            if has_sequel_number_mismatch(expected_titles, ident, best["filename"], str(raw_title)):
-                mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
-                return
+            if has_sequel_number_mismatch(expected_titles, best["filename"], "" if is_multi_package else ident):
+                return False
             ok, _ = validate_movie_match(
                 ident,
-                arch_md,
+                {} if is_multi_package else arch_md,
                 arch_rt,
                 details,
                 expected_titles,
@@ -811,50 +829,53 @@ def mine_hidden_hd_movies():
                 chosen_size_mb=best["size_mb"],
             )
             if not ok:
-                mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
-                return
+                return False
 
         if target_media_type == "movie":
-            if has_non_original_dub_audio(arch_md, ident, best["filename"], str(raw_title), details.get("original_language", "")):
-                mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
-                return
+            if has_non_original_dub_audio(
+                {} if is_multi_package else arch_md,
+                ident,
+                best["filename"],
+                "" if is_multi_package else str(raw_title),
+                details.get("original_language", ""),
+            ):
+                return False
 
         if not verify_stream_url_playable(best["stream_url"]):
-            mark_rejected(ident, raw_title, rel_year, existing_archive_ids)
-            return
+            return False
 
-        # Stvarni rang u popularity_score tako da najbolja MP4 verzija uvijek bude 1. u aplikaciji
         pop_score = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (q_score * 10.0)
-
         norm_t = normalize_for_exact_title_compare(details["hr_title"])
         ty_key = (norm_t, rel_year)
         replaced_arch_id = None
 
         with mem_lock:
-            if ident in existing_archive_ids:
-                return
+            if save_archive_id in existing_archive_ids or best["stream_url"] in existing_stream_urls:
+                return False
             if target_media_type == "concert":
                 if mid in seen_concert_tmdb_ids or (norm_t and ty_key in seen_concert_title_years):
-                    return
-                existing_archive_ids.add(ident)
+                    return False
+                existing_archive_ids.add(save_archive_id)
+                existing_stream_urls.add(best["stream_url"])
                 seen_concert_tmdb_ids.add(mid)
                 if norm_t:
                     seen_concert_title_years.add(ty_key)
             else:
                 existing_vers = tmdb_versions.setdefault(mid, [])
                 if not existing_vers and norm_t and ty_key in seen_title_years:
-                    return
+                    return False
                 if len(existing_vers) >= MAX_VERSIONS_PER_MOVIE:
                     weakest = existing_vers[-1]
                     if q_score <= weakest["quality_score"]:
-                        return
+                        return False
                     replaced_arch_id = weakest["archive_id"]
                     existing_vers.pop()
 
-                existing_archive_ids.add(ident)
+                existing_archive_ids.add(save_archive_id)
+                existing_stream_urls.add(best["stream_url"])
                 seen_tmdb_ids.add(mid)
                 existing_vers.append({
-                    "archive_id": ident,
+                    "archive_id": save_archive_id,
                     "quality_score": q_score,
                     "pop_score": pop_score,
                 })
@@ -866,7 +887,7 @@ def mine_hidden_hd_movies():
             if isinstance(upl, list):
                 upl = upl[0]
             upl = str(upl).strip()
-            if upl and float(best.get("size_mb") or 0) >= 900 and upl not in mined_uploaders:
+            if upl and float(best.get("size_mb") or 0) >= 800 and upl not in mined_uploaders:
                 if upl not in discovered_gold_uploaders:
                     discovered_gold_uploaders.append(upl)
                 if upl not in queued_uploaders:
@@ -888,7 +909,7 @@ def mine_hidden_hd_movies():
             )[:3]
 
         rows = [{
-            "archive_id": ident,
+            "archive_id": save_archive_id,
             "tmdb_id": mid,
             "title": details["hr_title"],
             "media_type": target_media_type,
@@ -906,26 +927,26 @@ def mine_hidden_hd_movies():
             "archive_runtime": arch_rt,
         }]
 
-        # Dodaj MP4 fallback iz istog zapisa samo ako je primarni MKV i ako film još ima mjesta (< MAX_VERSIONS_PER_MOVIE)
         if not is_mp4_only:
             with mem_lock:
                 can_add_fb = target_media_type == "concert" or len(tmdb_versions.get(mid, [])) < MAX_VERSIONS_PER_MOVIE
             if can_add_fb:
-                mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"])
-                if mp4_alt and mp4_alt.get("stream_url") and f"{ident},mp4" not in existing_archive_ids:
+                mp4_alt = pick_best_mp4_alternative(sibling_videos, exclude_url=best["stream_url"])
+                if mp4_alt and mp4_alt.get("stream_url") and f"{save_archive_id},mp4" not in existing_archive_ids:
                     alt_q = mp4_alt.get("quality_score") or max(10, q_score - 5)
                     alt_pop = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (alt_q * 10.0)
                     with mem_lock:
-                        existing_archive_ids.add(f"{ident},mp4")
+                        existing_archive_ids.add(f"{save_archive_id},mp4")
+                        existing_stream_urls.add(mp4_alt["stream_url"])
                         if target_media_type == "movie":
                             tmdb_versions[mid].append({
-                                "archive_id": f"{ident},mp4",
+                                "archive_id": f"{save_archive_id},mp4",
                                 "quality_score": alt_q,
                                 "pop_score": alt_pop,
                             })
                             tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
                     rows.append({
-                        "archive_id": f"{ident},mp4",
+                        "archive_id": f"{save_archive_id},mp4",
                         "tmdb_id": mid,
                         "title": details["hr_title"],
                         "media_type": target_media_type,
@@ -958,17 +979,90 @@ def mine_hidden_hd_movies():
             f"{details['hr_title']} ({rel_year}) [{os.path.basename(best['filename'])}] -> {', '.join(genres)}",
             flush=True,
         )
+        return True
 
-    def run_candidate_pool(items_to_inspect, active_deadline):
-        pool = ThreadPoolExecutor(max_workers=6)
-        try:
-            for start_i in range(0, len(items_to_inspect), 12):
+    def inspect_hd_candidate(doc, active_deadline):
+        if time.monotonic() > active_deadline:
+            return
+        ident = doc.get("identifier") or ""
+        raw_title = doc.get("title") or ident
+        if isinstance(raw_title, list):
+            raw_title = raw_title[0]
+
+        videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
+        if not videos:
+            if ident not in existing_archive_ids:
+                mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
+        if ep_hits >= 2:
+            if ident not in existing_archive_ids:
+                mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        grouped_movies = group_multi_movie_files(videos)
+        if not grouped_movies:
+            if ident not in existing_archive_ids:
+                mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        # MULTI-MOVIE PAKET (2 do 80 različitih filmova unutar istog Archive.org itema!)
+        if len(grouped_movies) >= 2:
+            for best_vid, sibling_grp in grouped_movies:
                 if time.monotonic() > active_deadline:
                     break
-                chunk = items_to_inspect[start_i:start_i + 12]
+                process_single_video_file(
+                    ident=ident,
+                    doc=doc,
+                    arch_md=arch_md,
+                    raw_title=raw_title,
+                    best=best_vid,
+                    sibling_videos=sibling_grp,
+                    is_multi_package=True,
+                    active_deadline=active_deadline,
+                )
+            if ident not in existing_archive_ids:
+                mark_rejected(ident, f"[MULTI-PKG {len(grouped_movies)}] {raw_title}", 0, existing_archive_ids)
+            return
+
+        # POJEDINAČNI FILM (1 film u itemu)
+        if ident in existing_archive_ids:
+            return
+
+        part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
+        if part1_videos:
+            best = choose_streamable_video_file(part1_videos)
+        else:
+            non_part2 = [v for v in videos if not PART2_ONLY_RE.search(v.get("filename") or "")]
+            if not non_part2:
+                mark_rejected(ident, raw_title, 0, existing_archive_ids)
+                return
+            best = choose_streamable_video_file(non_part2)
+
+        ok_saved = process_single_video_file(
+            ident=ident,
+            doc=doc,
+            arch_md=arch_md,
+            raw_title=raw_title,
+            best=best,
+            sibling_videos=videos,
+            is_multi_package=False,
+            active_deadline=active_deadline,
+        )
+        if not ok_saved:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+
+    def run_candidate_pool(items_to_inspect, active_deadline):
+        pool = ThreadPoolExecutor(max_workers=8)
+        try:
+            for start_i in range(0, len(items_to_inspect), 16):
+                if time.monotonic() > active_deadline:
+                    break
+                chunk = items_to_inspect[start_i:start_i + 16]
                 futs = [pool.submit(inspect_hd_candidate, d, active_deadline) for d in chunk]
                 try:
-                    for fut in as_completed(futs, timeout=min(30, max(2.0, active_deadline - time.monotonic()))):
+                    for fut in as_completed(futs, timeout=min(45, max(2.0, active_deadline - time.monotonic()))):
                         try:
                             fut.result(timeout=1)
                         except Exception:
@@ -977,9 +1071,9 @@ def mine_hidden_hd_movies():
                     for f in futs:
                         f.cancel()
                 flush_rejected(force=True)
-                if (start_i // 12 + 1) % 10 == 0:
+                if (start_i // 16 + 1) % 8 == 0:
                     print(
-                        f"  ... Obrađeno {min(start_i + 12, len(items_to_inspect))}/{len(items_to_inspect)} kandidata "
+                        f"  ... Obrađeno {min(start_i + 16, len(items_to_inspect))}/{len(items_to_inspect)} kandidata "
                         f"(novi: {added_count[0]}, nadograđeni: {upgraded_count[0]}, koncerti: {added_concerts[0]})...",
                         flush=True,
                     )
@@ -988,12 +1082,12 @@ def mine_hidden_hd_movies():
 
     run_candidate_pool(cand_list, monthly_deadline_ts)
 
-    # Korak 3/3: Uvijek izvršavamo praćenje profila uploadera u rezerviranom vremenu do deadline_ts
+    # Korak 3/3: Praćenje profila uploadera (movies + data)
     target_upls = []
     for u in discovered_gold_uploaders + queued_uploaders:
         if u and u not in mined_uploaders and u not in target_upls:
             target_upls.append(u)
-        if len(target_upls) >= 10:
+        if len(target_upls) >= 12:
             break
 
     if target_upls and time.monotonic() < deadline_ts - 90:
@@ -1006,8 +1100,8 @@ def mine_hidden_hd_movies():
             if upl in queued_uploaders:
                 queued_uploaders.remove(upl)
             uq = (
-                f'mediatype:movies AND uploader:"{upl}" '
-                f'AND format:("MPEG4" OR "Matroska") '
+                f'mediatype:(movies OR data) AND uploader:"{upl}" '
+                f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *]'
             )
             before_u = len(uploader_docs)
@@ -1018,7 +1112,7 @@ def mine_hidden_hd_movies():
                 candidate_docs=uploader_docs,
                 deadline_ts=deadline_ts - 150,
             )
-            print(f"  · Uploader '{upl}': +{len(uploader_docs) - before_u} novih stavki s profila.", flush=True)
+            print(f"  · Uploader '{upl}': +{len(uploader_docs) - before_u} stavki s profila.", flush=True)
 
         if uploader_docs:
             upl_list = sorted(
@@ -1042,7 +1136,7 @@ def mine_hidden_hd_movies():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [EXHAUSTIVE HD MINER] Završeno za {elapsed:.1f} min! "
+        f"=== [EXHAUSTIVE HD MINER v2] Završeno za {elapsed:.1f} min! "
         f"Dodano {added_count[0]} filmova, nadograđeno {upgraded_count[0]} verzija, dodano {added_concerts[0]} koncerata | "
         f"Ukupno u bazi: {len(seen_tmdb_ids)} filmova, {len(seen_concert_tmdb_ids)} koncerata | "
         f"Mjeseci (2006–2026): {len(completed_months)}/{len(all_months)} | Obrađeno uploadera: {len(mined_uploaders)}. ===",
