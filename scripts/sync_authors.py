@@ -3,13 +3,13 @@ import re
 import socket
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError, as_completed
 import urllib.parse
 
 import requests
 import requests.api
 
-socket.setdefaulttimeout(15)
+socket.setdefaulttimeout(12)
 
 _ORIG_SESSION_REQUEST = requests.Session.request
 _ORIG_API_REQUEST = requests.api.request
@@ -17,7 +17,7 @@ _ORIG_API_REQUEST = requests.api.request
 
 def _enforced_timeout_request(self, method, url, *args, **kwargs):
     if "supabase.co" in str(url):
-        kwargs["timeout"] = (5, 25)
+        kwargs["timeout"] = (5, 20)
         return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
     t = kwargs.get("timeout")
     if t is None or (isinstance(t, (int, float)) and t > 5):
@@ -27,7 +27,7 @@ def _enforced_timeout_request(self, method, url, *args, **kwargs):
 
 def _enforced_api_request(method, url, **kwargs):
     if "supabase.co" in str(url):
-        kwargs["timeout"] = (5, 25)
+        kwargs["timeout"] = (5, 20)
         return _ORIG_API_REQUEST(method, url, **kwargs)
     t = kwargs.get("timeout")
     if t is None or (isinstance(t, (int, float)) and t > 5):
@@ -788,8 +788,10 @@ def fetch_author_tmdb_profile(author_name, archive_id):
     }
 
 
-def search_archive_for_author_movie(author_name, tmdb_det, year, main_archive_id, existing_archive_ids):
+def search_archive_for_author_movie(author_name, tmdb_det, year, main_archive_id, existing_archive_ids, deadline_ts):
     """Traži nedostajući film autora na Archive.org-u izvan njegove glavne kolekcije."""
+    if time.monotonic() > deadline_ts:
+        return None
     orig_title = tmdb_det["orig_title"]
     hr_title = tmdb_det["hr_title"]
     clean_q = re.sub(r"[^\w\s]", " ", orig_title).strip()
@@ -813,6 +815,8 @@ def search_archive_for_author_movie(author_name, tmdb_det, year, main_archive_id
     )
     valid_candidates = []
     for doc in (data or {}).get("response", {}).get("docs", []):
+        if time.monotonic() > deadline_ts:
+            break
         ident = doc.get("identifier") or ""
         if not ident or ident == main_archive_id or ident in existing_archive_ids:
             continue
@@ -879,8 +883,11 @@ def run_authors_sync():
 
     promoted_counter = [0]
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        profiles = list(pool.map(lambda a: fetch_author_tmdb_profile(a[0], a[1]), AUTHORS))
+    profile_pool = ThreadPoolExecutor(max_workers=12)
+    try:
+        profiles = list(profile_pool.map(lambda a: fetch_author_tmdb_profile(a[0], a[1]), AUTHORS))
+    finally:
+        profile_pool.shutdown(wait=False, cancel_futures=True)
 
     profiles.sort(key=lambda p: (-p["fame_score"], p["name"]))
     print("  Poredak autora po TMDB poznatosti (1 = najpoznatiji):", flush=True)
@@ -981,7 +988,7 @@ def run_authors_sync():
             if r.get("is_valid", True)
         )
 
-        if is_collection_item or not already_in_catalog:
+        if (is_collection_item or not already_in_catalog) and time.monotonic() <= deadline_ts:
             videos, arch_md = get_archive_item_details(archive_id, min_size_mb=15, allow_mkv=True)
             deduped = {}
             for m in videos:
@@ -1003,7 +1010,7 @@ def run_authors_sync():
                         "score": score
                     }
 
-            for item in sorted(deduped.values(), key=lambda x: x["year"], reverse=True)[:45]:
+            for item in sorted(deduped.values(), key=lambda x: x["year"], reverse=True)[:30]:
                 if time.monotonic() > deadline_ts:
                     break
                 enriched = tmdb_enrich_author_movie(
@@ -1038,7 +1045,7 @@ def run_authors_sync():
                     }
 
                 tmdb_det = enriched.get("details") if enriched else None
-                if tmdb_det and mid > 0:
+                if tmdb_det and mid > 0 and time.monotonic() <= deadline_ts:
                     catalog_arch_id = f"{archive_id},tmdb-{mid}"
                     tmdb_rt = tmdb_det["runtime"]
                     file_rt = item["duration_mins"]
@@ -1229,7 +1236,9 @@ def run_authors_sync():
                     found_tmdb_ids.add(mid)
                     continue
 
-                found_ext = search_archive_for_author_movie(author_name, tmdb_det, final_year, archive_id, existing_archive_ids)
+                found_ext = search_archive_for_author_movie(
+                    author_name, tmdb_det, final_year, archive_id, existing_archive_ids, deadline_ts
+                )
                 if found_ext:
                     ext_ident, ext_file = found_ext
                     found_tmdb_ids.add(mid)
@@ -1262,10 +1271,19 @@ def run_authors_sync():
             f"(+{from_catalog_count} iz Supabase kataloga, +{extra_found_count} s Archive.org, +{promoted_for_author} u žanrove)"
         )
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    pool = ThreadPoolExecutor(max_workers=12)
+    try:
         futures = [pool.submit(process_single_author, item) for item in enumerate(profiles, start=1)]
-        for fut in as_completed(futures):
-            print(fut.result(), flush=True)
+        remaining = max(5.0, deadline_ts - time.monotonic() + 30.0)
+        for fut in as_completed(futures, timeout=remaining):
+            try:
+                print(fut.result(timeout=5.0), flush=True)
+            except Exception as exc:
+                print(f"  ! Upozorenje dretve autora: {exc}", flush=True)
+    except TimeoutError:
+        print("  ! Dosegnut maksimalni vremenski okvir za preostale dretve — završavam sinkronizaciju.", flush=True)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(f"=== [AUTORI] Završeno za {elapsed:.1f} min! Promovirano {promoted_counter[0]} filmova u glavne žanrove. ===", flush=True)
