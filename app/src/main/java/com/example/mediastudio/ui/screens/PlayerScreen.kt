@@ -377,7 +377,6 @@ fun PlayerScreen(
                 emptyList()
             }
 
-            // Kod zastoja teškog fajla prebacujemo samo ako stvarno postoji lakša kopija; inače nastavljamo puniti postojeći stream!
             if (reasonLabel.contains("Zastoj", ignoreCase = true) && lighterCandidates.isEmpty()) {
                 fallbackAttemptsUsed--
                 quickHudMessage = "⏳ Puni se međuspremnik (velika datoteka)..."
@@ -627,7 +626,7 @@ fun PlayerScreen(
                     quickHudMessage = when {
                         currentIsAv1 -> "🎬 Odabrana kompatibilna verzija (AV1 ostaje pod ⚙ Verzije)"
                         currentIsHeavy -> "⚡ Odabrana glatka verzija (${formatFileSizeHuman(bestOption.sizeBytes)})"
-                        else -> "🔊 Odabrana engleska verzija (ostale u ⚙ Verzije)"
+                        else -> "🔊 Odabrana originalna verzija (ostale u ⚙ Verzije)"
                     }
                     quickHudTick++
                 } else {
@@ -1241,7 +1240,7 @@ fun PlayerScreen(
                                     else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 }
                                 quickHudMessage = when (videoResizeMode) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "📐 Format slike: Zoom (4:3 → puni ekran bez izobličenja)"
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "📐 Format slike: Zoom (puni ekran bez izobličenja)"
                                     AspectRatioFrameLayout.RESIZE_MODE_FILL -> "📐 Format slike: 16:9 (puni ekran bez rezanja)"
                                     else -> "📐 Format slike: Original"
                                 }
@@ -1691,7 +1690,6 @@ private fun scoreVersionSmoothness(labelOrName: String, height: Int, sizeBytes: 
         score -= 250L
     }
 
-    // AV1 ostaje dopušten kao 3. (rezervna) opcija za novije uređaje, ali uvijek iza H.264/MP4 verzija
     if (isAv1StreamOrName(labelOrName)) {
         score -= 550L
     }
@@ -1879,9 +1877,11 @@ private fun classifyVersionLanguageRank(text: String): Int {
     if (hasEnglishOrDual) return 0
 
     val isForeignDub = Regex(
-        "\\b(latino|audio[\\s._-]?latino|castellano|espanol|español|spanish|dublado|dublagem|doblado|doblaje|" +
-            "portugues|portuguese|truefrench|french[\\s._-]?dub|german[\\s._-]?dub|italian[\\s._-]?dub|" +
-            "russian[\\s._-]?dub|ozvuchka|hindi|arabic|lektor[\\s._-]*pl|lektor[\\s._-]*polski|dubbing[\\s._-]*pl|polish[\\s._-]*dub|pldub|" +
+        "\\b(french|vff|vfq|truefrench|wawacity|zone[\\s._-]?telechargement|torrent9|cpasbien|" +
+            "latino|audio[\\s._-]?latino|castellano|espanol|español|spanish|peliculasbluray|cinecalidad|" +
+            "dublado|dublagem|doblado|doblaje|portugues|portuguese|" +
+            "french[\\s._-]?dub|german[\\s._-]?dub|italian[\\s._-]?dub|russian[\\s._-]?dub|" +
+            "ozvuchka|hindi|arabic|lektor[\\s._-]*pl|lektor[\\s._-]*polski|dubbing[\\s._-]*pl|polish[\\s._-]*dub|pldub|" +
             "staffel|german[\\s._-]*audio|deutsch[\\s._-]*dub)\\b"
     ).containsMatchIn(lower)
     return if (isForeignDub) 2 else 1
