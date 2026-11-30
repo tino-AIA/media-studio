@@ -110,6 +110,8 @@ MULTI_PACKAGE_HINT_RE = re.compile(
     r"pack|boxset|box[\s._-]*set|volumes|vol\.?\s*\d|movies|films|cartoons)\b"
 )
 
+DOCTOR_WHO_RE = re.compile(r"(?i)\b(?:doctor|doktor)[\s._-]*who\b")
+
 BLOCKED_LGBT_RE = re.compile(
     r"(?i)(?:\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\w*|homosexual\w*|queer|lgbt\w*|"
     r"all[\s._-]*male|male[\s._-]*gay|men[\s._-]*on[\s._-]*men|man[\s._-]*on[\s._-]*man|"
@@ -178,6 +180,7 @@ JUNK_NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|olympic|championship|"
     r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|"
+    r"clipchamp|legendary[\s._-]+entrance|opening[\s._-]+scene|ending[\s._-]+scene|fight[\s._-]+scene|best[\s._-]+scenes?|movie[\s._-]+clip|"
     r"wrestling|stardom|tjpw|seadlinnng|oz\s+academy|marvelous\s+10th|"
     r"formula\s*1|grand\s+prix|motogp|nascar|super\s+bowl|world\s+cup|uefa|fifa|highlights|full\s+race|full\s+match)\b|"
     r"tour\s+de\s+france|giro\s+d['\s]?italia|making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
@@ -714,7 +717,12 @@ def collect_pages_slice_for_query(
                 if not MULTI_PACKAGE_HINT_RE.search(f"{ident} {doc.get('title') or ''}"):
                     continue
             blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''}"
-            if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob) or EXPLICIT_DUB_RE.search(blob):
+            if (
+                DOCTOR_WHO_RE.search(blob)
+                or EPISODE_MARKER_RE.search(blob)
+                or JUNK_NOISE_RE.search(blob)
+                or EXPLICIT_DUB_RE.search(blob)
+            ):
                 mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                 continue
             if (
@@ -741,7 +749,7 @@ def mine_hidden_hd_movies():
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     monthly_deadline_ts = deadline_ts - UPLOADER_RESERVE_SECONDS
     print(
-        f"=== [SMART PRIORITY HD MINER v3] Preskakanje prema najbogatijim mjesecima (400MB+, downloads desc) ===",
+        "=== [SMART PRIORITY HD MINER v3] Preskakanje prema najbogatijim mjesecima (400MB+, downloads desc) ===",
         flush=True,
     )
 
@@ -938,7 +946,8 @@ def mine_hidden_hd_movies():
         if JUNK_NOISE_RE.search(best["filename"]):
             return False
         if (
-            BLOCKED_LGBT_RE.search(f"{ident} {best['filename']} {raw_title}")
+            DOCTOR_WHO_RE.search(f"{ident} {best['filename']} {raw_title}")
+            or BLOCKED_LGBT_RE.search(f"{ident} {best['filename']} {raw_title}")
             or BLOCKED_NON_MOVIE_COMPILATION_RE.search(f"{ident} {best['filename']} {raw_title}")
         ):
             return False
@@ -998,7 +1007,11 @@ def mine_hidden_hd_movies():
                 arch_md.get("description") or "",
             ] if x
         )
-        if BLOCKED_LGBT_RE.search(full_check_blob) or BLOCKED_NON_MOVIE_COMPILATION_RE.search(full_check_blob):
+        if (
+            DOCTOR_WHO_RE.search(full_check_blob)
+            or BLOCKED_LGBT_RE.search(full_check_blob)
+            or BLOCKED_NON_MOVIE_COMPILATION_RE.search(full_check_blob)
+        ):
             return False
 
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
@@ -1030,7 +1043,13 @@ def mine_hidden_hd_movies():
             if not (int(tmdb_rt * 0.72) <= arch_rt <= int(tmdb_rt * 1.30)):
                 return False
         elif tmdb_rt >= 75 and arch_rt == 0:
-            min_required_mb = 650.0 if int(best.get("height") or 0) >= 1000 else 450.0
+            h_px = int(best.get("height") or 0)
+            if h_px >= 1000:
+                min_required_mb = 1200.0
+            elif h_px >= 700:
+                min_required_mb = 750.0
+            else:
+                min_required_mb = 450.0
             if size_mb_val < min_required_mb:
                 return False
         elif 0 < arch_rt < 45:
