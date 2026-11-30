@@ -266,7 +266,7 @@ def sync_discovered_uploaders_to_supabase(uploader_emails):
 
 
 def classify_concert_route(details, arch_md, ident, filename, raw_title):
-    """Prepoznaje koncerte i vraća ('concert', ['Rock i Metal' | 'Pop glazba' | 'Klasika i Jazz'])."""
+    """Prepoznaje koncerte i glazbene filmove te vraća ('concert', ['Rock i Metal' | 'Pop glazba' | 'Klasika i Jazz'])."""
     g_ids = set(details.get("genre_ids") or [])
     blob = " ".join(
         str(x) for x in [
@@ -286,6 +286,13 @@ def classify_concert_route(details, arch_md, ident, filename, raw_title):
         is_concert = True
     elif 10402 in g_ids and re.search(
         r"(?i)\b(?:live\s+at|live\s+in|live\s+from|concert|unplugged|mtv|world\s+tour|symphony|philharmonic|festival|ao\s+vivo)\b",
+        blob,
+    ):
+        is_concert = True
+    elif 10402 in g_ids and re.search(
+        r"(?i)\b(?:beatles|the\s+beatles|john\s+lennon|paul\s+mccartney|george\s+harrison|ringo\s+starr|"
+        r"elvis\s+presley|michael\s+jackson|prince|madonna|david\s+bowie|bob\s+dylan|rolling\s+stones|"
+        r"pink\s+floyd|queen|led\s+zeppelin|abba|bee\s+gees|spice\s+girls|one\s+direction|bts)\b",
         blob,
     ):
         is_concert = True
