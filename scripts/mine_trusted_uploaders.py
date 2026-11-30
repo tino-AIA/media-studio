@@ -62,7 +62,23 @@ MAX_TRUSTED_MINE_SECONDS = 50 * 60
 MAX_PAGES_PER_UPLOADER = 100
 MAX_ITEMS_PER_RUN = 3000
 
+MIN_TURKISH_TMDB_RATING = 7.6
+MIN_TURKISH_TMDB_POPULARITY = 12.0
+
 mem_lock = threading.RLock()
+
+
+def is_allowed_turkish_movie(details, target_media_type):
+    """Propušta turske filmove samo ako su vrhunski klasici po TMDB-u."""
+    if target_media_type != "movie":
+        return True
+    orig_lang = (details.get("original_language") or "").lower()
+    if orig_lang == "tr":
+        vote_avg = float(details.get("vote_average") or 0.0)
+        tmdb_pop = float(details.get("popularity") or 0.0)
+        if vote_avg < MIN_TURKISH_TMDB_RATING or tmdb_pop < MIN_TURKISH_TMDB_POPULARITY:
+            return False
+    return True
 
 
 def fetch_trusted_uploaders(limit=250):
@@ -292,6 +308,9 @@ def mine_trusted_uploaders():
         target_media_type = concert_mtype or "movie"
 
         if not is_allowed_east_asian_movie(details, target_media_type):
+            return False
+
+        if not is_allowed_turkish_movie(details, target_media_type):
             return False
 
         g_ids_set = set(details.get("genre_ids") or [])
