@@ -93,7 +93,7 @@ MAX_MINE_DURATION_SECONDS = 42 * 60
 TARGET_CANDIDATES_PER_RUN = 800
 MAX_PAGES_PER_MONTH_SLICE = 6
 UPLOADER_RESERVE_SECONDS = 10 * 60
-MIN_MOVIE_YEAR = 1930
+MIN_MOVIE_YEAR = 1900
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 350
 MAX_HD_FILE_SIZE_MB = 14000
@@ -1165,6 +1165,11 @@ def mine_hidden_hd_movies():
                 details["hr_title"],
                 details["overview_hr"],
                 None,
+                orig_lang=details.get("original_language", ""),
+                countries=details.get("countries"),
+                rel_year=rel_year,
+                vote_average=details.get("vote_average", 0.0),
+                has_backdrop=bool(details.get("backdrop_path")),
             )[:3]
 
         rows = [{
