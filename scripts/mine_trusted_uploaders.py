@@ -89,7 +89,7 @@ def _create_fresh_http_session():
 _HTTP_SESSION = _create_fresh_http_session()
 
 MAX_MINE_DURATION_SECONDS = 42 * 60
-MIN_MOVIE_YEAR = 1930
+MIN_MOVIE_YEAR = 1900
 MIN_HD_FILE_SIZE_MB = 350
 MAX_HD_FILE_SIZE_MB = 14000
 MAX_FILES_PER_MULTI_ITEM = 25
@@ -909,6 +909,11 @@ def mine_trusted_uploaders():
                 details["hr_title"],
                 details["overview_hr"],
                 None,
+                orig_lang=details.get("original_language", ""),
+                countries=details.get("countries"),
+                rel_year=rel_year,
+                vote_average=details.get("vote_average", 0.0),
+                has_backdrop=bool(details.get("backdrop_path")),
             )[:3]
 
         rows = [{
