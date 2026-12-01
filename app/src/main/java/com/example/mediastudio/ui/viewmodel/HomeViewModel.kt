@@ -1663,15 +1663,30 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             genre.isConcertCategory -> rankConcertItems(
                 typedItems.filter { item -> item.genres.any { it.equals(genre.title, ignoreCase = true) } }
             )
-            else -> typedItems.filter { item ->
-                item.genres.any { it.equals(genre.title, ignoreCase = true) }
+           else -> typedItems.filter { item ->
+                val matchesGenre = item.genres.any { it.equals(genre.title, ignoreCase = true) }
+                // U standardnim žanrovima prikaži filmove od 1970. nadalje,
+                // a starije od 1970. samo ako su vrhunski klasici od značaja (rating >= 7.7)
+                val isModernOrClassic = item.releaseYear == 0 ||
+                    item.releaseYear >= 1970 ||
+                    (item.rating in 7.7..9.2)
+                matchesGenre && isModernOrClassic
             }.sortedWith(
-                compareByDescending<SupabaseCatalogItem> {
-                    if (isEastAsianNicheItem(it) && it.rating < 8.0) it.popularityScore - 2500.0 else it.popularityScore
+                compareByDescending<SupabaseCatalogItem> { item ->
+                    val effectiveRating = when {
+                        item.rating >= 9.4 -> 6.0 // lažne 10.0 ocjene s 1 glasom ne idu na vrh
+                        isEastAsianNicheItem(item) && item.rating < 8.0 -> item.rating - 1.5
+                        else -> item.rating
+                    }
+                    val eraBoost = when {
+                        item.releaseYear >= 2005 -> 1800.0
+                        item.releaseYear >= 1990 -> 1400.0
+                        item.releaseYear >= 1975 -> 1000.0
+                        else -> 0.0
+                    }
+                    (effectiveRating * 650.0) + eraBoost + item.popularityScore
                 }.thenByDescending { it.rating }
             )
-        }
-    }
 
     private fun flattenArchiveField(value: Any?): String {
         return when (value) {
