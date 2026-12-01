@@ -148,6 +148,12 @@ HENTAI_AND_ADULT_KEYWORDS = [
     "la putiza", "putiza", "jotos", "maricones", "chichifos", "analife", "puss bucket"
 ]
 
+PRO_WRESTLING_AND_PPV_RE = re.compile(
+    r"(?i)\b(?:wwe|wwf|wcw|ecw|aew|tna|nxt|wrestlemania|summerslam|royal[\s._-]*rumble|"
+    r"survivor[\s._-]*series|smackdown|monday[\s._-]*night[\s._-]*raw|pro[\s._-]*wrestling|wrestling|"
+    r"undisputed[\s._-]*championship|intercontinental[\s._-]*championship)\b"
+)
+
 SPAM_OR_FAKE_KEYWORDS = [
     "joyblix", "for the full movie or to download", "superfans", "bestof", "best of",
     "ending explained", "movie review", "film review", "reaction", "gameplay",
@@ -161,7 +167,10 @@ SPAM_OR_FAKE_KEYWORDS = [
     "thomas & friends", "thomas and friends", "the wiggles", "sesame street",
     "elmo's potty time", "дискуссионный клуб", "телепередача", "выпуск", "прямой эфир",
     "doctor who", "doktor who", "clipchamp", "legendary entrance",
-    "tv burp", "benny hill", "smeg outs", "smeg ups", "outtakes", "gag reel"
+    "tv burp", "benny hill", "smeg outs", "smeg ups", "outtakes", "gag reel",
+    "wwe", "wwf", "wcw", "ecw", "aew", "tna", "wrestlemania", "summerslam",
+    "royal rumble", "survivor series", "smackdown", "monday night raw",
+    "pro wrestling", "wrestling"
 ] + HENTAI_AND_ADULT_KEYWORDS + BLOCKED_REGIONAL_AND_ARABIC_KEYWORDS
 
 NON_MOVIE_SUBTITLE_SUFFIX_RE = re.compile(
@@ -663,7 +672,8 @@ def fetch_existing_catalog_state(media_type_filter=None):
         is_categorized_adult = any(g in ("18+ soft", "18+ hard") for g in row_genres)
 
         if (not is_categorized_adult and contains_hentai_or_adult(row.get("title"), row.get("description_hr"), ident)) or \
-           contains_blocked_regional_or_arabic(row.get("title"), row.get("description_hr"), ident):
+           contains_blocked_regional_or_arabic(row.get("title"), row.get("description_hr"), ident) or \
+           PRO_WRESTLING_AND_PPV_RE.search(f"{row.get('title') or ''} {ident} {row.get('description_hr') or ''}"):
             supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
             continue
 
@@ -1507,6 +1517,10 @@ def validate_movie_match(
 
     if tmdb_details and has_animation_live_action_mismatch(is_anim, archive_md, identifier, chosen_filename):
         return False, "animation_live_action_mismatch"
+
+    full_wrestling_blob = f"{ident_lower} {raw_arch_title} {raw_arch_desc} {chosen_filename} {' '.join(expected_titles or [])}"
+    if PRO_WRESTLING_AND_PPV_RE.search(full_wrestling_blob):
+        return False, "pro_wrestling_ppv_blocked"
 
     title_and_id_meta = f"{ident_lower} {raw_arch_title.lower()} {chosen_filename.lower()}"
     if not is_doc and any(kw in title_and_id_meta for kw in SPAM_OR_FAKE_KEYWORDS):
