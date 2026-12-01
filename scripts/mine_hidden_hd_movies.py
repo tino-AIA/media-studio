@@ -271,8 +271,16 @@ def sync_discovered_uploaders_to_supabase(uploader_emails):
     return 0
 
 
+CONCERT_EVENT_HINT_RE = re.compile(
+    r"(?i)\b(?:live\s+at|live\s+in|live\s+from|live\s+on|concert|in\s+concert|unplugged|mtv|"
+    r"world\s+tour|tour\s+\d{4}|symphony|philharmonic|festival|ao\s+vivo|bootleg|"
+    r"music\s+videos?|videography|home\s+video|rusted\s+pieces|monsters\s+of\s+rock|"
+    r"rock\s+in\s+rio|wacken|woodstock|glastonbury|donington|budokan|wembley)\b"
+)
+
+
 def classify_concert_route(details, arch_md, ident, filename, raw_title):
-    """Prepoznaje koncerte i glazbene filmove te vraća ('concert', ['Rock i Metal' | 'Pop glazba' | 'Klasika i Jazz'])."""
+    """Prepoznaje koncerte i glazbene filmove (čak i bez TMDB žanra 10402) te vraća ('concert', ['Rock i Metal' | 'Pop glazba' | 'Klasika i Jazz'])."""
     g_ids = set(details.get("genre_ids") or [])
     blob = " ".join(
         str(x) for x in [
@@ -287,29 +295,34 @@ def classify_concert_route(details, arch_md, ident, filename, raw_title):
         ] if x
     )
 
+    is_classical_artist = bool(CLASSICAL_JAZZ_RE.search(blob))
+    is_rock_artist = bool(ROCK_METAL_RE.search(blob))
+    has_concert_hint = bool(CONCERT_EVENT_HINT_RE.search(blob))
+    is_pop_legend = bool(re.search(
+        r"(?i)\b(?:beatles|the\s+beatles|john\s+lennon|paul\s+mccartney|george\s+harrison|ringo\s+starr|"
+        r"elvis\s+presley|michael\s+jackson|prince|madonna|david\s+bowie|bob\s+dylan|"
+        r"abba|bee\s+gees|spice\s+girls|one\s+direction|bts|weird\s+al\s+yankovic)\b",
+        blob,
+    ))
+
     is_concert = False
     if 10402 in g_ids and not (g_ids & NARRATIVE_GENRE_IDS):
         is_concert = True
-    elif 10402 in g_ids and re.search(
-        r"(?i)\b(?:live\s+at|live\s+in|live\s+from|concert|unplugged|mtv|world\s+tour|symphony|philharmonic|festival|ao\s+vivo)\b",
-        blob,
-    ):
+    elif 10402 in g_ids and (has_concert_hint or is_classical_artist or is_rock_artist or is_pop_legend):
         is_concert = True
-    elif 10402 in g_ids and re.search(
-        r"(?i)\b(?:beatles|the\s+beatles|john\s+lennon|paul\s+mccartney|george\s+harrison|ringo\s+starr|"
-        r"elvis\s+presley|michael\s+jackson|prince|madonna|david\s+bowie|bob\s+dylan|rolling\s+stones|"
-        r"pink\s+floyd|queen|led\s+zeppelin|abba|bee\s+gees|spice\s+girls|one\s+direction|bts|"
-        r"weird\s+al\s+yankovic)\b",
-        blob,
+    elif not (g_ids & (NARRATIVE_GENRE_IDS - {10770})) and (
+        (is_rock_artist and (has_concert_hint or 99 in g_ids or not g_ids))
+        or (is_classical_artist and (has_concert_hint or 99 in g_ids or not g_ids))
+        or (is_pop_legend and has_concert_hint)
     ):
         is_concert = True
 
     if not is_concert:
         return None, None
 
-    if CLASSICAL_JAZZ_RE.search(blob):
+    if is_classical_artist:
         return "concert", ["Klasika i Jazz"]
-    if ROCK_METAL_RE.search(blob):
+    if is_rock_artist:
         return "concert", ["Rock i Metal"]
     return "concert", ["Pop glazba"]
 
