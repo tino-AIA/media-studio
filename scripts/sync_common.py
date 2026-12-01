@@ -42,6 +42,10 @@ if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
 EX_YU_LANGUAGES = {"hr", "sr", "bs", "sl", "mk", "sh"}
 MAINSTREAM_PRODUCTION_LANGS = {"en", "es", "fr", "it", "de"} | EX_YU_LANGUAGES
 EX_YU_COUNTRIES = {"YU", "HR", "RS", "BA", "SI", "MK", "ME"}
+MAINSTREAM_PRODUCTION_COUNTRIES = {
+    "US", "GB", "UK", "CA", "AU", "NZ",
+    "IT", "DE", "ES", "FR",
+} | EX_YU_COUNTRIES
 
 ISO_639_1_TO_2 = {
     "en": {"eng"},
@@ -281,6 +285,34 @@ TMDB_MOVIE_GENRE_MAP = {
 }
 
 
+def is_allowed_mainstream_production(details):
+    """Dopušta isključivo Hollywood (US/CA/AU/NZ), UK, IT, DE, ES, FR i Ex-Yu,
+    te all-time blockbustere izvan tih zemalja (vote_count >= 3500 i vote_average >= 7.8)."""
+    if not details:
+        return False
+    orig_lang = str(details.get("original_language") or "").lower().strip()
+    countries = {str(c).upper().strip() for c in (details.get("countries") or []) if c}
+    vote_cnt = int(details.get("vote_count") or 0)
+    vote_avg = float(details.get("vote_average") or 0.0)
+
+    if is_ex_yu_content(
+        orig_lang,
+        countries,
+        details.get("orig_title") or "",
+        details.get("hr_title") or "",
+        details.get("overview_hr") or "",
+    ):
+        return True
+
+    is_mainstream_lang = orig_lang in MAINSTREAM_PRODUCTION_LANGS
+    is_mainstream_country = bool(countries & MAINSTREAM_PRODUCTION_COUNTRIES)
+
+    if is_mainstream_lang and (not countries or is_mainstream_country):
+        return vote_cnt >= 250 or (vote_avg >= 6.8 and vote_cnt >= 120)
+
+    return vote_cnt >= 3500 and vote_avg >= 7.8
+
+
 def sanitize_tmdb_rating(details):
     """Korigira nerealne 8.5-10.0 ocjene opskurnih i ne-mainstream naslova s malim brojem glasova."""
     vote_avg = float(details.get("vote_average") or 0.0)
@@ -290,7 +322,7 @@ def sanitize_tmdb_rating(details):
 
     if vote_cnt < 300:
         return round(min(vote_avg, 5.8), 1)
-    if not is_mainstream and (vote_cnt < 1500 or vote_avg < 7.8):
+    if not is_mainstream and (vote_cnt < 3500 or vote_avg < 7.8):
         return round(min(vote_avg, 5.8), 1)
     return round(vote_avg, 1)
 
@@ -304,10 +336,9 @@ def compute_hollywood_popularity_score(details, rel_year, q_score):
     yr = int(rel_year or 0)
     is_mainstream = (not orig_lang) or (orig_lang in MAINSTREAM_PRODUCTION_LANGS)
 
-    # Drastična eliminacija skora za opskurne i ne-mainstream naslove s malim brojem TMDB glasova
     if vote_cnt < 300:
         return 50.0
-    if not is_mainstream and (vote_cnt < 1500 or vote_avg < 7.8):
+    if not is_mainstream and (vote_cnt < 3500 or vote_avg < 7.8):
         return 50.0
 
     if yr >= 2010:
@@ -1046,7 +1077,7 @@ def determine_primary_genres(
 
     if not mapped_ordered and 10402 in g_set:
         mapped_ordered = ["Koncerti"]
-    
+
     if not mapped_ordered:
         mapped_ordered = ["Drama"]
 
@@ -1515,6 +1546,9 @@ def validate_movie_match(
     orig_lang = tmdb_details.get("original_language", "") if tmdb_details else ""
     if contains_blocked_regional_or_arabic(ident_lower, raw_arch_title, raw_arch_desc, *expected_titles, orig_lang=orig_lang):
         return False, "blocked_regional_or_arabic"
+
+    if tmdb_details and not is_allowed_mainstream_production(tmdb_details):
+        return False, "non_mainstream_country_or_obscure_title"
 
     if is_foreign_dub_without_english(archive_md, identifier, chosen_filename, orig_lang):
         return False, "foreign_dub_without_english"
