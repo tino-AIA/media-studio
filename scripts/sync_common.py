@@ -1044,6 +1044,9 @@ def determine_primary_genres(
     if hint_genre and not (hint_genre == "Akcija i avantura" and has_scifi) and hint_genre not in mapped_ordered:
         mapped_ordered.append(hint_genre)
 
+    if not mapped_ordered and 10402 in g_set:
+        mapped_ordered = ["Koncerti"]
+    
     if not mapped_ordered:
         mapped_ordered = ["Drama"]
 
