@@ -276,9 +276,11 @@ def audit_and_upgrade_catalog():
 
     def has_priority_issue(m):
         for r in by_tmdb[m]:
+            gs = set(r.get("genres") or [])
+            if any(str(g).lower() in ("18+ soft", "18+ hard", "18+") for g in gs):
+                return False
             rt = float(r.get("_cur_rating") or 0.0)
             pop = float(r.get("popularity_score") or 0.0)
-            gs = set(r.get("genres") or [])
             if rt >= 7.5 and pop < 6500.0:
                 return True
             if "Sci-Fi klasici" in gs and "Akcija i avantura" in gs:
@@ -326,9 +328,21 @@ def audit_and_upgrade_catalog():
         if not rows:
             return True
 
+        # Zaštiti 18+ Soft i 18+ Hard katalog prije bilo kakve TMDB provjere
+        is_adult_catalog_row = any(
+            str(g).lower() in ("18+ soft", "18+ hard", "18+")
+            for r in rows
+            for g in (r.get("genres") or [])
+        )
+        if is_adult_catalog_row:
+            return True
+
         details = get_tmdb_movie_details(mid)
         if not details:
             return False
+
+        if details.get("adult"):
+            return True
 
         # Blokiraj sve što nije Hollywood (US/CA/AU/NZ), UK, IT, DE, ES, FR, Ex-Yu ili all-time blockbuster
         # (author_movies tablica ostaje potpuno netaknuta)
