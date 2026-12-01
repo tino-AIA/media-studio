@@ -292,11 +292,9 @@ def compute_hollywood_popularity_score(details, rel_year, q_score):
     else:
         era_bonus = 250.0
 
-    # Ako film ima premalo glasova na TMDB-u, ne nagrađujemo nerealne 9.5 - 10.0 ocjene
-    if vote_cnt > 0 and vote_cnt < 25:
-        rating_bonus = min(vote_avg, 7.0) * 80.0
-    elif vote_avg >= 9.3 and vote_cnt == 0:
-        rating_bonus = 250.0
+    # Ako film ima premalo glasova na TMDB-u (< 150), radi se o opskurnom naslovu s napuhanom ocjenom
+    if vote_cnt < 150:
+        rating_bonus = min(vote_avg, 6.5) * 70.0
     elif vote_avg >= 6.5:
         rating_bonus = vote_avg * 170.0
     else:
