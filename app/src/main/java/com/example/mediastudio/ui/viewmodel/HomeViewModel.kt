@@ -193,8 +193,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val blockedRegionalWordRegex = Regex(
         "\\b(${blockedRegionalAndArabicKeywords.joinToString("|") { Regex.escape(it) }})\\b"
     )
-    private val eastAsianTagRegex = Regex(
-        "(?i)(?:\\b(?:jpn|toho|toei|shochiku|kadokawa|daiei|nikkatsu|twn|hkg|chn|kor)\\b|[\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF])"
+    private val mainstreamStudioOrLangRegex = Regex(
+        "(?i)\\b(hollywood|warner|universal|paramount|columbia|sony|20th\\s+century|disney|pixar|mgm|lionsgate|new\\s+line|miramax|a24|bbc|itv|hbo|netflix|canal\\+|gaumont|pathe|studio\\s+canal|tf1|zdf|ard|rai|cinecitta|medusa|atresmedia|rtve|telecinco|uk|usa|american|british|french|italian|german|spanish|eng|english|spa|fre|fra|ita|ger|deu)\\b"
+    )
+    private val nonMainstreamRegionalRegex = Regex(
+        "(?i)(?:\\b(?:japanese|jap|jpn|korean|kor|chinese|chi|mandarin|cantonese|greek|gre|ell|turkish|tur|thai|tha|vietnamese|vie|russian|rus|polish|pol|hungarian|hun|czech|ces|romanian|ron|toho|toei|shochiku|kadokawa|daiei|nikkatsu|twn|hkg|chn|tokusatsu|kamen\\s+rider|ultraman|super\\s+sentai|gundam|doraemon)\\b|[\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF\\u0370-\\u03FF\\u0400-\\u04FF])"
     )
     private val yearParenRegex = Regex("\\(\\d{4}\\)")
     private val nonAlnumTitleRegex = Regex("[^a-z0-9čćžšđ]")
@@ -798,8 +801,36 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return blockedRegionalWordRegex.containsMatchIn(lower)
     }
 
-    private fun isEastAsianNicheItem(item: SupabaseCatalogItem): Boolean {
-        return eastAsianTagRegex.containsMatchIn("${item.title} ${item.archiveId}")
+    private fun isNonMainstreamRegionalItem(item: SupabaseCatalogItem): Boolean {
+        if (item.isFeatured || isExYuItem(item)) return false
+
+        val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
+        if (nonMainstreamRegionalRegex.containsMatchIn(blob)) return true
+        if (mainstreamStudioOrLangRegex.containsMatchIn(blob)) return false
+
+        return item.backdropUrl.isBlank() || item.descriptionHr.length < 95
+    }
+
+    private fun rankCatalogItemsForDisplay(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
+        return items.sortedWith(
+            compareByDescending<SupabaseCatalogItem> { item ->
+                val isNiche = isNonMainstreamRegionalItem(item)
+                val effectiveRating = when {
+                    item.rating >= 9.4 && !item.isFeatured -> 6.0
+                    isNiche && item.rating < 8.3 -> (item.rating - 2.2).coerceAtLeast(4.5)
+                    isNiche -> item.rating - 1.2
+                    else -> item.rating
+                }
+                val eraBoost = when {
+                    item.releaseYear >= 2005 -> 1800.0
+                    item.releaseYear >= 1990 -> 1400.0
+                    item.releaseYear >= 1975 -> 1000.0
+                    else -> 0.0
+                }
+                val mainstreamBonus = if (isNiche) -2500.0 else 1200.0
+                (effectiveRating * 650.0) + eraBoost + mainstreamBonus + item.popularityScore
+            }.thenByDescending { it.rating }
+        )
     }
 
     private fun isBlockedSpecificAdult(item: SupabaseCatalogItem): Boolean {
@@ -879,12 +910,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun computeConcertPriorityScore(item: SupabaseCatalogItem): Double {
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl}".lowercase()
+        val isNiche = isNonMainstreamRegionalItem(item)
         var score = item.popularityScore + (item.rating * 250.0)
 
         if (item.tmdbId > 0) score += 2200.0
         if (item.isFeatured) score += 1500.0
         if (officialConcertMarkersRegex.containsMatchIn(blob)) score += 1800.0
-        if (iconicConcertArtists.any { blob.contains(it) }) score += 2000.0
+        if (iconicConcertArtists.any { blob.contains(it) }) score += 2500.0
+        if (isNiche) score -= 2800.0 else score += 1000.0
 
         score += when (computeQualityTier(item)) {
             2 -> 900.0
@@ -912,7 +945,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         minRating: Double = 6.0
     ): List<SupabaseCatalogItem> {
         val comparator = compareByDescending<SupabaseCatalogItem> {
-            val penalty = if (isEastAsianNicheItem(it) && it.rating < 8.0) -2500.0 else 0.0
+            val isNiche = isNonMainstreamRegionalItem(it)
+            val penalty = when {
+                isNiche && it.rating < 8.3 -> -3500.0
+                isNiche -> -1800.0
+                else -> 1000.0
+            }
             it.popularityScore + (it.rating * 180.0) + penalty
         }.thenByDescending { it.rating }
 
@@ -1072,13 +1110,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (top10.isNotEmpty()) genre to top10 else null
                 }
                 genre.title == "Klasici i Najgledanije" -> {
-                    val classics = liveActionMovies
-                        .filter { it.archiveId !in usedMovieIdsOnHome && !isExYuItem(it) }
-                        .sortedWith(
-                            compareByDescending<SupabaseCatalogItem> {
-                                if (isEastAsianNicheItem(it) && it.rating < 8.0) it.rating - 1.5 else it.rating
-                            }.thenByDescending { it.popularityScore }
-                        )
+                    val classics = rankCatalogItemsForDisplay(
+                        liveActionMovies.filter { it.archiveId !in usedMovieIdsOnHome && !isExYuItem(it) }
+                    )
                         .take(20)
                         .map { it.toArchiveMovie() }
                     classics.forEach { usedMovieIdsOnHome.add(it.identifier) }
@@ -1128,18 +1162,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 "Disney kratki crtići" -> {
                     val disneyShorts = shortCartoons.filter { item ->
-                        item.genres.any { it.equals("Disney kratki crtići", ignoreCase = true) } || isDisneyOrPixarItem(item)
+                        item.genres.any { g -> g.equals("Disney kratki crtići", ignoreCase = true) } || isDisneyOrPixarItem(item)
                     }.sortedWith(
                         compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                     ).take(20).map { it.toArchiveMovie() }
                     if (disneyShorts.isNotEmpty()) genre to disneyShorts else null
                 }
                 "Animirani filmovi" -> {
-                    val otherAnim = featureAnimations.filter { !isDisneyOrPixarItem(it) }
-                        .sortedWith(
-                            compareByDescending<SupabaseCatalogItem> { it.rating }
-                                .thenByDescending { it.popularityScore }
-                        ).take(20).map { it.toArchiveMovie() }
+                    val otherAnim = rankCatalogItemsForDisplay(featureAnimations.filter { !isDisneyOrPixarItem(it) })
+                        .take(20).map { it.toArchiveMovie() }
                     if (otherAnim.isNotEmpty()) genre to otherAnim else null
                 }
                 "Klasični crtići" -> {
@@ -1158,10 +1189,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (exYuAnim.isNotEmpty()) genre to exYuAnim else null
                 }
                 "Animirane serije" -> {
-                    val animSer = animatedSeries.sortedWith(
-                        compareByDescending<SupabaseCatalogItem> { it.rating }
-                            .thenByDescending { it.popularityScore }
-                    ).take(20).map { it.toArchiveMovie() }
+                    val animSer = rankCatalogItemsForDisplay(animatedSeries)
+                        .take(20).map { it.toArchiveMovie() }
                     if (animSer.isNotEmpty()) genre to animSer else null
                 }
                 else -> null
@@ -1183,11 +1212,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (exYuSer.isNotEmpty()) genre to exYuSer else null
                 }
                 else -> {
-                    val matching = liveActionSeries.filter { item ->
-                        item.genres.any { it.equals(genre.title, ignoreCase = true) }
-                    }.sortedWith(
-                        compareByDescending<SupabaseCatalogItem> { it.rating }
-                            .thenByDescending { it.popularityScore }
+                    val matching = rankCatalogItemsForDisplay(
+                        liveActionSeries.filter { item ->
+                            item.genres.any { it.equals(genre.title, ignoreCase = true) }
+                        }
                     ).take(20).map { it.toArchiveMovie() }
                     if (matching.isNotEmpty()) genre to matching else null
                 }
@@ -1223,7 +1251,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         concerts: List<Pair<GenreOption, List<ArchiveMovie>>>
     ) {
         val featuredFromDb = (snap.liveActionMovies + snap.liveActionSeries)
-            .filter { it.isFeatured && it.posterUrl.isNotBlank() && !isEastAsianNicheItem(it) }
+            .filter { it.isFeatured && it.posterUrl.isNotBlank() && !isNonMainstreamRegionalItem(it) }
             .sortedByDescending { it.popularityScore }
             .take(5)
             .map { it.toArchiveMovie() to (it.mediaType == "series") }
@@ -1603,21 +1631,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }.sortedWith(
                     compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                 )
-                "Animirani filmovi" -> featureAnim.filter { !isDisneyOrPixarItem(it) }.sortedWith(
-                    compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
-                )
+                "Animirani filmovi" -> rankCatalogItemsForDisplay(featureAnim.filter { !isDisneyOrPixarItem(it) })
                 "Klasični crtići" -> shortCartoons.sortedWith(
                     compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                 )
                 "Ex-Yu crtići" -> (animMovies + animSeries).filter { isExYuItem(it) }.sortedWith(
                     compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                 )
-                "Animirane serije" -> animSeries.sortedWith(
-                    compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
-                )
-                else -> animMovies.sortedWith(
-                    compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
-                )
+                "Animirane serije" -> rankCatalogItemsForDisplay(animSeries)
+                else -> rankCatalogItemsForDisplay(animMovies)
             }
         }
 
@@ -1647,15 +1669,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     "SILENT" -> baseTimeMachine.filter { it.genres.any { g -> g.equals("Nijemi film", ignoreCase = true) } || (it.releaseYear in 1890..1929) }
                     else -> baseTimeMachine
                 }
-                filteredByDecade.sortedWith(
-                    compareByDescending<SupabaseCatalogItem> { it.popularityScore }
-                        .thenByDescending { it.rating }
-                )
+                rankCatalogItemsForDisplay(filteredByDecade)
             }
-            genre.title == "Klasici i Najgledanije" -> typedItems.sortedWith(
-                compareByDescending<SupabaseCatalogItem> { it.popularityScore }
-                    .thenByDescending { it.rating }
-            )
+            genre.title == "Klasici i Najgledanije" -> rankCatalogItemsForDisplay(typedItems)
             genre.title == "Ex-Yu klasici" || genre.title == "Ex-Yu serije" -> typedItems.filter { isExYuItem(it) }.sortedWith(
                 compareByDescending<SupabaseCatalogItem> { it.popularityScore }
                     .thenByDescending { it.rating }
@@ -1663,27 +1679,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             genre.isConcertCategory -> rankConcertItems(
                 typedItems.filter { item -> item.genres.any { it.equals(genre.title, ignoreCase = true) } }
             )
-          else -> typedItems.filter { item ->
-                val matchesGenre = item.genres.any { it.equals(genre.title, ignoreCase = true) }
-                val isModernOrClassic = item.releaseYear == 0 ||
-                    item.releaseYear >= 1970 ||
-                    (item.rating in 7.7..9.2)
-                matchesGenre && isModernOrClassic
-            }.sortedWith(
-                compareByDescending<SupabaseCatalogItem> { item ->
-                    val effectiveRating = when {
-                        item.rating >= 9.4 -> 6.0
-                        isEastAsianNicheItem(item) && item.rating < 8.0 -> item.rating - 1.5
-                        else -> item.rating
-                    }
-                    val eraBoost = when {
-                        item.releaseYear >= 2005 -> 1800.0
-                        item.releaseYear >= 1990 -> 1400.0
-                        item.releaseYear >= 1975 -> 1000.0
-                        else -> 0.0
-                    }
-                    (effectiveRating * 650.0) + eraBoost + item.popularityScore
-                }.thenByDescending { it.rating }
+            genre.isSeriesCategory -> rankCatalogItemsForDisplay(
+                typedItems.filter { item -> item.genres.any { it.equals(genre.title, ignoreCase = true) } }
+            )
+            else -> rankCatalogItemsForDisplay(
+                typedItems.filter { item ->
+                    val matchesGenre = item.genres.any { it.equals(genre.title, ignoreCase = true) }
+                    val isModernOrClassic = item.releaseYear == 0 ||
+                        item.releaseYear >= 1970 ||
+                        (item.rating in 7.7..9.2)
+                    matchesGenre && isModernOrClassic
+                }
             )
         }
     }
