@@ -288,21 +288,27 @@ def sanitize_tmdb_rating(details):
     orig_lang = str(details.get("original_language") or "").lower()
     is_mainstream = (not orig_lang) or (orig_lang in MAINSTREAM_PRODUCTION_LANGS)
 
-    if vote_cnt < 150:
-        return round(min(vote_avg, 6.6), 1)
-    if not is_mainstream and (vote_cnt < 800 or vote_avg < 7.8):
-        return round(min(vote_avg, 6.8), 1)
+    if vote_cnt < 300:
+        return round(min(vote_avg, 5.8), 1)
+    if not is_mainstream and (vote_cnt < 1500 or vote_avg < 7.8):
+        return round(min(vote_avg, 5.8), 1)
     return round(vote_avg, 1)
 
 
 def compute_hollywood_popularity_score(details, rel_year, q_score):
-    """Računa prioritetni popularity_score: Hollywood, glavna EU produkcija i Ex-Yu imaju prednost."""
+    """Računa prioritetni popularity_score: Hollywood, glavna EU produkcija i Ex-Yu imaju prednost, opskurni dobivaju 50.0."""
     tmdb_pop = float(details.get("popularity") or 0.0)
     vote_avg = float(details.get("vote_average") or 0.0)
     vote_cnt = int(details.get("vote_count") or 0)
     orig_lang = str(details.get("original_language") or "").lower()
     yr = int(rel_year or 0)
     is_mainstream = (not orig_lang) or (orig_lang in MAINSTREAM_PRODUCTION_LANGS)
+
+    # Drastična eliminacija skora za opskurne i ne-mainstream naslove s malim brojem TMDB glasova
+    if vote_cnt < 300:
+        return 50.0
+    if not is_mainstream and (vote_cnt < 1500 or vote_avg < 7.8):
+        return 50.0
 
     if yr >= 2010:
         era_bonus = 3500.0
@@ -317,12 +323,7 @@ def compute_hollywood_popularity_score(details, rel_year, q_score):
     else:
         era_bonus = 250.0
 
-    # Ako naslov ima premalo glasova na TMDB-u (< 150), radi se o opskurnom unosu s napuhanom ocjenom
-    if vote_cnt < 150:
-        rating_bonus = min(vote_avg, 6.5) * 70.0
-    elif not is_mainstream and vote_cnt < 800:
-        rating_bonus = min(vote_avg, 6.8) * 85.0
-    elif vote_avg >= 6.5:
+    if vote_avg >= 6.5:
         rating_bonus = vote_avg * 170.0
     else:
         rating_bonus = vote_avg * 90.0
@@ -1025,6 +1026,7 @@ def determine_primary_genres(
         or (18 in g_set and 10749 in g_set and not (g_set & {28, 12, 27}))
         or (27 in g_set and (float(vote_average or 0.0) < 6.2 or not has_backdrop))
     )
+    has_scifi = 878 in g_set and not skip_scifi
 
     mapped_ordered = []
     if ex_yu_flag:
@@ -1034,10 +1036,12 @@ def determine_primary_genres(
         if gid == 878 and skip_scifi:
             continue
         g_name = TMDB_MOVIE_GENRE_MAP.get(gid)
+        if g_name == "Akcija i avantura" and has_scifi:
+            continue
         if g_name and g_name not in mapped_ordered:
             mapped_ordered.append(g_name)
 
-    if hint_genre and hint_genre not in mapped_ordered:
+    if hint_genre and not (hint_genre == "Akcija i avantura" and has_scifi) and hint_genre not in mapped_ordered:
         mapped_ordered.append(hint_genre)
 
     if not mapped_ordered:
