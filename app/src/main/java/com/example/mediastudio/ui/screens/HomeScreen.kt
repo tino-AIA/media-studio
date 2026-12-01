@@ -973,6 +973,7 @@ private fun shortGenreChipTitle(fullTitle: String): String {
         fullTitle.startsWith("Sci-Fi", ignoreCase = true) -> "Sci-Fi"
         fullTitle.startsWith("Akcija", ignoreCase = true) -> "Akcija"
         fullTitle.startsWith("Triler", ignoreCase = true) -> "Triler"
+        fullTitle.startsWith("Vremeplov", ignoreCase = true) -> "Vremeplov"
         fullTitle.startsWith("18+", ignoreCase = true) -> "18+"
         else -> fullTitle
     }
