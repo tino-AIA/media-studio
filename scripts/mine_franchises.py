@@ -47,6 +47,7 @@ from sync_common import (
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
     clean_filename_to_title,
+    compute_hollywood_popularity_score,
     compute_true_quality_score,
     determine_primary_genres,
     extract_year_from_text,
@@ -65,9 +66,10 @@ from sync_common import (
     verify_stream_url_playable,
 )
 from sync_franchises import (
-    CURATED_FRANCHISES,
+    CURATED_HOLLYWOOD_FRANCHISES,
     EXTRA_FRANCHISE_TMDB_IDS,
     is_live_action_feature,
+    resolve_collection_id_by_name,
     run_franchises_sync,
 )
 
@@ -87,7 +89,7 @@ EPISODE_MARKER_RE = re.compile(
 JUNK_NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|podcast|vlog|karaoke|review|reaction|recap|"
-    r"appendices|book[\s._-]*edit|fan[\s._-]*edit)\b|"
+    r"appendices|book[\s._-]*edit|fan[\s._-]*edit|clipchamp|smeg[\s._-]*outs|smeg[\s._-]*ups|outtakes|gag[\s._-]*reel)\b|"
     r"making[\s._-]+of|making[\s._-]+off|behind[\s._-]+the[\s._-]+scenes)"
 )
 EXPLICIT_DUB_RE = re.compile(
@@ -142,23 +144,22 @@ def choose_streamable_video(videos, max_size_mb):
 
 def fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts):
     """Prikuplja sve nedostajuće igrane dijelove iz svih kuriranih franšiza."""
-    unique_cids = []
-    seen_cids = set()
-    franchise_label_by_cid = {}
-    for cid, cname, _ in CURATED_FRANCHISES:
-        if cid not in seen_cids:
-            seen_cids.add(cid)
-            unique_cids.append(cid)
-            franchise_label_by_cid[cid] = cname
-
     missing_targets = []
     seen_target_mids = set()
+    seen_resolved_cids = set()
 
-    def load_collection_parts(cid):
+    def load_collection_parts(entry):
         if time.monotonic() > deadline_ts:
-            return cid, []
+            return "", 0, []
+        cid, cname, _, en_hint = entry
+        resolved_cid = int(cid or 0)
+        if resolved_cid <= 0 and en_hint:
+            resolved_cid = resolve_collection_id_by_name(en_hint)
+        if resolved_cid <= 0:
+            return cname, 0, []
+
         data = safe_get(
-            f"{TMDB_BASE}/collection/{cid}",
+            f"{TMDB_BASE}/collection/{resolved_cid}",
             {"api_key": TMDB_API_KEY, "language": "en-US"},
         )
         parts = (data or {}).get("parts") or []
@@ -166,18 +167,20 @@ def fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts):
         for p in parts:
             if not is_future_release(p.get("release_date") or ""):
                 mids.append(int(p.get("id") or 0))
-        for em in EXTRA_FRANCHISE_TMDB_IDS.get(cid, []):
+        for em in EXTRA_FRANCHISE_TMDB_IDS.get(resolved_cid, []):
             if em not in mids:
                 mids.append(em)
-        return cid, [m for m in mids if m > 0]
+        return cname, resolved_cid, [m for m in mids if m > 0]
 
     with ThreadPoolExecutor(max_workers=12) as pool:
-        for cid, mids in pool.map(load_collection_parts, unique_cids):
-            fname = franchise_label_by_cid.get(cid, f"Collection:{cid}")
+        for cname, resolved_cid, mids in pool.map(load_collection_parts, CURATED_HOLLYWOOD_FRANCHISES):
+            if resolved_cid <= 0 or resolved_cid in seen_resolved_cids:
+                continue
+            seen_resolved_cids.add(resolved_cid)
             for mid in mids:
                 if mid not in seen_tmdb_ids and mid not in seen_target_mids:
                     seen_target_mids.add(mid)
-                    missing_targets.append((fname, mid))
+                    missing_targets.append((cname, mid))
 
     return missing_targets
 
@@ -344,7 +347,7 @@ def mine_franchises():
             arch_rt = int(best.get("duration_mins") or 0)
             if tmdb_rt >= 65 and arch_rt > 0:
                 min_ratio = 0.44 if is_part1 else 0.78
-                max_ratio = 1.45  # dopušta Extended Edition verzije (+30–40 min dulje od kino verzije)
+                max_ratio = 1.45
                 if not (int(tmdb_rt * min_ratio) <= arch_rt <= int(tmdb_rt * max_ratio)):
                     continue
 
@@ -418,7 +421,7 @@ def mine_franchises():
             None,
         )[:3]
 
-        pop_score = max(float(details["popularity"]) * 100.0, 2800.0) + (rel_year * 2) + (q_score * 10.0)
+        pop_score = compute_hollywood_popularity_score(details, rel_year, q_score)
         is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
 
         rows = [{
@@ -443,6 +446,8 @@ def mine_franchises():
         if not is_mp4_only:
             mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"])
             if mp4_alt and mp4_alt.get("stream_url") and f"{ident},mp4" not in existing_archive_ids:
+                alt_q = mp4_alt.get("quality_score") or max(10, q_score - 5)
+                alt_pop = compute_hollywood_popularity_score(details, rel_year, alt_q)
                 with mem_lock:
                     existing_archive_ids.add(f"{ident},mp4")
                 rows.append({
@@ -453,7 +458,7 @@ def mine_franchises():
                     "genres": genres,
                     "release_year": rel_year,
                     "rating": round(details["vote_average"], 1),
-                    "popularity_score": pop_score - 50.0,
+                    "popularity_score": alt_pop,
                     "description_hr": details["overview_hr"],
                     "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
                     "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
