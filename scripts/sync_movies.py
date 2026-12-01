@@ -47,6 +47,7 @@ from sync_common import (
     TMDB_IMG_POSTER,
     clean_filename_to_title,
     compute_aspect_tier,
+    compute_hollywood_popularity_score,
     compute_true_quality_score,
     contains_blocked_regional_or_arabic,
     contains_hentai_or_adult,
@@ -559,7 +560,7 @@ EXPLICIT_JUNK_RE = re.compile(
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|"
     r"ps2|ps3|ps4|gamecube|xbox|nintendo|wii|pcsx2|dolphin|emulator|"
     r"wrestling|stardom|tjpw|seadlinnng|oz\s+academy|marvelous\s+10th|"
-    r"handjob|blowjob|femdom|joi|cei|giantess)\b|"
+    r"handjob|blowjob|femdom|joi|cei|giantess|smeg[\s._-]*outs|smeg[\s._-]*ups|outtakes|gag[\s._-]*reel)\b|"
     r"watch[\s._-]*along|audio[\s._-]*commentary|director'?s?[\s._-]*commentary|"
     r"holiday[\s._-]+special|making[\s._-]+of|"
     r"behind[\s._-]+the[\s._-]+scenes|fan[\s._-]*(?:film|edit)|"
@@ -640,10 +641,11 @@ def is_explicit_junk_item(ident, raw_title, extra_text=""):
     return bool(EXPLICIT_JUNK_RE.search(blob))
 
 
-def is_runtime_mismatch(tmdb_mins, arch_mins, is_short_allowed=False, size_mb=0):
+def is_runtime_mismatch(tmdb_mins, arch_mins, is_short_allowed=False, size_mb=0, rel_year=0):
     t_mins = int(tmdb_mins or 0)
     a_mins = int(arch_mins or 0)
     s_mb = float(size_mb or 0)
+    yr = int(rel_year or 0)
 
     if a_mins <= 0:
         if not is_short_allowed and t_mins >= 75 and 0 < s_mb < 350:
@@ -652,9 +654,14 @@ def is_runtime_mismatch(tmdb_mins, arch_mins, is_short_allowed=False, size_mb=0)
 
     if t_mins >= 65:
         min_ok = int(t_mins * 0.72)
-        max_ok = int(t_mins * 1.30)
+        # Dopušta integralna / Director's Cut / TV izdanja (npr. Bilo jednom u Americi 217 min vs 139 min, Pasja oporuka 157 min vs 102 min),
+        # ali i dalje odbija kompletne trilogije u jednom fajlu (> 245 min ili > 1.65x)
+        max_ok = max(int(t_mins * 1.35), min(245, int(t_mins * 1.65)))
         return not (min_ok <= a_mins <= max_ok)
-    if not is_short_allowed and a_mins < 48:
+
+    # Nijemi klasici prije 1930. (npr. His First Flame 1927. od 46 min) imaju niži prag trajanja
+    min_silent_or_feature = 40 if (0 < yr < 1930) else 48
+    if not is_short_allowed and a_mins < min_silent_or_feature:
         return True
     return False
 
@@ -1404,7 +1411,7 @@ def find_best_archive_movie_match(details, year, exclude_ids, deadline_ts=None, 
         if not is_doc and is_explicit_junk_item(ident, arch_md.get("title") or raw_doc_title, best["filename"]):
             continue
 
-        if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=best["size_mb"]):
+        if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=best["size_mb"], rel_year=year):
             continue
 
         if not verify_multilayer_title_and_file(best["filename"], ident, arch_md, expected_title_list, year, details=details):
@@ -1628,7 +1635,7 @@ def audit_and_repair_existing_movies(
             if is_explicit_junk_item(base_ident, "", stream_url):
                 mark_row_invalid(row, tmdb_id, f"  ✕ Uklonjen gameplay/commentary/junk zapis iz baze: {title} ({base_ident})")
                 return
-            if is_runtime_mismatch(tmdb_rt, arch_rt, is_short_allowed=(is_doc_row or is_cartoon_row)):
+            if is_runtime_mismatch(tmdb_rt, arch_rt, is_short_allowed=(is_doc_row or is_cartoon_row), rel_year=rel_year):
                 mark_row_invalid(
                     row,
                     tmdb_id,
@@ -1768,7 +1775,7 @@ def audit_and_repair_existing_movies(
                 return
 
             new_ident, new_file, new_mins, mp4_alt = match
-            pop_score = float(details["popularity"]) * 100.0 + (rel_year * 2) + 500.0
+            pop_score = compute_hollywood_popularity_score(details, rel_year, 75)
             if save_verified_movie_row(
                 new_ident,
                 details,
@@ -1840,7 +1847,7 @@ def save_verified_movie_row(
     if has_sequel_number_mismatch([details["orig_title"], details["hr_title"], details.get("en_title", "")], arch_id, stream_url):
         return False
     is_doc = 99 in (details.get("genre_ids") or [])
-    if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=size_mb):
+    if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=size_mb, rel_year=rel_year):
         return False
 
     fn_from_url = unquote(str(stream_url).split("/")[-1]) if "/" in str(stream_url) else arch_id
@@ -1864,7 +1871,7 @@ def save_verified_movie_row(
     cand_tier = estimate_source_quality_tier(arch_id, stream_url, details["hr_title"])
     special_flag = is_special_or_remastered_edition(arch_id, stream_url, details["hr_title"])
     is_mp4_stream = str(stream_url).lower().split("?")[0].endswith((".mp4", ".m4v"))
-    adjusted_pop = pop_score + (q_score * 10.0) - (150.0 if is_mp4_fallback else 0.0)
+    adjusted_pop = compute_hollywood_popularity_score(details, rel_year, q_score) - (150.0 if is_mp4_fallback else 0.0)
 
     replaced_arch_id = None
     with mem_lock:
@@ -2254,7 +2261,7 @@ def mine_direct_movies_from_branches(
             log_skip(ident, best["filename"], "junk datoteka")
             return
 
-        if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=best["size_mb"]):
+        if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=best["size_mb"], rel_year=rel_year):
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             inc_stat("validation_rejected")
             log_skip(ident, f"{best['filename']} ({arch_mins}m vs {details.get('runtime', 0)}m)", "nesklad trajanja")
@@ -2301,8 +2308,7 @@ def mine_direct_movies_from_branches(
             log_skip(ident, best["filename"], f"validacija/stream: {reject_reason or 'nedostupan'}")
             return
 
-        downloads = float(doc.get("downloads") or 0)
-        pop_score = max(details["popularity"] * 100.0, min(downloads / 10.0, 15000.0)) + (rel_year * 2)
+        pop_score = compute_hollywood_popularity_score(details, rel_year, q_cand)
         if save_verified_movie_row(
             ident, details, rel_year, best["stream_url"], arch_mins, pop_score,
             seen_tmdb_ids, seen_title_years, existing_archive_ids,
@@ -2483,7 +2489,7 @@ def sync_ex_yu_and_cult_movies(
         mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"]) if best["filename"].lower().endswith(".mkv") else None
         arch_mins = best["duration_mins"]
 
-        if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_anim, size_mb=best["size_mb"]):
+        if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_anim, size_mb=best["size_mb"], rel_year=rel_year):
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             return
 
@@ -2503,8 +2509,7 @@ def sync_ex_yu_and_cult_movies(
             record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
             return
 
-        downloads = float(doc.get("downloads") or 0)
-        pop_score = max(details["popularity"] * 100.0, min(downloads / 10.0, 12000.0)) + (rel_year * 2) + 1500.0
+        pop_score = compute_hollywood_popularity_score(details, rel_year, 70) + 1500.0
         hint = "Ex-Yu crtići" if is_anim else "Ex-Yu filmovi"
         if save_verified_movie_row(
             ident, details, rel_year, best["stream_url"], arch_mins, pop_score,
@@ -2603,7 +2608,7 @@ def sync_ex_yu_and_cult_movies(
         match = find_best_archive_movie_match(details, year, exclude_snapshot, phase_deadline_ts, min_aspect_tier=min_req_tier)
         if match:
             best_ident, best_file, best_mins, mp4_alt = match
-            pop_score = float(m.get("popularity") or 10.0) * 100.0 + (year * 2)
+            pop_score = compute_hollywood_popularity_score(details, year, 75)
             if save_verified_movie_row(
                 best_ident, details, year, best_file["stream_url"], best_mins, pop_score,
                 seen_tmdb_ids, seen_title_years, existing_archive_ids,
@@ -2813,13 +2818,13 @@ def sync_multi_file_movie_bundles(
             is_doc = 99 in (details.get("genre_ids") or [])
             if is_doc and explicit_mid <= 0:
                 return
-            if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=False, size_mb=v.get("size_mb", 0)):
+            if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=False, size_mb=v.get("size_mb", 0), rel_year=rel_year):
                 return
 
             if not fast_verify_stream_playable(stream_url):
                 return
 
-            pop_score = float(details["popularity"]) * 100.0 + (rel_year * 2) + 300.0
+            pop_score = compute_hollywood_popularity_score(details, rel_year, q_bundle)
             if save_verified_movie_row(
                 catalog_arch_id,
                 details,
