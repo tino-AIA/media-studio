@@ -881,25 +881,20 @@ def check_ex_yu(*texts, orig_lang=""):
 
 
 def resolve_movie_genres(details, final_title, hint_genre=None):
-    if _GENRES_ACCEPTS_ORIG_LANG:
-        genres = determine_primary_genres(
-            details["genre_ids"],
-            details["companies"],
-            details["orig_title"],
-            final_title,
-            details["overview_hr"],
-            hint_genre,
-            orig_lang=details.get("original_language", "")
-        )
-    else:
-        genres = determine_primary_genres(
-            details["genre_ids"],
-            details["companies"],
-            details["orig_title"],
-            final_title,
-            details["overview_hr"],
-            hint_genre
-        )
+    rel_year = extract_year_from_text(details.get("release_date") or "")
+    genres = determine_primary_genres(
+        details["genre_ids"],
+        details["companies"],
+        details["orig_title"],
+        final_title,
+        details["overview_hr"],
+        hint_genre,
+        orig_lang=details.get("original_language", ""),
+        countries=details.get("countries"),
+        rel_year=rel_year,
+        vote_average=details.get("vote_average", 0.0),
+        has_backdrop=bool(details.get("backdrop_path")),
+    )
     orig_lang = details.get("original_language", "")
     is_ex_yu = (
         hint_genre in ("Ex-Yu filmovi", "Ex-Yu klasici", "Ex-Yu crtići")
