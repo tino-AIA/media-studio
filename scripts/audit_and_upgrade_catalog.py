@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    EX_YU_LANGUAGES,
     ISO_639_1_TO_2,
     MAINSTREAM_PRODUCTION_LANGS,
     SUPABASE_SERVICE_KEY,
@@ -59,6 +60,7 @@ from sync_common import (
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
     inspect_stream_audio_tracks,
+    is_allowed_mainstream_production,
     is_ex_yu_content,
     is_foreign_dub_without_english,
     is_text_untranslated_to_croatian,
@@ -87,7 +89,7 @@ _HTTP_SESSION = _create_fresh_http_session()
 
 MAX_AUDIT_DURATION_SECONDS = 48 * 60
 BATCH_MOVIES_PER_RUN = 2500
-CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v2"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v3"
 
 
 def load_audit_checkpoint():
@@ -122,7 +124,7 @@ def save_audit_checkpoint(audited_ids):
             [{
                 "archive_id": CHECKPOINT_ARCHIVE_ID,
                 "tmdb_id": 0,
-                "title": "Catalog Audio, Quality & Mainstream Ranking Audit Checkpoint v2",
+                "title": "Catalog Mainstream Region, Genre & Quality Audit Checkpoint v3",
                 "media_type": "movie",
                 "genres": [],
                 "release_year": 0,
@@ -180,6 +182,9 @@ def fetch_movie_ratings_map():
 
 
 def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids):
+    if not is_allowed_mainstream_production(details):
+        return None, None, 0
+
     titles_to_try = []
     for t in (details.get("orig_title"), details.get("en_title"), details.get("hr_title")):
         if t and t not in titles_to_try:
@@ -248,7 +253,7 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
-    print("=== [CATALOG AUDIT & UPGRADE v2] Provjera audija, TMDB glasova, jezika i mainstream ranga ===", flush=True)
+    print("=== [CATALOG AUDIT & UPGRADE v3] Filtriranje Hollywood/EU/Ex-Yu, žanrova, audija i ranga ===", flush=True)
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     ratings_map = fetch_movie_ratings_map()
@@ -269,24 +274,26 @@ def audit_and_upgrade_catalog():
         if mid > 0:
             by_tmdb.setdefault(mid, []).append(row)
 
-    def has_suspicious_high_rating(m):
+    def has_priority_issue(m):
         for r in by_tmdb[m]:
             rt = float(r.get("_cur_rating") or 0.0)
             pop = float(r.get("popularity_score") or 0.0)
-            if rt >= 7.7 and pop < 6500.0:
+            gs = set(r.get("genres") or [])
+            if rt >= 7.5 and pop < 6500.0:
+                return True
+            if "Sci-Fi klasici" in gs and "Akcija i avantura" in gs:
                 return True
         return False
 
     def priority_key(m):
         rows = by_tmdb[m]
-        suspicious = 1 if has_suspicious_high_rating(m) else 0
+        suspicious = 1 if has_priority_issue(m) else 0
         has_untranslated = any(is_text_untranslated_to_croatian(r.get("description_hr") or "") for r in rows)
         return (suspicious, len(rows), 1 if has_untranslated else 0)
 
-    # Naslovi sa sumnjivom visokom ocjenom (>= 7.7) uvijek ulaze u provjeru bez obzira na stari checkpoint
     pending_mids = [
         mid for mid in by_tmdb
-        if (mid not in audited_ids) or has_suspicious_high_rating(mid)
+        if (mid not in audited_ids) or has_priority_issue(mid)
     ]
     pending_mids.sort(key=priority_key, reverse=True)
 
@@ -305,6 +312,7 @@ def audit_and_upgrade_catalog():
     stats = {
         "reranked": 0,
         "ratings_fixed": 0,
+        "non_mainstream_blocked": 0,
         "multi_audio_found": 0,
         "dub_removed": 0,
         "upgraded_replaced": 0,
@@ -321,6 +329,22 @@ def audit_and_upgrade_catalog():
         details = get_tmdb_movie_details(mid)
         if not details:
             return False
+
+        # Blokiraj sve što nije Hollywood (US/CA/AU/NZ), UK, IT, DE, ES, FR, Ex-Yu ili all-time blockbuster
+        # (author_movies tablica ostaje potpuno netaknuta)
+        if not is_allowed_mainstream_production(details):
+            for r in rows:
+                supabase_patch_row("catalog_items", r["id"], {"is_valid": False})
+            with mem_lock:
+                stats["non_mainstream_blocked"] += len(rows)
+                if stats["non_mainstream_blocked"] <= 60 or stats["non_mainstream_blocked"] % 50 == 0:
+                    print(
+                        f"  - [BLOKIRAN NE-MAINSTREAM | lang={details.get('original_language')} | "
+                        f"zemlje={details.get('countries')} | glasovi={details.get('vote_count')}] "
+                        f"{details.get('hr_title')} ({rows[0].get('release_year')})",
+                        flush=True,
+                    )
+            return True
 
         orig_lang = (details.get("original_language") or "").lower()
         allowed_iso = {"eng", "und", "zxx"} | ISO_639_1_TO_2.get(orig_lang, set())
@@ -340,6 +364,19 @@ def audit_and_upgrade_catalog():
 
         is_mainstream = (not effective_lang) or (effective_lang in MAINSTREAM_PRODUCTION_LANGS)
         sanitized_rating = sanitize_tmdb_rating(details_for_rank)
+        clean_genres = determine_primary_genres(
+            details["genre_ids"],
+            details["companies"],
+            details["orig_title"],
+            hr_title,
+            hr_overview,
+            None,
+            orig_lang=effective_lang,
+            countries=details.get("countries"),
+            rel_year=rel_year,
+            vote_average=vote_avg,
+            has_backdrop=bool(details.get("backdrop_path")),
+        )[:3]
 
         valid_scored = []
         needs_upgrade = False
@@ -353,6 +390,7 @@ def audit_and_upgrade_catalog():
             old_desc = str(r.get("description_hr") or "").strip()
             old_rating = float(r.get("_cur_rating") or 0.0)
             old_featured = bool(r.get("_cur_featured", False))
+            old_genres = list(r.get("genres") or [])
 
             track_cnt, track_langs = inspect_stream_audio_tracks(s_url)
             is_multi = track_cnt >= 2
@@ -410,8 +448,6 @@ def audit_and_upgrade_catalog():
             new_pop = compute_hollywood_popularity_score(details_for_rank, rel_year, q_score)
             if is_mainstream and vote_cnt >= 2500 and vote_avg >= 7.6:
                 new_pop += 1800.0
-            elif not is_mainstream and vote_cnt < 1500:
-                new_pop = min(new_pop, 850.0)
 
             old_pop = float(r.get("popularity_score") or 0.0)
             if abs(new_pop - old_pop) >= 25.0:
@@ -419,6 +455,9 @@ def audit_and_upgrade_catalog():
 
             if abs(sanitized_rating - old_rating) >= 0.1:
                 patch_payload["rating"] = sanitized_rating
+
+            if clean_genres and old_genres != clean_genres:
+                patch_payload["genres"] = clean_genres
 
             new_featured = (
                 is_mainstream
@@ -446,12 +485,6 @@ def audit_and_upgrade_catalog():
                         stats["reranked"] += 1
                     if "rating" in patch_payload:
                         stats["ratings_fixed"] += 1
-                        if stats["ratings_fixed"] <= 40 or stats["ratings_fixed"] % 50 == 0:
-                            print(
-                                f"  ★ [KOREKCIJA OCJENE | lang={effective_lang or '?'} | glasovi={vote_cnt}] "
-                                f"{hr_title} ({rel_year}): {old_rating} -> {sanitized_rating} (pop={int(new_pop)})",
-                                flush=True,
-                            )
                     if title_updated or desc_updated:
                         stats["translated_hr"] += 1
                 if title_updated or desc_updated:
@@ -480,19 +513,6 @@ def audit_and_upgrade_catalog():
                     is_multi_audio=(t_cnt >= 2),
                 )
                 pop_new = compute_hollywood_popularity_score(details_for_rank, rel_year, q_new)
-                genres = determine_primary_genres(
-                    details["genre_ids"],
-                    details["companies"],
-                    details["orig_title"],
-                    hr_title,
-                    hr_overview,
-                    None,
-                    orig_lang=effective_lang,
-                    countries=details.get("countries"),
-                    rel_year=rel_year,
-                    vote_average=vote_avg,
-                    has_backdrop=bool(details.get("backdrop_path")),
-                )[:3]
                 supabase_upsert(
                     "catalog_items",
                     [{
@@ -500,7 +520,7 @@ def audit_and_upgrade_catalog():
                         "tmdb_id": mid,
                         "title": hr_title,
                         "media_type": "movie",
-                        "genres": genres,
+                        "genres": clean_genres,
                         "release_year": rel_year,
                         "rating": sanitized_rating,
                         "popularity_score": pop_new,
@@ -547,8 +567,8 @@ def audit_and_upgrade_catalog():
                 save_audit_checkpoint(audited_ids)
                 print(
                     f"  ... Revidirano ukupno {len(audited_ids)}/{len(by_tmdb)} | "
-                    f"Korigirane ocjene: {stats['ratings_fixed']}, HR prijevodi: {stats['translated_hr']}, "
-                    f"prerangirano: {stats['reranked']}, nadograđeno: {stats['upgraded_replaced']}...",
+                    f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']}, "
+                    f"korigirane ocjene: {stats['ratings_fixed']}, prerangirano: {stats['reranked']}...",
                     flush=True,
                 )
     finally:
@@ -557,8 +577,9 @@ def audit_and_upgrade_catalog():
     save_audit_checkpoint(audited_ids)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v2] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v3] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
+        f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Korigirano ocjena: {stats['ratings_fixed']} | Prevedeno na HR: {stats['translated_hr']} | "
         f"Prerangirano verzija: {stats['reranked']} | Multi-Audio potvrđeno: {stats['multi_audio_found']} | "
         f"Uklonjeno sinkronizacija: {stats['dub_removed']} | Nadograđeno/zamijenjeno: {stats['upgraded_replaced']}. ===",
