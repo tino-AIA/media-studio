@@ -65,6 +65,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    sanitize_tmdb_rating,
     supabase_deactivate_archive_id,
     supabase_patch_row,
     supabase_upsert,
@@ -1263,7 +1264,7 @@ def sync_curated_movie_exceptions(
         if not fast_verify_stream_playable(best["stream_url"]):
             continue
 
-        pop_val = float(details["popularity"]) * 100.0 + item["pop_bonus"]
+       pop_val = compute_hollywood_popularity_score(details, rel_year, best.get("quality_score") or 50) + float(item.get("pop_bonus") or 0.0)
         row = {
             "archive_id": resolved_ident,
             "tmdb_id": mid,
@@ -1271,7 +1272,7 @@ def sync_curated_movie_exceptions(
             "media_type": "movie",
             "genres": genres,
             "release_year": rel_year,
-            "rating": round(details["vote_average"], 1),
+            "rating": sanitize_tmdb_rating(details),
             "popularity_score": pop_val,
             "description_hr": details["overview_hr"],
             "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}" if details["poster_path"] else "",
@@ -1585,7 +1586,7 @@ def audit_and_repair_existing_movies(
                             "title": new_details["hr_title"],
                             "release_year": new_year,
                             "genres": new_genres,
-                            "rating": round(new_details["vote_average"], 1),
+                            "rating": sanitize_tmdb_rating(new_details),
                             "description_hr": new_details["overview_hr"],
                             "poster_url": f"{TMDB_IMG_POSTER}{new_details['poster_path']}",
                             "backdrop_url": f"{TMDB_IMG_BACKDROP}{new_details['backdrop_path']}" if new_details["backdrop_path"] else "",
@@ -1928,7 +1929,7 @@ def save_verified_movie_row(
         "media_type": target_media_type,
         "genres": genres,
         "release_year": rel_year,
-        "rating": round(details["vote_average"], 1),
+        "rating": sanitize_tmdb_rating(details),
         "popularity_score": adjusted_pop,
         "description_hr": details["overview_hr"],
         "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
