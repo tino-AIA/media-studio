@@ -934,6 +934,19 @@ def pick_best_mp4_alternative(video_files, exclude_url=""):
     return pick_best_video_file(mp4_candidates)
 
 
+def _resolve_time_machine_decade(rel_year):
+    yr = int(rel_year or 0)
+    if yr >= 1960:
+        return "60-e"
+    if yr >= 1950:
+        return "50-e"
+    if yr >= 1940:
+        return "40-e"
+    if yr >= 1930:
+        return "30-e"
+    return "Nijemi film"
+
+
 def determine_primary_genres(
     genre_ids,
     companies,
@@ -942,7 +955,10 @@ def determine_primary_genres(
     overview,
     hint_genre=None,
     orig_lang="",
-    countries=None
+    countries=None,
+    rel_year=0,
+    vote_average=0.0,
+    has_backdrop=True,
 ):
     company_blob = " ".join(str(c).lower() for c in companies)
     ex_yu_flag = (
@@ -990,7 +1006,22 @@ def determine_primary_genres(
         mapped_ordered.append(hint_genre)
 
     if not mapped_ordered:
-        return ["Drama"]
+        mapped_ordered = ["Drama"]
+
+    yr = int(rel_year or 0)
+    if 0 < yr <= 1969:
+        decade_tag = _resolve_time_machine_decade(yr)
+        is_significant_classic = (
+            ex_yu_flag
+            or (
+                7.7 <= float(vote_average or 0.0) <= 9.2
+                and has_backdrop
+                and len(str(overview or "").strip()) > 120
+            )
+        )
+        if is_significant_classic:
+            return ["Vremeplov", decade_tag] + mapped_ordered[:2]
+        return ["Vremeplov", decade_tag]
 
     return mapped_ordered[:3]
 
