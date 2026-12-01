@@ -40,6 +40,7 @@ if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
     SB_HEADERS["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
 
 EX_YU_LANGUAGES = {"hr", "sr", "bs", "sl", "mk", "sh"}
+MAINSTREAM_PRODUCTION_LANGS = {"en", "es", "fr", "it", "de"} | EX_YU_LANGUAGES
 EX_YU_COUNTRIES = {"YU", "HR", "RS", "BA", "SI", "MK", "ME"}
 
 ISO_639_1_TO_2 = {
@@ -271,13 +272,28 @@ TMDB_MOVIE_GENRE_MAP = {
 }
 
 
+def sanitize_tmdb_rating(details):
+    """Korigira nerealne 8.5-10.0 ocjene opskurnih i ne-mainstream naslova s malim brojem glasova."""
+    vote_avg = float(details.get("vote_average") or 0.0)
+    vote_cnt = int(details.get("vote_count") or 0)
+    orig_lang = str(details.get("original_language") or "").lower()
+    is_mainstream = (not orig_lang) or (orig_lang in MAINSTREAM_PRODUCTION_LANGS)
+
+    if vote_cnt < 150:
+        return round(min(vote_avg, 6.6), 1)
+    if not is_mainstream and (vote_cnt < 800 or vote_avg < 7.8):
+        return round(min(vote_avg, 6.8), 1)
+    return round(vote_avg, 1)
+
+
 def compute_hollywood_popularity_score(details, rel_year, q_score):
-    """Računa prioritetni popularity_score tako da poznati noviji hollywoodski filmovi idu na vrh ispred opskurnih 10.0 unosa."""
+    """Računa prioritetni popularity_score: Hollywood, glavna EU produkcija i Ex-Yu imaju prednost."""
     tmdb_pop = float(details.get("popularity") or 0.0)
     vote_avg = float(details.get("vote_average") or 0.0)
     vote_cnt = int(details.get("vote_count") or 0)
     orig_lang = str(details.get("original_language") or "").lower()
     yr = int(rel_year or 0)
+    is_mainstream = (not orig_lang) or (orig_lang in MAINSTREAM_PRODUCTION_LANGS)
 
     if yr >= 2010:
         era_bonus = 3500.0
@@ -292,9 +308,11 @@ def compute_hollywood_popularity_score(details, rel_year, q_score):
     else:
         era_bonus = 250.0
 
-    # Ako film ima premalo glasova na TMDB-u (< 150), radi se o opskurnom naslovu s napuhanom ocjenom
+    # Ako naslov ima premalo glasova na TMDB-u (< 150), radi se o opskurnom unosu s napuhanom ocjenom
     if vote_cnt < 150:
         rating_bonus = min(vote_avg, 6.5) * 70.0
+    elif not is_mainstream and vote_cnt < 800:
+        rating_bonus = min(vote_avg, 6.8) * 85.0
     elif vote_avg >= 6.5:
         rating_bonus = vote_avg * 170.0
     else:
@@ -302,18 +320,26 @@ def compute_hollywood_popularity_score(details, rel_year, q_score):
 
     pop_component = min(tmdb_pop * 120.0, 9000.0)
     votes_component = min(vote_cnt * 0.4, 2500.0)
-    lang_bonus = 600.0 if orig_lang == "en" else 0.0
+    if orig_lang == "en":
+        lang_bonus = 1400.0
+    elif orig_lang in MAINSTREAM_PRODUCTION_LANGS:
+        lang_bonus = 950.0
+    else:
+        lang_bonus = -1800.0
     backdrop_bonus = 400.0 if details.get("backdrop_path") else 0.0
 
     return round(
-        era_bonus
-        + rating_bonus
-        + pop_component
-        + votes_component
-        + lang_bonus
-        + backdrop_bonus
-        + (float(q_score or 0) * 10.0)
-        + max(0, yr - 1930) * 4.0,
+        max(
+            200.0,
+            era_bonus
+            + rating_bonus
+            + pop_component
+            + votes_component
+            + lang_bonus
+            + backdrop_bonus
+            + (float(q_score or 0) * 10.0)
+            + max(0, yr - 1930) * 4.0,
+        ),
         2,
     )
 
