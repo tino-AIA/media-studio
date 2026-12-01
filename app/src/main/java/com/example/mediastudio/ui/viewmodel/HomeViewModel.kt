@@ -40,7 +40,8 @@ data class GenreOption(
     val isSeriesCategory: Boolean = false,
     val isConcertCategory: Boolean = false,
     val isAuthorCollection: Boolean = false,
-    val isFranchiseCollection: Boolean = false
+    val isFranchiseCollection: Boolean = false,
+    val isTimeMachineCategory: Boolean = false
 )
 
 data class RatedMovie(
@@ -514,6 +515,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         GenreOption("Vestern", "$movieBaseQuery AND subject:western"),
         GenreOption("Ratni", "$movieBaseQuery AND subject:war"),
         GenreOption(
+            title = "Vremeplov",
+            query = "$movieBaseQuery AND year:[1900 TO 1969]",
+            defaultSort = "downloads desc",
+            isTimeMachineCategory = true
+        ),
+        GenreOption(
             title = "18+ / Erotski",
             query = "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(erotica OR porn OR \"adult film\" OR nsfw OR \"vintage porn\" OR sex) OR creator:(\"alpha france\" OR \"jess franco\" OR \"tinto brass\"))",
             defaultSort = "downloads desc",
@@ -630,6 +637,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _totalGenreMoviesCount = MutableStateFlow(0)
     val totalGenreMoviesCount: StateFlow<Int> = _totalGenreMoviesCount
+
+    private val _timeMachineDecade = MutableStateFlow("ALL")
+    val timeMachineDecade: StateFlow<String> = _timeMachineDecade
+
+    fun setTimeMachineDecade(decadeKey: String) {
+        if (_timeMachineDecade.value == decadeKey) return
+        _timeMachineDecade.value = decadeKey
+        savedGenreScrollIndex = 0
+        savedGenreScrollOffset = 0
+        cachedGenreKey = null
+        cachedGenreFullRated = emptyList()
+        _genreMovies.value = emptyList()
+        loadGenrePage(1)
+    }
 
     private val _lastFocusedMovieId = MutableStateFlow<String?>(null)
     val lastFocusedMovieId: StateFlow<String?> = _lastFocusedMovieId
@@ -1366,6 +1387,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openGenre(genre: GenreOption) {
         _selectedGenre.value = genre
+        if (genre.isTimeMachineCategory) {
+            _timeMachineDecade.value = "ALL"
+        }
         if (genre.isAdultCategory) {
             AppUpdateManager.set18PlusEnabled(getApplication(), true)
         }
@@ -1486,7 +1510,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                val targetKey = "${genre.title}_${genre.isSeriesCategory}_${genre.isAnimationCategory}_${genre.isConcertCategory}"
+                val decadeSuffix = if (genre.isTimeMachineCategory) "_${_timeMachineDecade.value}" else ""
+                val targetKey = "${genre.title}_${genre.isSeriesCategory}_${genre.isAnimationCategory}_${genre.isConcertCategory}$decadeSuffix"
                 val allRated = if (cachedGenreKey == targetKey && cachedGenreFullRated.isNotEmpty()) {
                     cachedGenreFullRated
                 } else {
@@ -1608,13 +1633,32 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 rankTop10Items(typedItems, minRating = 6.0)
             }
+            genre.isTimeMachineCategory -> {
+                val selectedDecade = _timeMachineDecade.value
+                val baseTimeMachine = typedItems.filter { item ->
+                    item.genres.any { it.equals("Vremeplov", ignoreCase = true) } ||
+                        (item.releaseYear in 1890..1969)
+                }
+                val filteredByDecade = when (selectedDecade) {
+                    "60-e" -> baseTimeMachine.filter { it.genres.any { g -> g.equals("60-e", ignoreCase = true) } || it.releaseYear in 1960..1969 }
+                    "50-e" -> baseTimeMachine.filter { it.genres.any { g -> g.equals("50-e", ignoreCase = true) } || it.releaseYear in 1950..1959 }
+                    "40-e" -> baseTimeMachine.filter { it.genres.any { g -> g.equals("40-e", ignoreCase = true) } || it.releaseYear in 1940..1949 }
+                    "30-e" -> baseTimeMachine.filter { it.genres.any { g -> g.equals("30-e", ignoreCase = true) } || it.releaseYear in 1930..1939 }
+                    "SILENT" -> baseTimeMachine.filter { it.genres.any { g -> g.equals("Nijemi film", ignoreCase = true) } || (it.releaseYear in 1890..1929) }
+                    else -> baseTimeMachine
+                }
+                filteredByDecade.sortedWith(
+                    compareByDescending<SupabaseCatalogItem> { it.popularityScore }
+                        .thenByDescending { it.rating }
+                )
+            }
             genre.title == "Klasici i Najgledanije" -> typedItems.sortedWith(
-                compareByDescending<SupabaseCatalogItem> {
-                    if (isEastAsianNicheItem(it) && it.rating < 8.0) it.rating - 1.5 else it.rating
-                }.thenByDescending { it.popularityScore }
+                compareByDescending<SupabaseCatalogItem> { it.popularityScore }
+                    .thenByDescending { it.rating }
             )
             genre.title == "Ex-Yu klasici" || genre.title == "Ex-Yu serije" -> typedItems.filter { isExYuItem(it) }.sortedWith(
-                compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
+                compareByDescending<SupabaseCatalogItem> { it.popularityScore }
+                    .thenByDescending { it.rating }
             )
             genre.isConcertCategory -> rankConcertItems(
                 typedItems.filter { item -> item.genres.any { it.equals(genre.title, ignoreCase = true) } }
@@ -1623,8 +1667,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 item.genres.any { it.equals(genre.title, ignoreCase = true) }
             }.sortedWith(
                 compareByDescending<SupabaseCatalogItem> {
-                    if (isEastAsianNicheItem(it) && it.rating < 8.0) it.rating - 1.5 else it.rating
-                }.thenByDescending { it.popularityScore }
+                    if (isEastAsianNicheItem(it) && it.rating < 8.0) it.popularityScore - 2500.0 else it.popularityScore
+                }.thenByDescending { it.rating }
             )
         }
     }
