@@ -237,6 +237,22 @@ CLASSICAL_JAZZ_LOOKUP = {a.lower() for a in CONCERT_CLASSICAL_JAZZ_ARTISTS} | {
     "bb king", "placido domingo", "jose carreras"
 }
 
+NON_MAINSTREAM_CONCERT_RE = re.compile(
+    r"(?i)(?:\b(?:japanese|jap|jpn|korean|kor|chinese|chi|mandarin|cantonese|"
+    r"greek|gre|ell|turkish|tur|thai|tha|vietnamese|vie|russian|rus|polish|pol|"
+    r"hungarian|hun|czech|ces|romanian|ron)\b|[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0370-\u03FF\u0400-\u04FF])"
+)
+
+
+def compute_concert_mainstream_bonus(ident, title, desc="", subj=""):
+    blob = f"{ident} {title} {desc} {subj}"
+    if NON_MAINSTREAM_CONCERT_RE.search(blob):
+        return -2500.0
+    low = blob.lower()
+    all_seed_artists = CONCERT_ROCK_METAL_ARTISTS + CONCERT_POP_ARTISTS + CONCERT_CLASSICAL_JAZZ_ARTISTS
+    if any(len(a) >= 4 and a.lower() in low for a in all_seed_artists):
+        return 1800.0
+    return 400.0
 
 def estimate_concert_quality_tier(ident, stream_url="", title=""):
     return compute_aspect_tier(f"{ident} {stream_url} {title}")
@@ -734,7 +750,7 @@ def run_concerts_sync():
         if dur > 0 and dur < 20:
             return
 
-        final_tier = max(
+       final_tier = max(
             est_tier,
             best.get("aspect_tier", 1),
             estimate_concert_quality_tier(ident, best["stream_url"], str(raw_title))
@@ -756,7 +772,9 @@ def run_concerts_sync():
         genre_label = classify_concert_genre(clean_t, desc, subj, hint_genre)
         hr_desc = translate_concert_description(desc)
         pop_bonus = 600.0 if final_tier == 2 else (-200.0 if final_tier == 0 else 0.0)
-        pop_score = float(doc.get("downloads") or 0) + pop_bonus
+        mainstream_bonus = compute_concert_mainstream_bonus(ident, clean_t, desc, subj)
+        raw_downloads = min(float(doc.get("downloads") or 0), 4000.0)
+        pop_score = max(150.0, raw_downloads + pop_bonus + mainstream_bonus)
 
         saved_rows = save_concert_with_optional_mp4_fallback(
             ident,
