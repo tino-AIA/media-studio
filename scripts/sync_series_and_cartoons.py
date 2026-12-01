@@ -46,6 +46,7 @@ from sync_common import (
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
     clean_filename_to_title,
+    compute_hollywood_popularity_score,
     contains_blocked_regional_or_arabic,
     contains_hentai_or_adult,
     extract_year_from_text,
@@ -58,6 +59,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    sanitize_tmdb_rating,
     supabase_patch_row,
     supabase_upsert,
     translate_to_croatian,
@@ -1692,6 +1694,7 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
 
         episodes_to_store = valid_consecutive_eps if is_ready_to_publish else all_found_episodes
 
+       series_pop = compute_hollywood_popularity_score(s, year, 60) + (len(episodes_to_store) * 15.0)
         row = {
             "archive_id": f"tmdb-tv-{tv_id}",
             "tmdb_id": tv_id,
@@ -1699,14 +1702,14 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
             "media_type": "series",
             "genres": genres,
             "release_year": year,
-            "rating": round(float(s.get("vote_average") or 0.0), 1),
-            "popularity_score": float(s.get("popularity") or 10.0) * 100.0 + (len(episodes_to_store) * 15),
+            "rating": sanitize_tmdb_rating(s),
+            "popularity_score": series_pop,
             "description_hr": overview_hr,
             "poster_url": f"{TMDB_IMG_POSTER}{s['poster_path']}" if s.get("poster_path") else "",
             "backdrop_url": f"{TMDB_IMG_BACKDROP}{s['backdrop_path']}" if s.get("backdrop_path") else "",
             "stream_url": episodes_to_store[0]["url"],
             "episodes": episodes_to_store,
-            "is_featured": is_ready_to_publish and float(s.get("vote_average") or 0) >= 8.0 and "Animirane serije" not in genres,
+            "is_featured": is_ready_to_publish and float(s.get("vote_average") or 0) >= 8.0 and int(s.get("vote_count") or 0) >= 250 and "Animirane serije" not in genres,
             "is_valid": is_ready_to_publish,
             "tmdb_runtime": 0,
             "archive_runtime": 0
