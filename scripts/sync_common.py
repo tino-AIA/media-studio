@@ -989,6 +989,7 @@ def determine_primary_genres(
     skip_scifi = (
         99 in g_set
         or (18 in g_set and 10749 in g_set and not (g_set & {28, 12, 27}))
+        or (27 in g_set and (float(vote_average or 0.0) < 6.2 or not has_backdrop))
     )
 
     mapped_ordered = []
