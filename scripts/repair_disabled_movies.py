@@ -5,16 +5,19 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    PRO_WRESTLING_AND_PPV_RE,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
     compute_aspect_tier,
+    compute_hollywood_popularity_score,
     determine_primary_genres,
     extract_year_from_text,
     fetch_existing_catalog_state,
     get_archive_item_details,
     get_tmdb_movie_details,
+    is_allowed_mainstream_production,
     pick_best_mp4_alternative,
     supabase_upsert,
     validate_movie_match,
@@ -65,6 +68,11 @@ def repair_disabled_movies():
 
         orig_title = details["orig_title"]
         hr_title = details["hr_title"]
+        if PRO_WRESTLING_AND_PPV_RE.search(f"{orig_title} {hr_title} {details.get('overview_hr') or ''}"):
+            continue
+        if not is_allowed_mainstream_production(details):
+            continue
+
         rel_year = extract_year_from_text(details.get("release_date") or "")
         imdb_id = details.get("imdb_id") or ""
         orig_lang = details.get("original_language") or ""
@@ -140,7 +148,7 @@ def repair_disabled_movies():
                 genres = determine_primary_genres(
                     details["genre_ids"], details["companies"], orig_title, hr_title, details["overview_hr"], None
                 )[:3]
-                pop_score = max(float(details["popularity"]) * 100.0, 2500.0) + (rel_year * 2) + (400.0 if tier == 2 else 0.0)
+                pop_score = compute_hollywood_popularity_score(details, rel_year, arch_rt) + (400.0 if tier == 2 else 0.0)
 
                 rows = [{
                     "archive_id": ident,
