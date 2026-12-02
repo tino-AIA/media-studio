@@ -1035,7 +1035,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             _isLoading.value = true
         }
         try {
-            SupabaseRepository.syncFromSupabase()
+            val ok = SupabaseRepository.syncFromSupabase()
+            if (!ok || SupabaseRepository.getCatalogItems().isEmpty()) {
+                delay(2000L)
+                SupabaseRepository.syncFromSupabase()
+            }
             rebuildCategoriesFromSupabase()
         } catch (e: Exception) {
             e.printStackTrace()
