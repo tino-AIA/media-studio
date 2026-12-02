@@ -91,7 +91,7 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_MINE_DURATION_SECONDS = 42 * 60
+MAX_MINE_DURATION_SECONDS = 25 * 60
 MIN_MOVIE_YEAR = 1970
 ABSOLUTE_MIN_CLASSIC_YEAR = 1920
 
@@ -809,10 +809,14 @@ def mine_trusted_uploaders():
     def sort_key(em):
         st = upl_state.get(em) or {}
         if not st:
-            return (2, 0, 0)
+            return (3, 0, 0)
         if not st.get("completed"):
-            return (1, int(st.get("hits") or 0), -int(st.get("next_page") or 1))
-        return (0, int(st.get("hits") or 0), -int(st.get("runs") or 0))
+            return (2, int(st.get("hits") or 0), -int(st.get("next_page") or 1))
+        hits = int(st.get("hits") or 0)
+        runs = int(st.get("runs") or 0)
+        if hits == 0 and runs >= 2:
+            return (0, -runs, 0)
+        return (1, hits, -runs)
 
     ordered_uploaders = sorted(trusted_emails, key=sort_key, reverse=True)
 
@@ -1197,6 +1201,11 @@ def mine_trusted_uploaders():
             if time.monotonic() > deadline_ts - 45:
                 break
             st = dict(upl_state.get(upl) or {})
+            if st.get("completed") and int(st.get("hits") or 0) == 0 and int(st.get("runs") or 0) >= 3:
+                if int(st.get("runs") or 0) % 4 != 0:
+                    st["runs"] = int(st.get("runs") or 0) + 1
+                    upl_state[upl] = st
+                    continue
             start_pg = 1 if st.get("completed") else int(st.get("next_page") or 1)
             total_found, next_pg, finished_all, docs = fetch_uploader_items(
                 upl,
