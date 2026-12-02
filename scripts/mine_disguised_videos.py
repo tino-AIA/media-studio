@@ -179,6 +179,43 @@ NARRATIVE_GENRE_IDS = {28, 12, 16, 35, 80, 18, 10751, 14, 36, 27, 9648, 10749, 8
 _REJECTED_BUFFER = []
 
 
+
+def _supabase_headers(prefer=""):
+    headers = {
+        "apikey": SUPABASE_SERVICE_KEY,
+        "Content-Type": "application/json",
+    }
+    if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
+
+
+def sync_discovered_uploaders_to_supabase(uploader_emails):
+    """Trajno sprema sve novootkrivene uploadere skrivenih HD filmova u Supabase tablicu trusted_uploaders."""
+    clean_emails = sorted({
+        str(e).strip().lower()
+        for e in (uploader_emails or [])
+        if e and "@" in str(e)
+    })
+    if not clean_emails or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return 0
+    try:
+        r = _HTTP_SESSION.post(
+            f"{SUPABASE_URL}/rest/v1/trusted_uploaders",
+            params={"on_conflict": "email"},
+            headers=_supabase_headers(prefer="resolution=ignore-duplicates,return=minimal"),
+            json=[{"email": em, "is_active": True} for em in clean_emails],
+            timeout=(5, 20),
+        )
+        if r.status_code in (200, 201, 204):
+            return len(clean_emails)
+    except Exception:
+        pass
+    return 0
+
+
 def verify_archive_org_healthy():
     ok = 0
     for url in ARCHIVE_HEALTH_PROBES:
@@ -608,6 +645,7 @@ def mine_disguised_videos():
 
     added_count = [0]
     upgraded_count = [0]
+    discovered_uploaders = []
 
     def process_file(ident, doc, arch_md, raw_title, best, sibling_videos, is_multi_package):
         if time.monotonic() > deadline_ts:
@@ -828,6 +866,12 @@ def mine_disguised_videos():
                 upgraded_count[0] += 1
             else:
                 added_count[0] += 1
+            upl_raw = doc.get("uploader") or arch_md.get("uploader") or ""
+            if isinstance(upl_raw, list):
+                upl_raw = upl_raw[0]
+            upl_em = str(upl_raw).strip().lower()
+            if upl_em and "@" in upl_em and upl_em not in discovered_uploaders:
+                discovered_uploaders.append(upl_em)
         mtype_orig = doc.get("mediatype") or "unknown"
         print(
             f"  + [ULOV IZ '{mtype_orig}' | {int(best['size_mb'])}MB | Q:{q_score} | {match_via}] "
@@ -910,6 +954,9 @@ def mine_disguised_videos():
         pool.shutdown(wait=False, cancel_futures=True)
 
     flush_rejected(force=True)
+    saved_upls = sync_discovered_uploaders_to_supabase(discovered_uploaders)
+    if saved_upls > 0:
+        print(f"  ✓ Spremljeno/sinkronizirano {saved_upls} uploadera u Supabase tablicu 'trusted_uploaders'.", flush=True)
     save_checkpoint({"slice_pages": slice_pages})
 
     elapsed = (time.monotonic() - start_ts) / 60.0
