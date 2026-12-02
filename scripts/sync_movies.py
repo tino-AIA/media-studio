@@ -54,12 +54,14 @@ from sync_common import (
     determine_primary_genres,
     extract_sequel_numbers,
     extract_year_from_text,
+    PRO_WRESTLING_AND_PPV_RE,
     fetch_existing_catalog_state,
     get_archive_item_details,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
     has_sequel_number_mismatch,
     inspect_stream_audio_tracks,
+    is_allowed_mainstream_production,
     is_foreign_dub_without_english,
     is_future_release,
     normalize_for_exact_title_compare,
@@ -91,6 +93,26 @@ _HTTP_SESSION = _create_fresh_http_session()
 
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
+ABSOLUTE_MIN_CLASSIC_YEAR = 1920
+
+
+def is_pre_1970_cinema_classic_or_blockbuster(details):
+    """Filmovi stariji od 1970. prolaze samo ako su po TMDB-u značajni za kinematografiju ili blockbusteri."""
+    if not details:
+        return False
+    vote_avg = float(details.get("vote_average") or 0.0)
+    vote_cnt = int(details.get("vote_count") or 0)
+    popularity = float(details.get("popularity") or 0.0)
+    # 1. Značajan klasik za kinematografiju (visoka ocjena + dovoljan broj glasova na TMDB-u)
+    if vote_avg >= 7.3 and vote_cnt >= 250:
+        return True
+    # 2. Povijesni / kultni klasik s velikim brojem glasova i solidnom ocjenom
+    if vote_avg >= 6.8 and vote_cnt >= 900:
+        return True
+    # 3. Veliki blockbuster / masovno gledan klasik po broju glasova ili popularnosti
+    if vote_cnt >= 1800 or (popularity >= 22.0 and vote_cnt >= 200):
+        return True
+    return False
 
 MAX_MOVIES_SYNC_SECONDS = 36 * 60
 PHASE1_AUDIT_MAX_SECONDS = 4 * 60
@@ -1834,8 +1856,15 @@ def save_verified_movie_row(
     seen_concert_tmdb_ids=None,
 ):
     mid = int(details["tmdb_id"])
-    if 0 < rel_year < MIN_MOVIE_YEAR and arch_id not in CURATED_ARCHIVE_IDS:
+    if PRO_WRESTLING_AND_PPV_RE.search(
+        f"{arch_id} {details.get('orig_title') or ''} {details.get('hr_title') or ''} {details.get('overview_hr') or ''}"
+    ):
         return False
+    if not is_allowed_mainstream_production(details) and arch_id not in CURATED_ARCHIVE_IDS:
+        return False
+    if 0 < rel_year < MIN_MOVIE_YEAR and arch_id not in CURATED_ARCHIVE_IDS:
+        if rel_year < ABSOLUTE_MIN_CLASSIC_YEAR or not is_pre_1970_cinema_classic_or_blockbuster(details):
+            return False
     if is_mismatched_modern_dune(mid, arch_id, stream_url, details["hr_title"]):
         return False
     if is_explicit_junk_item(arch_id, details["hr_title"], stream_url):
@@ -2119,7 +2148,7 @@ def mine_direct_movies_from_branches(
 
         doc_year = extract_year_from_text(str(doc.get("year") or ""))
         effective_doc_year = parsed_y or doc_year
-        if 0 < effective_doc_year < MIN_MOVIE_YEAR:
+        if 0 < effective_doc_year < ABSOLUTE_MIN_CLASSIC_YEAR:
             record_rejected_archive_id(ident, raw_title, effective_doc_year, existing_archive_ids)
             skipped_pre += 1
             continue
@@ -2196,10 +2225,10 @@ def mine_direct_movies_from_branches(
             return
 
         hit_rel_year = extract_year_from_text(chosen_hit.get("release_date") or "")
-        if 0 < hit_rel_year < MIN_MOVIE_YEAR:
+        if 0 < hit_rel_year < ABSOLUTE_MIN_CLASSIC_YEAR:
             record_rejected_archive_id(ident, raw_title, hit_rel_year, existing_archive_ids)
             inc_stat("validation_rejected")
-            log_skip(ident, f"{chosen_hit.get('title')} ({hit_rel_year})", f"stariji od {MIN_MOVIE_YEAR}.")
+            log_skip(ident, f"{chosen_hit.get('title')} ({hit_rel_year})", f"stariji od {ABSOLUTE_MIN_CLASSIC_YEAR}.")
             return
 
         mid = int(chosen_hit["id"])
@@ -2224,12 +2253,30 @@ def mine_direct_movies_from_branches(
             log_skip(ident, raw_title, "TMDB bez postera")
             return
 
+        if PRO_WRESTLING_AND_PPV_RE.search(
+            f"{ident} {details.get('orig_title') or ''} {details.get('hr_title') or ''} {details.get('overview_hr') or ''}"
+        ):
+            record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
+            inc_stat("validation_rejected")
+            log_skip(ident, details.get("hr_title") or raw_title, "kečeri/PPV")
+            return
+        if not is_allowed_mainstream_production(details):
+            record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
+            inc_stat("validation_rejected")
+            log_skip(ident, details.get("hr_title") or raw_title, "izvan mainstream/Ex-Yu produkcije")
+            return
+
         rel_year = extract_year_from_text(details["release_date"]) or parsed_y
         if 0 < rel_year < MIN_MOVIE_YEAR:
-            record_rejected_archive_id(ident, raw_title, rel_year, existing_archive_ids)
-            inc_stat("validation_rejected")
-            log_skip(ident, f"{details['hr_title']} ({rel_year})", f"stariji od {MIN_MOVIE_YEAR}.")
-            return
+            if rel_year < ABSOLUTE_MIN_CLASSIC_YEAR or not is_pre_1970_cinema_classic_or_blockbuster(details):
+                record_rejected_archive_id(ident, raw_title, rel_year, existing_archive_ids)
+                inc_stat("validation_rejected")
+                log_skip(
+                    ident,
+                    f"{details['hr_title']} ({rel_year})",
+                    f"stariji od {MIN_MOVIE_YEAR}. bez TMDB klasik/blockbuster statusa",
+                )
+                return
 
         is_doc = 99 in (details.get("genre_ids") or [])
         is_anim = 16 in (details.get("genre_ids") or [])
@@ -2464,8 +2511,9 @@ def sync_ex_yu_and_cult_movies(
 
         rel_year = extract_year_from_text(details["release_date"]) or parsed_y
         if 0 < rel_year < MIN_MOVIE_YEAR:
-            record_rejected_archive_id(ident, raw_title, rel_year, existing_archive_ids)
-            return
+            if rel_year < ABSOLUTE_MIN_CLASSIC_YEAR or not is_pre_1970_cinema_classic_or_blockbuster(details):
+                record_rejected_archive_id(ident, raw_title, rel_year, existing_archive_ids)
+                return
 
         orig_lang = details.get("original_language", "")
         is_confirmed_ex_yu = (
@@ -2546,7 +2594,7 @@ def sync_ex_yu_and_cult_movies(
             for m in res_list:
                 mid = int(m["id"])
                 rel_y = extract_year_from_text(m.get("release_date") or "")
-                if 0 < rel_y < MIN_MOVIE_YEAR:
+                if 0 < rel_y < ABSOLUTE_MIN_CLASSIC_YEAR:
                     continue
                 if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier, tmdb_versions=tmdb_versions) and mid not in candidates and not is_future_release(m.get("release_date") or ""):
                     candidates[mid] = (m, None)
@@ -2591,10 +2639,14 @@ def sync_ex_yu_and_cult_movies(
 
         rel_date = m.get("release_date") or ""
         year = int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else 0
-        if 0 < year < MIN_MOVIE_YEAR:
+        if 0 < year < ABSOLUTE_MIN_CLASSIC_YEAR:
             return
         details = get_tmdb_movie_details(mid)
         if not details or not details["poster_path"]:
+            return
+        if not is_allowed_mainstream_production(details):
+            return
+        if 0 < year < MIN_MOVIE_YEAR and not is_pre_1970_cinema_classic_or_blockbuster(details):
             return
         if details["runtime"] > 0 and details["runtime"] < 55:
             return
@@ -2761,8 +2813,8 @@ def sync_multi_file_movie_bundles(
                 if contains_hentai_or_adult(fname, clean_t) or contains_blocked_regional_or_arabic(fname, clean_t):
                     return
 
-                search_y = parsed_y if parsed_y > 0 else (bundle_year if MIN_MOVIE_YEAR <= bundle_year <= MAX_MOVIE_YEAR else 0)
-                if 0 < search_y < MIN_MOVIE_YEAR:
+                search_y = parsed_y if parsed_y > 0 else (bundle_year if ABSOLUTE_MIN_CLASSIC_YEAR <= bundle_year <= MAX_MOVIE_YEAR else 0)
+                if 0 < search_y < ABSOLUTE_MIN_CLASSIC_YEAR:
                     return
                 chosen_hit, _ = resolve_tmdb_hit_multi_source([clean_t], search_y)
                 if chosen_hit is None:
@@ -2798,9 +2850,12 @@ def sync_multi_file_movie_bundles(
             if BAD_TITLE_MARKER_RE.search(details["hr_title"]) or BAD_TITLE_MARKER_RE.search(details["orig_title"]):
                 return
 
+            if not is_allowed_mainstream_production(details) and explicit_mid <= 0:
+                return
             rel_year = extract_year_from_text(details["release_date"]) or parsed_y
             if 0 < rel_year < MIN_MOVIE_YEAR and explicit_mid <= 0:
-                return
+                if rel_year < ABSOLUTE_MIN_CLASSIC_YEAR or not is_pre_1970_cinema_classic_or_blockbuster(details):
+                    return
 
             orig_lang = details.get("original_language", "")
             if explicit_mid <= 0:
