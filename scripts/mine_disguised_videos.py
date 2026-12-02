@@ -445,6 +445,87 @@ def search_tmdb_strict_by_filename(title_candidates, parsed_y):
     return None
 
 
+
+CONTAINER_JUNK_TITLE_RE = re.compile(
+    r"(?i)^(?:video|movie|film|output|final|encode|title|track\s*\d+|"
+    r"handbrake.*|ffmpeg.*|lavf\d+.*|mkvmerge.*|gpac.*|iso\s*media.*|mp4.*|matroska.*|"
+    r"untitled.*|unknown.*|default.*|eng|english|und|n/a|none|test|sample|temp|tmp|clip\d*|vid_?\d*|img_?\d*|mov_?\d*)$"
+)
+
+
+def probe_video_container_title(stream_url):
+    """Čita prvih 96 KB i zadnjih 96 KB MP4/MKV zaglavlja preko HTTP Range upita i izvlači ugrađeni naslov iz kontejnera."""
+    if not stream_url or not str(stream_url).startswith("http"):
+        return "", 0
+    low_url = str(stream_url).lower()
+    if not any(ext in low_url for ext in (".mp4", ".m4v", ".mkv", ".mov")):
+        return "", 0
+
+    chunks = []
+    for rng in ("bytes=0-98303", "bytes=-98304"):
+        try:
+            r = _HTTP_SESSION.get(
+                stream_url,
+                headers={
+                    "Range": rng,
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                },
+                allow_redirects=True,
+                timeout=(2.5, 4),
+            )
+            if r.status_code in (200, 206):
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                if "text/html" not in ctype and r.content:
+                    chunks.append(r.content)
+                    if r.status_code == 200:
+                        break
+        except Exception:
+            pass
+
+    if not chunks:
+        return "", 0
+
+    raw_bytes = b"\n".join(chunks)
+    raw_candidates = []
+
+    # 1. MP4/M4V/MOV moov/udta/meta ©nam atom: \xa9nam + size/data header
+    for m in re.finditer(b"\xa9nam", raw_bytes):
+        pos = m.end()
+        window = raw_bytes[pos:pos + 220]
+        dm = re.search(b"data\x00\x00\x00\x01\x00\x00\x00\x00([^\x00-\x1f]{3,140})", window)
+        if dm:
+            try:
+                raw_candidates.append(dm.group(1).decode("utf-8", errors="ignore").strip())
+            except Exception:
+                pass
+
+    # 2. MKV / Matroska Info Segment Title element: 0x7BA9 + VINT size + UTF-8 string
+    for m in re.finditer(b"\x7b\xa9", raw_bytes):
+        pos = m.end()
+        if pos < len(raw_bytes):
+            vint = raw_bytes[pos]
+            if 0x83 <= vint <= 0xFE:
+                slen = vint & 0x7F
+                val_bytes = raw_bytes[pos + 1:pos + 1 + slen]
+                if len(val_bytes) == slen and all(32 <= b < 127 or b >= 0xC2 for b in val_bytes):
+                    try:
+                        raw_candidates.append(val_bytes.decode("utf-8", errors="ignore").strip())
+                    except Exception:
+                        pass
+
+    for cand in raw_candidates:
+        cand_clean = re.sub(r"[\x00-\x1f]+", " ", cand).strip()
+        if not cand_clean or len(cand_clean) < 3 or len(cand_clean) > 120:
+            continue
+        if CONTAINER_JUNK_TITLE_RE.match(cand_clean):
+            continue
+        cleaned, yr = clean_filename_to_title(cand_clean, fallback_to_stem=False)
+        if cleaned and len(cleaned) >= 3 and not GENERIC_STEM_RE.match(cleaned) and not CONTAINER_JUNK_TITLE_RE.match(cleaned):
+            return cleaned, yr
+
+    return "", 0
+
+
 def extract_strict_file_candidates(video_obj):
     """Izvlači naslov, godinu i IMDb ID ISKLJUČIVO iz stvarnog imena video datoteke (ignorira lažni opis itema)."""
     fn = unquote(str(video_obj.get("filename") or ""))
@@ -658,13 +739,22 @@ def mine_disguised_videos():
         if JUNK_NOISE_RE.search(fn) or DOCTOR_WHO_RE.search(fn) or BLOCKED_LGBT_RE.search(fn) or BLOCKED_NON_MOVIE_COMPILATION_RE.search(fn):
             return False
 
-        # Stroga ekstrakcija ISKLJUČIVO iz imena video filea (ignorira lažni opis itema)
+        # Stroga ekstrakcija ISKLJUČIVO iz imena video filea (ignorira lažni opis itema),
+        # a ako je ime datoteke generičko (npr. video.mp4), čita prvih/zadnjih 96 KB zaglavlja kontejnera
         imdb_id, title_candidates, parsed_y = extract_strict_file_candidates(best)
+        used_container_probe = False
+        if not imdb_id and not title_candidates:
+            c_title, c_year = probe_video_container_title(best.get("stream_url") or "")
+            if c_title:
+                title_candidates = [c_title]
+                if not parsed_y and c_year:
+                    parsed_y = c_year
+                used_container_probe = True
         if not imdb_id and not title_candidates:
             return False
 
         chosen_hit = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
-        match_via = f"IMDb:{imdb_id}" if chosen_hit else "STRICT-FILE/TMDB"
+        match_via = f"IMDb:{imdb_id}" if chosen_hit else ("CONTAINER-HDR/TMDB" if used_container_probe else "STRICT-FILE/TMDB")
         if chosen_hit is None and title_candidates:
             chosen_hit = search_tmdb_strict_by_filename(title_candidates, parsed_y)
         if chosen_hit is None:
