@@ -750,7 +750,7 @@ def run_concerts_sync():
         if dur > 0 and dur < 20:
             return
 
-       final_tier = max(
+        final_tier = max(
             est_tier,
             best.get("aspect_tier", 1),
             estimate_concert_quality_tier(ident, best["stream_url"], str(raw_title))
