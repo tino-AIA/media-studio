@@ -24,7 +24,6 @@ from sync_common import (
     verify_stream_url_playable,
 )
 
-# Isključivo specifični XXX studiji, serijali i termini (bez generičkih riječi poput "hustler", "taboo", "playboy", "xxx" koje pogađaju holivudske filmove!)
 SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"(?i)(?:\b(?:alpha[\s._-]*france|alphafrance|marc[\s._-]*dorcel|dorcel|"
     r"private[\s._-]*gold|private[\s._-]*media|private[\s._-]*film\w*|color[\s._-]*climax|"
@@ -103,20 +102,18 @@ TARGETED_ADULT_QUERIES = [
 ]
 
 
-def fetch_relevant_movie_rows():
-    """Dohvaća sve filmove iz Supabasea."""
+def _paged_get(url_filter):
     rows = []
     offset = 0
     page_size = 1000
+    select_cols = (
+        "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,popularity_score,"
+        "description_hr,poster_url,backdrop_url,stream_url,is_valid,tmdb_runtime,archive_runtime"
+    )
     while True:
         headers = dict(SB_HEADERS)
         headers["Range"] = f"{offset}-{offset + page_size - 1}"
-        url = (
-            f"{SUPABASE_URL}/rest/v1/catalog_items"
-            f"?select=id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,popularity_score,"
-            f"description_hr,poster_url,backdrop_url,stream_url,is_valid,tmdb_runtime,archive_runtime"
-            f"&media_type=eq.movie&order=id.asc"
-        )
+        url = f"{SUPABASE_URL}/rest/v1/catalog_items?select={select_cols}&{url_filter}&order=id.asc"
         r = session.get(url, headers=headers, timeout=(5, 20))
         if r.status_code not in (200, 206):
             break
@@ -128,6 +125,36 @@ def fetch_relevant_movie_rows():
             break
         offset += page_size
     return rows
+
+
+def fetch_fast_adult_rows():
+    """Dohvaća samo aktivne filmove (is_valid=true) + neaktivne koji su 18+ / Alpha France / Šveđanke."""
+    by_id = {}
+    for row in _paged_get("media_type=eq.movie&is_valid=eq.true"):
+        by_id[row["id"]] = row
+
+    disabled_or = (
+        "or=("
+        "genres.cs.{\"18+\"},"
+        "genres.cs.{\"18+ Hard\"},"
+        "genres.cs.{\"18+ Soft\"},"
+        "archive_id.ilike.*alpha*france*,"
+        "title.ilike.*alpha*france*,"
+        "archive_id.ilike.*swedish*,"
+        "title.ilike.*swedish*,"
+        "archive_id.ilike.*svenska*,"
+        "archive_id.ilike.*dorcel*,"
+        "archive_id.ilike.*private*gold*,"
+        "archive_id.ilike.*color*climax*,"
+        "archive_id.ilike.*adultvhs*,"
+        "archive_id.ilike.*kekko*,"
+        "archive_id.ilike.*vivamax*"
+        ")"
+    )
+    for row in _paged_get(f"media_type=eq.movie&is_valid=eq.false&{disabled_or}"):
+        by_id[row["id"]] = row
+
+    return list(by_id.values())
 
 
 def has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_details=None):
@@ -327,9 +354,9 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
 
 
 def run_categorize_adult():
-    print("=== [18+ REVIZIJA & OBNOVA v2] Čišćenje aktivnih 18+ + Vraćanje Alpha France / Šveđanki / nested paketa ===", flush=True)
-    all_rows = fetch_relevant_movie_rows()
-    print(f"  Učitano ukupno {len(all_rows)} zapisa iz Supabasea.", flush=True)
+    print("=== [18+ REVIZIJA & OBNOVA v3] Brzo čišćenje + Vraćanje Alpha France / Šveđanki / nested paketa ===", flush=True)
+    all_rows = fetch_fast_adult_rows()
+    print(f"  Učitano {len(all_rows)} relevantnih zapisa iz Supabasea.", flush=True)
 
     existing_archive_ids = set()
     seen_title_years = set()
@@ -349,6 +376,7 @@ def run_categorize_adult():
     restored_direct = 0
     cleaned_non_adult = 0
     disabled_junk = 0
+    tmdb_cache = {}
 
     for row in all_rows:
         row_id = row["id"]
@@ -372,22 +400,16 @@ def run_categorize_adult():
             or SOFT_EROTIC_MAINSTREAM_RE.search(f"{title} {arch_id}")
         )
 
-        # Prikupljanje Alpha France / Šveđanki / adult nested paketa iz baze za raspakiravanje
         if is_specific_adult_studio:
             base_ident = arch_id.split(",")[0].strip()
             if base_ident and not BLOCKED_NOISE_RE.search(f"{base_ident} {title}"):
                 nested_candidates_to_unpack[base_ident] = title
-
-        # Preskoči neaktivne (is_valid=false) zapise koji NIKAD nisu bili 18+ niti su iz 18+ studija!
-        if not is_valid and not has_adult_tag and not is_specific_adult_studio:
-            continue
 
         if not has_adult_tag and not is_specific_adult_studio:
             continue
 
         full_blob = f"{title} {arch_id} {desc} {' '.join(genres)}"
 
-        # 1. Izbaci šum, kečere, crtiće, gay, azijske web-serije i koncerte iz aktivnih 18+
         if BLOCKED_NOISE_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob):
             if is_valid:
                 supabase_patch_row("catalog_items", row_id, {"is_valid": False})
@@ -395,9 +417,13 @@ def run_categorize_adult():
                 print(f"  ✕ Uklonjen šum/ne-18+ zapis iz aktivnih: {title} ({arch_id})", flush=True)
             continue
 
-        tmdb_det = get_tmdb_movie_details(tmdb_id) if tmdb_id > 0 else None
+        # TMDB API zovemo SAMO ako naslov već nije jasno prepoznat kao 18+ studio ili soft klasik
+        tmdb_det = None
+        if tmdb_id > 0 and not is_specific_adult_studio:
+            if tmdb_id not in tmdb_cache:
+                tmdb_cache[tmdb_id] = get_tmdb_movie_details(tmdb_id)
+            tmdb_det = tmdb_cache[tmdb_id]
 
-        # 2. Ako je zapis AKTIVAN (is_valid=true) i ima 18+ oznaku, provjeri pripada li uopće u 18+
         if has_adult_tag and not has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_det):
             if is_valid:
                 clean_genres = [
@@ -411,14 +437,12 @@ def run_categorize_adult():
                 print(f"  🧹 Skinuta kriva 18+ oznaka: {title} -> {', '.join(clean_genres)}", flush=True)
             continue
 
-        # 3. Ako zapis nema direktan video URL (npr. kontejner paket), dodaj ga za raspakiravanje
         if not stream_url.startswith("http"):
             base_ident = arch_id.split(",")[0].strip()
             if base_ident:
                 nested_candidates_to_unpack[base_ident] = title
             continue
 
-        # 4. Razvrstaj na '18+ Hard' ili '18+ Soft' (reaktiviraj is_valid=false samo za potvrđene 18+ studije/naslove)
         subcat, extra_genres = classify_adult_subcat(title, arch_id, desc, genres, tmdb_det)
         cleaned_genres = [
             g for g in genres
@@ -448,7 +472,12 @@ def run_categorize_adult():
         else:
             soft_cnt += 1
 
-    # 5. Pretraži Archive.org za Alpha France / Šveđanke kolekcije koje još nisu u Supabaseu
+    print(
+        f"  Baza pregledana (18+ Hard: {hard_cnt}, 18+ Soft: {soft_cnt}, očišćeno: {cleaned_non_adult}). "
+        f"Pretraga i raspakiravanje Alpha France / Šveđanki paketa...",
+        flush=True,
+    )
+
     for q in TARGETED_ADULT_QUERIES:
         try:
             r = session.get(
@@ -479,11 +508,13 @@ def run_categorize_adult():
         flush=True,
     )
     unpacked_added = 0
-    for b_ident, hint_t in list(nested_candidates_to_unpack.items()):
+    for idx_pkg, (b_ident, hint_t) in enumerate(list(nested_candidates_to_unpack.items()), 1):
+        if idx_pkg % 25 == 0:
+            print(f"  ... Obrada paketa {idx_pkg}/{len(nested_candidates_to_unpack)} (vraćeno: {unpacked_added})...", flush=True)
         unpacked_added += unpack_adult_archive_item(b_ident, existing_archive_ids, seen_title_years, hint_t)
 
     print(
-        f"=== [18+ REVIZIJA & OBNOVA v2] Gotovo! "
+        f"=== [18+ REVIZIJA & OBNOVA v3] Gotovo! "
         f"18+ Hard: {hard_cnt + unpacked_added} | 18+ Soft: {soft_cnt} | "
         f"Reaktivirano iz baze: {restored_direct} | Raspakirano iz paketa: {unpacked_added} | "
         f"Očišćeno aktivnih krivih 18+: {cleaned_non_adult} | Ugašen šum: {disabled_junk}. ===",
