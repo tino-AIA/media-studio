@@ -43,6 +43,7 @@ requests.api.request = _enforced_api_request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    PRO_WRESTLING_AND_PPV_RE,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
     TMDB_API_KEY,
@@ -50,6 +51,7 @@ from sync_common import (
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
     clean_filename_to_title,
+    compute_hollywood_popularity_score,
     compute_true_quality_score,
     determine_primary_genres,
     extract_year_from_text,
@@ -57,6 +59,7 @@ from sync_common import (
     get_archive_item_details,
     get_tmdb_movie_details,
     has_sequel_number_mismatch,
+    is_allowed_mainstream_production,
     is_foreign_dub_without_english,
     is_future_release,
     normalize_for_exact_title_compare,
@@ -107,7 +110,7 @@ SITE_PREFIX_RE = re.compile(r"(?i)^(?:sanet\.st|www\.[a-z0-9\-]+\.[a-z]{2,4})[\s
 
 def load_tmdb_miner_state():
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
-        return {"year_cursor": 2022, "page_cursor": 1, "mode": "vote_count"}
+        return {"year_cursor": 2026, "page_cursor": 1, "mode": "vote_count"}
     try:
         r = requests.get(
             f"{SUPABASE_URL}/rest/v1/catalog_items",
@@ -129,7 +132,7 @@ def load_tmdb_miner_state():
                 return data
     except Exception:
         pass
-    return {"year_cursor": 2022, "page_cursor": 1, "mode": "vote_count"}
+    return {"year_cursor": 2026, "page_cursor": 1, "mode": "vote_count"}
 
 
 def save_tmdb_miner_state(state):
@@ -181,7 +184,7 @@ def collect_missing_tmdb_targets(seen_tmdb_ids, state, deadline_ts):
     """Prikuplja s TMDB-a igrane filmove po godinama i broju glasova (najpoznatiji naslovi)."""
     targets = []
     seen_local = set()
-    year_cursor = int(state.get("year_cursor") or 2022)
+    year_cursor = int(state.get("year_cursor") or 2026)
     page_cursor = int(state.get("page_cursor") or 1)
     mode = state.get("mode") or "vote_count"
 
@@ -221,7 +224,7 @@ def collect_missing_tmdb_targets(seen_tmdb_ids, state, deadline_ts):
             page_cursor = 1
             year_cursor -= 1
             if year_cursor < 1935:
-                year_cursor = 2024
+                year_cursor = 2026
                 mode = "popularity" if mode == "vote_count" else "vote_count"
                 sort_by = "vote_count.desc" if mode == "vote_count" else "popularity.desc"
 
@@ -342,6 +345,12 @@ def mine_top_tmdb():
         if 16 in g_ids or 99 in g_ids or 10402 in g_ids:
             return
         if is_future_release(details.get("release_date") or ""):
+            return
+        if PRO_WRESTLING_AND_PPV_RE.search(
+            f"{details.get('orig_title') or ''} {details.get('hr_title') or ''} {details.get('overview_hr') or ''}"
+        ):
+            return
+        if not is_allowed_mainstream_production(details):
             return
 
         tmdb_rt = int(details.get("runtime") or 0)
@@ -483,7 +492,7 @@ def mine_top_tmdb():
             None,
         )[:3]
 
-        pop_score = max(float(details["popularity"]) * 100.0, 2600.0) + (rel_year * 2) + (q_score * 10.0)
+        pop_score = compute_hollywood_popularity_score(details, rel_year, arch_rt) + (q_score * 10.0)
         is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
 
         rows = [{
