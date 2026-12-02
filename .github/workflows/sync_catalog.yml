@@ -162,11 +162,12 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python scripts/mine_adult_hd_movies.py
       - name: Categorize Adult 18+ Soft & Hard Subcategories
+        timeout-minutes: 20
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/categorize_adult_subcategories.py
+        run: python -u scripts/categorize_adult_subcategories.py
 
   categorize-adult-subcategories:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'categorize_adult'
@@ -182,11 +183,12 @@ jobs:
       - name: Install dependencies
         run: pip install requests
       - name: Categorize Adult 18+ Soft & Hard Subcategories
+        timeout-minutes: 20
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/categorize_adult_subcategories.py
+        run: python -u scripts/categorize_adult_subcategories.py
 
   sync-series-cartoons:
     if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'series_cartoons'))
