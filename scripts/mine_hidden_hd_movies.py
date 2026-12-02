@@ -1064,6 +1064,23 @@ def mine_hidden_hd_movies():
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
         target_media_type = concert_mtype or "movie"
 
+        # Ako je stavka potvrđeni pravi TMDB dugometražni film >= 500 MB (ne kečer/LGBT/Doctor Who),
+        # zabilježi filmskog uploadera u bazu i kad konkretan primjerak bude odbijen zbog 1970. ili off-mainstream filtra.
+        if target_media_type == "movie" and float(best.get("size_mb") or 0) >= 500:
+            upl_cand = doc.get("uploader") or arch_md.get("uploader") or ""
+            if isinstance(upl_cand, list):
+                upl_cand = upl_cand[0]
+            upl_cand = str(upl_cand).strip().lower()
+            if upl_cand and "@" in upl_cand:
+                with mem_lock:
+                    ust = uploader_stats.setdefault(upl_cand, {"hits": 0, "inspected": 0})
+                    ust["film_hits"] = int(ust.get("film_hits") or 0) + 1
+                    if ust["film_hits"] >= 2 or int(ust.get("hits") or 0) >= 1:
+                        if upl_cand not in discovered_gold_uploaders:
+                            discovered_gold_uploaders.append(upl_cand)
+                        if upl_cand not in mined_uploaders and upl_cand not in queued_uploaders:
+                            queued_uploaders.append(upl_cand)
+
         if target_media_type == "movie" and not is_allowed_mainstream_production(details):
             return False
 
