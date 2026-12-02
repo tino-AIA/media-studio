@@ -70,6 +70,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    probe_video_container_title,
     sanitize_tmdb_rating,
     supabase_deactivate_archive_id,
     supabase_upsert,
@@ -1001,11 +1002,19 @@ def mine_hidden_hd_movies():
         imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
             ident, doc, best, arch_md, allow_item_fallback=(not is_multi_package)
         )
+        used_container_probe = False
+        if not imdb_id and not title_candidates:
+            c_title, c_year = probe_video_container_title(best.get("stream_url") or "", _HTTP_SESSION)
+            if c_title:
+                title_candidates = [c_title]
+                if not parsed_y and c_year:
+                    parsed_y = c_year
+                used_container_probe = True
         if not imdb_id and not title_candidates:
             return False
 
         chosen_hit = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
-        match_via = f"IMDb:{imdb_id}" if chosen_hit else ("MULTI-PKG/TMDB" if is_multi_package else "FILENAME/TMDB")
+        match_via = f"IMDb:{imdb_id}" if chosen_hit else ("CONTAINER-HDR/TMDB" if used_container_probe else ("MULTI-PKG/TMDB" if is_multi_package else "FILENAME/TMDB"))
         if chosen_hit is None and title_candidates:
             chosen_hit = search_tmdb_by_filename_title(title_candidates, parsed_y)
 
