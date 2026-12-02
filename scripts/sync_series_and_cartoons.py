@@ -39,6 +39,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    MAINSTREAM_PRODUCTION_COUNTRIES,
+    MAINSTREAM_PRODUCTION_LANGS,
+    PRO_WRESTLING_AND_PPV_RE,
     RELEASE_TAG_PATTERN,
     SPAM_OR_FAKE_KEYWORDS,
     TMDB_API_KEY,
@@ -92,7 +95,7 @@ MAX_NEW_SERIES_CANDIDATES_PER_RUN = 140
 SERIES_IN_CARTOON_CLOTHING_RE = re.compile(
     r"(?i)\b(?:season|episode|s\d{1,2}e\d{1,2}|s0\d|commercials|earthworm\s+jim|"
     r"inspector\s+gadget|real\s+ghostbusters|pok[eé]mon|bonkers|savage\s+dragon|"
-    r"wheeled\s+warriors|bunsen\s+is\s+a\s+beast|peter\s+pan\s+&\s+the\s+pirates|"
+    r"wheeled\s+warriors|bunsen\s+is+a\s+beast|peter\s+pan\s+&\s+the\s+pirates|"
     r"tigersharks|killer\s+tomatoes|dungeons\s+&\s+dragons|sam\s+&\s+max|"
     r"sherlock\s+holmes\s+in\s+the\s+22nd|sonic\s+the\s+hedgehog|flintstone\s+comedy|"
     r"liberty'?s\s+kids|godzilla:\s+the\s+series|bucky\s+o.?\s+hare|partridge\s+family|"
@@ -282,6 +285,30 @@ CLASSIC_TV_SEED_TITLES = EX_YU_TV_SEED_TITLES + [
 ]
 
 _TV_QUERY_STOPWORDS = {"the", "a", "an", "of", "and", "in", "on", "to", "for", "series", "animated", "show"}
+
+
+def is_allowed_tv_series_production(tv_obj):
+    """Dopušta Hollywood (US/CA/AU/NZ), glavnu EU produkciju (UK/IT/DE/ES/FR), Ex-Yu i velike svjetske hitove."""
+    if not tv_obj:
+        return False
+    orig_lang = str(tv_obj.get("original_language") or "").lower().strip()
+    origin_countries = {str(c).upper().strip() for c in (tv_obj.get("origin_country") or []) if c}
+    vote_cnt = int(tv_obj.get("vote_count") or 0)
+    vote_avg = float(tv_obj.get("vote_average") or 0.0)
+
+    if is_ex_yu_content(
+        orig_lang,
+        origin_countries,
+        tv_obj.get("original_name") or "",
+        tv_obj.get("name") or "",
+        tv_obj.get("overview") or "",
+    ):
+        return True
+
+    if orig_lang in MAINSTREAM_PRODUCTION_LANGS and (not origin_countries or bool(origin_countries & MAINSTREAM_PRODUCTION_COUNTRIES)):
+        return True
+
+    return vote_cnt >= 1500 and vote_avg >= 7.8
 
 
 def direct_json_get(url, params=None, headers=None, timeout=(3, 5)):
@@ -667,7 +694,11 @@ def aggregate_series_from_archive(
     require_complete_s1=True,
     reject_reason_out=None
 ):
-    if contains_hentai_or_adult(orig_name, hr_name) or contains_blocked_regional_or_arabic(orig_name, hr_name):
+    if (
+        contains_hentai_or_adult(orig_name, hr_name)
+        or contains_blocked_regional_or_arabic(orig_name, hr_name)
+        or PRO_WRESTLING_AND_PPV_RE.search(f"{orig_name} {hr_name}")
+    ):
         if reject_reason_out is not None:
             reject_reason_out[0] = "blocked"
         return []
@@ -1044,6 +1075,7 @@ def audit_and_restore_short_cartoons(all_movie_rows, deadline_ts):
         r for r in cartoon_rows
         if not r.get("is_valid", True)
         and (r.get("stream_url") or "").startswith("http")
+        and not str(r.get("archive_id") or "").lower().startswith(("youtube-", "yt-"))
         and not SERIES_IN_CARTOON_CLOTHING_RE.search(str(r.get("title") or ""))
     ]
     if not hidden_cartoons:
@@ -1058,7 +1090,11 @@ def audit_and_restore_short_cartoons(all_movie_rows, deadline_ts):
         url = row.get("stream_url") or ""
         if not verify_stream_url_playable(url):
             return
-        patch = {"is_valid": True, "tmdb_id": 0}
+        patch = {
+            "is_valid": True,
+            "tmdb_id": 0,
+            "popularity_score": max(2500.0, float(row.get("popularity_score") or 0.0)),
+        }
         desc = (row.get("description_hr") or "").strip()
         if desc and looks_like_english_text(desc):
             patch["description_hr"] = ensure_croatian_overview(desc)
@@ -1380,6 +1416,7 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
             )
         )
 
+        safe_pop = max(2500.0, float(doc.get("downloads") or 0))
         rows_to_save = [
             {
                 "archive_id": ident,
@@ -1388,7 +1425,7 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
                 "media_type": "movie",
                 "genres": genres,
                 "release_year": parsed_y,
-                "popularity_score": float(doc.get("downloads") or 0),
+                "popularity_score": safe_pop,
                 "description_hr": hr_desc,
                 "poster_url": f"https://archive.org/services/img/{ident}",
                 "stream_url": best["stream_url"],
@@ -1407,7 +1444,7 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
                     "media_type": "movie",
                     "genres": genres,
                     "release_year": parsed_y,
-                    "popularity_score": max(0.0, float(doc.get("downloads") or 0) - 150.0),
+                    "popularity_score": max(2350.0, safe_pop - 150.0),
                     "description_hr": hr_desc,
                     "poster_url": f"https://archive.org/services/img/{ident}",
                     "stream_url": mp4_alt["stream_url"],
@@ -1520,8 +1557,12 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
                 raw_t = doc.get("title") or ""
                 if isinstance(raw_t, list):
                     raw_t = raw_t[0]
-                if not raw_t or contains_hentai_or_adult(raw_t, ident) or \
-                   contains_blocked_regional_or_arabic(raw_t, ident):
+                if (
+                    not raw_t
+                    or contains_hentai_or_adult(raw_t, ident)
+                    or contains_blocked_regional_or_arabic(raw_t, ident)
+                    or PRO_WRESTLING_AND_PPV_RE.search(f"{raw_t} {ident}")
+                ):
                     continue
                 core = extract_series_core_title(raw_t)
                 if len(core) >= 3:
@@ -1640,8 +1681,12 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
         hr_name = s.get("name") or orig_name
         overview = (s.get("overview") or "").strip()
 
-        if contains_hentai_or_adult(orig_name, hr_name, overview) or \
-           contains_blocked_regional_or_arabic(orig_name, hr_name, overview, orig_lang=s.get("original_language", "")):
+        if (
+            contains_hentai_or_adult(orig_name, hr_name, overview)
+            or contains_blocked_regional_or_arabic(orig_name, hr_name, overview, orig_lang=s.get("original_language", ""))
+            or PRO_WRESTLING_AND_PPV_RE.search(f"{orig_name} {hr_name} {overview}")
+            or not is_allowed_tv_series_production(s)
+        ):
             inc_stat("blocked")
             mark_queue_done_for_tv(tv_id)
             return None
@@ -1694,7 +1739,7 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
 
         episodes_to_store = valid_consecutive_eps if is_ready_to_publish else all_found_episodes
 
-       series_pop = compute_hollywood_popularity_score(s, year, 60) + (len(episodes_to_store) * 15.0)
+        series_pop = compute_hollywood_popularity_score(s, year, 60) + (len(episodes_to_store) * 15.0)
         row = {
             "archive_id": f"tmdb-tv-{tv_id}",
             "tmdb_id": tv_id,
