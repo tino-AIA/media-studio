@@ -1286,7 +1286,7 @@ def sync_curated_movie_exceptions(
         if not fast_verify_stream_playable(best["stream_url"]):
             continue
 
-       pop_val = compute_hollywood_popularity_score(details, rel_year, best.get("quality_score") or 50) + float(item.get("pop_bonus") or 0.0)
+        pop_val = compute_hollywood_popularity_score(details, rel_year, best.get("quality_score") or 50) + float(item.get("pop_bonus") or 0.0)
         row = {
             "archive_id": resolved_ident,
             "tmdb_id": mid,
