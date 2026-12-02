@@ -138,7 +138,7 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
     r"mal[eè]na|y[\s._-]*tu[\s._-]*mam[aá][\s._-]*tambi[eé]n|the[\s._-]*dreamers|sanjari|"
     r"l['’]amant|ljubavnik|bitter[\s._-]*moon|gorki[\s._-]*mjesec|poison[\s._-]*ivy|"
     r"sliver|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra|"
-    r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|nagisa[\s._-]*[oō]shima|bijou|hollywood[\s._-]*babylon)\b)"
+    r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|bijou|hollywood[\s._-]*babylon)\b)"
 )
 
 BLOCKED_MALE_GAY_RE = re.compile(
@@ -148,7 +148,15 @@ BLOCKED_MALE_GAY_RE = re.compile(
     r"christopher[\s._-]*rage|dream[\s._-]*boys[\s._-]*revue|female[\s._-]*impersonator\w*|drag[\s._-]*queen\w*|ženskih[\s._-]*imitatora|"
     r"bruce[\s._-]*labruce|tom[\s._-]*of[\s._-]*finland|bel[\s._-]*ami|corbin[\s._-]*fisher|"
     r"sean[\s._-]*cody|men\.com|cockyboys|lucas[\s._-]*entertainment|falcon[\s._-]*studios|"
-    r"titan[\s._-]*men|raging[\s._-]*stallion|hot[\s._-]*house|kristen[\s._-]*bjorn|cazzo[\s._-]*film)\b)"
+    r"titan[\s._-]*men|raging[\s._-]*stallion|hot[\s._-]*house|kristen[\s._-]*bjorn|cazzo[\s._-]*film|"
+    r"900[\s._-]*number[\s._-]*adult[\s._-]*wakeup|wakeup[\s._-]*service|d\.[\s._-]*d\.[\s._-]*teoli|"
+    r"conseil[\s._-]*scientifique|emmanuelle[\s._-]*darles|emmanuelle[\s._-]*tognoli|patrick[\s._-]*provost|"
+    r"banned[\s._-]*from[\s._-]*television|israels[\s._-]*bomb|radioactive[\s._-]*taboo|"
+    r"a[\s._-]*nau[\s._-]*dos[\s._-]*loucos|terrorists[\s._-]*killers[\s._-]*and[\s._-]*middle[\s._-]*east|"
+    r"bumfights|looking[\s._-]*for[\s._-]*an[\s._-]*angel|crowbar[\s._-]*crew|"
+    r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|"
+    r"merry[\s._-]*christmas,?\s*mr\.?\s*lawrence|srpski[\s._-]*film|trilogy[\s._-]*of[\s._-]*terror|"
+    r"hard[\s._-]*core[\s._-]*logo|hotel[\s._-]*hell|cannibal[\s._-]*orgy|gangsta[\s._-]*rap)\b)"
 )
 
 TRUSTED_ADULT_COLLECTIONS = {"adultvhs", "mensmagazines_post70s"}
