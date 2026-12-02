@@ -486,7 +486,17 @@ object SupabaseRepository {
         var anyRequestSucceeded = false
 
         while (true) {
-            val batch = fetchJsonArrayPage(endpointWithQuery, offset, offset + pageSize - 1) ?: break
+            var batch: JSONArray? = null
+            for (attempt in 1..2) {
+                batch = fetchJsonArrayPage(endpointWithQuery, offset, offset + pageSize - 1)
+                if (batch != null) break
+                try {
+                    Thread.sleep(400L * attempt)
+                } catch (_: Exception) {
+                }
+            }
+            if (batch == null) break
+
             anyRequestSucceeded = true
             for (i in 0 until batch.length()) {
                 combined.put(batch.get(i))
@@ -511,8 +521,8 @@ object SupabaseRepository {
             conn.setRequestProperty("Accept-Encoding", "gzip")
             conn.setRequestProperty("Range-Unit", "items")
             conn.setRequestProperty("Range", "$rangeStart-$rangeEnd")
-            conn.connectTimeout = 5000
-            conn.readTimeout = 7000
+            conn.connectTimeout = 10000
+            conn.readTimeout = 18000
 
             val code = conn.responseCode
             if (code == 200 || code == 206) {
