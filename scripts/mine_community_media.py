@@ -14,12 +14,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sync_common as sc
 from sync_common import (
     EXTENDED_CUT_TAG_RE,
+    PRO_WRESTLING_AND_PPV_RE,
     TMDB_API_KEY,
     TMDB_BASE,
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
     clean_filename_to_title,
     compute_aspect_tier,
+    compute_hollywood_popularity_score,
     contains_blocked_regional_or_arabic,
     contains_hentai_or_adult,
     determine_primary_genres,
@@ -28,6 +30,7 @@ from sync_common import (
     get_archive_item_details,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
+    is_allowed_mainstream_production,
     is_foreign_dub_without_english,
     is_future_release,
     normalize_for_exact_title_compare,
@@ -256,7 +259,7 @@ def is_explicit_junk_item(ident, raw_title, extra_text=""):
     blob = f"{ident} {raw_title} {extra_text}"
     if EX_YU_DETECTION_KEYWORDS and any(kw in blob.lower() for kw in EX_YU_DETECTION_KEYWORDS):
         return False
-    if CM_NOISE_RE.search(blob):
+    if CM_NOISE_RE.search(blob) or PRO_WRESTLING_AND_PPV_RE.search(blob):
         return True
     if STRICT_EPISODE_RE.search(blob) or TV_NEWS_OR_SPORTS_ID_RE.search(str(ident or "")) or TV_NEWS_OR_SPORTS_ID_RE.search(str(raw_title or "")):
         return True
@@ -499,6 +502,19 @@ def save_verified_movie_row(
     if is_runtime_mismatch(details.get("runtime", 0), arch_mins, is_short_allowed=is_doc, size_mb=size_mb):
         return False
 
+    genres = resolve_movie_genres(details, details["hr_title"])
+    orig_lang = details.get("original_language", "")
+    genres = apply_18_plus_tag_if_needed(
+        genres, arch_id, stream_url, details["hr_title"], details["orig_title"],
+        orig_lang=orig_lang
+    )
+    if (force_18_plus or details.get("adult")) and "18+" not in genres:
+        genres = ["18+"] + genres[:2]
+
+    is_18_plus = any(str(g).startswith("18+") for g in genres)
+    if not is_18_plus and not is_allowed_mainstream_production(details):
+        return False
+
     norm_t = normalize_for_exact_title_compare(details["hr_title"])
     ty_key = (norm_t, rel_year)
     cand_tier = estimate_source_quality_tier(arch_id, stream_url, details["hr_title"])
@@ -521,17 +537,8 @@ def save_verified_movie_row(
         if norm_t:
             seen_title_years.add(ty_key)
 
-    genres = resolve_movie_genres(details, details["hr_title"])
-    orig_lang = details.get("original_language", "")
-    genres = apply_18_plus_tag_if_needed(
-        genres, arch_id, stream_url, details["hr_title"], details["orig_title"],
-        orig_lang=orig_lang
-    )
-    if (force_18_plus or details.get("adult")) and "18+" not in genres:
-        genres = ["18+"] + genres[:2]
-
-    is_18_plus = any(str(g).startswith("18+") for g in genres)
-    adjusted_pop = pop_score + (400.0 if cand_tier == 2 else (-300.0 if cand_tier == 0 else 0.0))
+    base_pop = compute_hollywood_popularity_score(details, rel_year, arch_mins)
+    adjusted_pop = max(pop_score, base_pop) + (400.0 if cand_tier == 2 else (-300.0 if cand_tier == 0 else 0.0))
     row = {
         "archive_id": arch_id,
         "tmdb_id": mid,
@@ -731,6 +738,14 @@ def run_community_media_sync():
                 record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
                 return
 
+            adult_flag = adult_flag or is_18_plus_item(
+                ident, raw_title, details["orig_title"], details["hr_title"]
+            ) or str(details.get("original_language") or "").lower() == "tl" or bool(details.get("adult"))
+
+            if not adult_flag and not is_allowed_mainstream_production(details):
+                record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
+                return
+
             is_doc = 99 in (details.get("genre_ids") or [])
             is_anim = 16 in (details.get("genre_ids") or [])
             videos, arch_md = get_archive_item_details(ident, min_size_mb=(80 if is_anim else 160), allow_mkv=True)
@@ -754,10 +769,6 @@ def run_community_media_sync():
             if not verify_multilayer_title_and_file(best["filename"], ident, arch_md, expected_titles, rel_year, details=details):
                 record_rejected_archive_id(ident, raw_title, parsed_y, existing_archive_ids)
                 return
-
-            adult_flag = adult_flag or is_18_plus_item(
-                ident, raw_title, best["filename"], details["orig_title"], details["hr_title"]
-            ) or str(details.get("original_language") or "").lower() == "tl"
 
             require_credits = has_multiple_tmdb_versions(details["orig_title"])
             ok, _ = validate_movie_match(
@@ -883,11 +894,14 @@ def run_community_media_sync():
             entry_is_18_plus = (
                 bundle_is_18_plus
                 or orig_lang == "tl"
+                or bool(details.get("adult"))
                 or is_18_plus_item(b_id, v.get("filename") or "", clean_t, details["hr_title"], details["orig_title"])
             )
 
             # Blokirane jezike i strane sinkronizacije izbacujemo, OSIM ako pripadaju 18+ kolekcijama (npr. Vivamax tl / Kekko Kamen ja)
             if not entry_is_18_plus:
+                if not is_allowed_mainstream_production(details):
+                    continue
                 if contains_blocked_regional_or_arabic(details["orig_title"], details["hr_title"], orig_lang=orig_lang):
                     continue
                 if is_foreign_dub_without_english(arch_md, b_id, v.get("filename") or "", orig_lang):
