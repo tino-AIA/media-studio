@@ -495,7 +495,7 @@ object SupabaseRepository {
                 break
             }
             offset += pageSize
-            if (offset >= 20000) break
+            if (offset >= 5000) break
         }
         return if (anyRequestSucceeded) combined else null
     }
@@ -511,8 +511,8 @@ object SupabaseRepository {
             conn.setRequestProperty("Accept-Encoding", "gzip")
             conn.setRequestProperty("Range-Unit", "items")
             conn.setRequestProperty("Range", "$rangeStart-$rangeEnd")
-            conn.connectTimeout = 10000
-            conn.readTimeout = 12000
+            conn.connectTimeout = 5000
+            conn.readTimeout = 7000
 
             val code = conn.responseCode
             if (code == 200 || code == 206) {
