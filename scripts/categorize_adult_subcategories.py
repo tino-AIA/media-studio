@@ -130,6 +130,12 @@ BLOCKED_NOISE_RE = re.compile(
     r"a[\s._-]*nau[\s._-]*dos[\s._-]*loucos|terrorists[\s._-]*killers[\s._-]*and[\s._-]*middle[\s._-]*east|"
     r"bumfights|looking[\s._-]*for[\s._-]*an[\s._-]*angel|crowbar[\s._-]*crew|"
     r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|todd[\s._-]*verow|bare_whore24|"
+    r"e\.?\s*michael[\s._-]*jones|jew[\s._-]*taboo|palestine[\s._-]*taboo|columbia[\s._-]*college|"
+    r"flushyourmeds|scott[\s._-]*barry|modern[\s._-]*day[\s._-]*neanderthals|"
+    r"hardcore[\s._-]*homecoming|ryuji[\s._-]*ito|king[\s._-]*of[\s._-]*hardcore|bjw|czw|deathmatch|"
+    r"htvod|howard[\s._-]*stern|penthouse[\s._-]*pet[\s._-]*pageant|banned[\s._-]*from[\s._-]*television|"
+    r"slamdunk|sakuragi|revilla[\s._-]*at[\s._-]*sotto|br[\s._-]*at[\s._-]*vs|xxxtentacion|"
+    r"italian\s*\+|spanish\s*\+|german\s*\+|french\s*\+|doblado|dublado|lektor|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
     r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana\d{4,}))"
 )
@@ -458,7 +464,7 @@ def verify_archive_org_healthy():
 def run_categorize_adult():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_RUN_DURATION_SECONDS
-    print("=== [18+ REVIZIJA & OBNOVA v4.4] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
+    print("=== [18+ REVIZIJA & OBNOVA v4.5] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
     archive_healthy = verify_archive_org_healthy()
     if not archive_healthy:
         print("  ⚠ Archive.org je trenutno nedostupan — izvodim samo brzo čišćenje baze bez mrežnih provjera.", flush=True)
@@ -632,7 +638,7 @@ def run_categorize_adult():
     if not archive_healthy:
         elapsed_min = (time.monotonic() - start_ts) / 60.0
         print(
-            f"=== [18+ REVIZIJA & OBNOVA v4.4] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
+            f"=== [18+ REVIZIJA & OBNOVA v4.5] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
             f"18+ Hard: {hard_cnt} | 18+ Soft: {soft_cnt} | "
             f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk} "
             f"(Archive.org preskočen jer je nedostupan). ===",
@@ -684,7 +690,7 @@ def run_categorize_adult():
 
     elapsed_min = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [18+ REVIZIJA & OBNOVA v4.4] Gotovo za {elapsed_min:.1f} min! "
+        f"=== [18+ REVIZIJA & OBNOVA v4.5] Gotovo za {elapsed_min:.1f} min! "
         f"18+ Hard: {hard_cnt + unpacked_added} | 18+ Soft: {soft_cnt} | "
         f"Reaktivirano iz baze: {restored_direct} | Raspakirano iz paketa: {unpacked_added} | "
         f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk}. ===",
