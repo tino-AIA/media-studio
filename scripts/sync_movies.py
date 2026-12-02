@@ -67,6 +67,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    probe_video_container_title,
     sanitize_tmdb_rating,
     supabase_deactivate_archive_id,
     supabase_patch_row,
@@ -1468,6 +1469,12 @@ def try_rematch_row_by_filename_and_year(row, expected_year):
     stream_url = row.get("stream_url") or ""
     raw_stem = unquote(os.path.splitext(os.path.basename(stream_url))[0]) if stream_url else ident
     clean_q, parsed_y = clean_filename_to_title(raw_stem)
+    if (not clean_q or len(clean_q) < 2) and stream_url:
+        c_title, c_year = probe_video_container_title(stream_url)
+        if c_title:
+            clean_q = c_title
+            if not parsed_y and c_year:
+                parsed_y = c_year
     if not clean_q or len(clean_q) < 2:
         clean_q, _ = clean_filename_to_title(ident.split(",tmdb-")[0])
     target_y = expected_year or parsed_y
@@ -2779,7 +2786,13 @@ def sync_multi_file_movie_bundles(
                 continue
             if is_explicit_junk_item(bundle_ident, "", fname) or BAD_TITLE_MARKER_RE.search(fname):
                 continue
-            clean_t, year = clean_filename_to_title(fname, fallback_to_stem=True)
+            clean_t, year = clean_filename_to_title(fname, fallback_to_stem=False)
+            if not clean_t or len(clean_t) < 2 or BAD_TITLE_MARKER_RE.search(clean_t):
+                c_title, c_year = probe_video_container_title(v.get("stream_url") or "")
+                if c_title:
+                    clean_t, year = c_title, (year or c_year)
+                else:
+                    clean_t, year = clean_filename_to_title(fname, fallback_to_stem=True)
             if not clean_t or len(clean_t) < 2 or BAD_TITLE_MARKER_RE.search(clean_t):
                 continue
             stem_key = re.sub(r"(?i)\.ia$", "", fname.rsplit("/", 1)[-1].rsplit(".", 1)[0]).lower()
