@@ -558,15 +558,23 @@ def run_franchises_sync():
             titles_preview += f" ... (+{len(live_action_entries) - 4})"
         return f"  + {col_info['name']}: {len(fm_rows)} igranih filmova [{titles_preview}]"
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    pool = ThreadPoolExecutor(max_workers=12)
+    try:
         futures = [pool.submit(process_franchise, t) for t in CURATED_HOLLYWOOD_FRANCHISES]
-        for fut in as_completed(futures):
-            try:
-                msg = fut.result()
-                if msg:
-                    print(msg, flush=True)
-            except Exception:
-                pass
+        rem_timeout = max(5.0, deadline_ts - time.monotonic())
+        try:
+            for fut in as_completed(futures, timeout=rem_timeout):
+                try:
+                    msg = fut.result(timeout=1)
+                    if msg:
+                        print(msg, flush=True)
+                except Exception:
+                    pass
+        except Exception:
+            for f in futures:
+                f.cancel()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
