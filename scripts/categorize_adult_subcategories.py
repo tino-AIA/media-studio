@@ -121,7 +121,7 @@ BLOCKED_NOISE_RE = re.compile(
     r"banned[\s._-]*from[\s._-]*television|israels[\s._-]*bomb|radioactive[\s._-]*taboo|"
     r"a[\s._-]*nau[\s._-]*dos[\s._-]*loucos|terrorists[\s._-]*killers[\s._-]*and[\s._-]*middle[\s._-]*east|"
     r"bumfights|looking[\s._-]*for[\s._-]*an[\s._-]*angel|crowbar[\s._-]*crew|"
-    r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|"
+    r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|todd[\s._-]*verow|bare_whore24|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
     r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana\d{4,}))"
 )
@@ -426,10 +426,34 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
     return added
 
 
+
+ARCHIVE_HEALTH_PROBES = [
+    "https://archive.org/advancedsearch.php?q=identifier:prelinger&fl[]=identifier&rows=1&output=json",
+    "https://archive.org/metadata/night_of_the_living_dead",
+    "https://archive.org/metadata/his_girl_friday",
+]
+
+
+def verify_archive_org_healthy():
+    ok = 0
+    for url in ARCHIVE_HEALTH_PROBES:
+        try:
+            r = session.get(url, headers={"User-Agent": "MediaStudioHealthCheck/1.0"}, timeout=(4, 6))
+            if r.status_code == 200 and len(r.text or "") > 20:
+                ok += 1
+        except Exception:
+            pass
+    print(f"  [ARCHIVE.ORG HEALTH CHECK] Uspješnih probnih upita: {ok}/{len(ARCHIVE_HEALTH_PROBES)}", flush=True)
+    return ok >= 2
+
+
 def run_categorize_adult():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_RUN_DURATION_SECONDS
-    print("=== [18+ REVIZIJA & OBNOVA v4.1] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
+    print("=== [18+ REVIZIJA & OBNOVA v4.2] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
+    archive_healthy = verify_archive_org_healthy()
+    if not archive_healthy:
+        print("  ⚠ Archive.org je trenutno nedostupan — izvodim samo brzo čišćenje baze bez mrežnih provjera.", flush=True)
     all_rows = fetch_fast_adult_rows()
     print(f"  Učitano {len(all_rows)} relevantnih zapisa iz Supabasea.", flush=True)
 
@@ -573,6 +597,8 @@ def run_categorize_adult():
         if new_genres != genres:
             updates["genres"] = new_genres
         if not is_valid and is_specific_adult_studio:
+            if not archive_healthy:
+                continue
             if verify_stream_url_playable(stream_url):
                 updates["is_valid"] = True
                 restored_direct += 1
@@ -592,6 +618,17 @@ def run_categorize_adult():
         f"  Baza očišćena (18+ Hard: {hard_cnt}, 18+ Soft: {soft_cnt}, skinuto 18+: {cleaned_non_adult}, ugašeno uljeza: {disabled_junk}).",
         flush=True,
     )
+
+    if not archive_healthy:
+        elapsed_min = (time.monotonic() - start_ts) / 60.0
+        print(
+            f"=== [18+ REVIZIJA & OBNOVA v4.2] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
+            f"18+ Hard: {hard_cnt} | 18+ Soft: {soft_cnt} | "
+            f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk} "
+            f"(Archive.org preskočen jer je nedostupan). ===",
+            flush=True,
+        )
+        return
 
     for q in TARGETED_ADULT_QUERIES:
         if time.monotonic() > deadline_ts:
