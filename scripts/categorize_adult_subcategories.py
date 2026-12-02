@@ -44,8 +44,10 @@ SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
 )
 
 HARDCORE_XXX_RE = re.compile(
-    r"(?i)(?:\b(?:hardcore|hard[\s._-]*core|porno?|pornography|film[\s._-]*x|vietato[\s._-]*ai[\s._-]*minori|vm18|"
-    r"blowjob|cumshot|gangbang|erotic[\s._-]*tales)\b)|" + SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.pattern
+    r"(?:\b(?:hardcore|hard[\s._-]*core|porno?|pornography|film[\s._-]*x|vietato[\s._-]*ai[\s._-]*minori|vm18|"
+    r"blowjob|cumshot|gangbang|erotic[\s._-]*tales)\b)|"
+    + SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.pattern.replace("(?i)", "", 1),
+    re.IGNORECASE,
 )
 
 SOFT_EROTIC_MAINSTREAM_RE = re.compile(
@@ -102,7 +104,7 @@ TARGETED_ADULT_QUERIES = [
 
 
 def fetch_relevant_movie_rows():
-    """Dohvaća sve aktivne filmove (is_valid=true) + samo neaktivne koji su imali 18+ ili poznati 18+ studio."""
+    """Dohvaća sve filmove iz Supabasea."""
     rows = []
     offset = 0
     page_size = 1000
