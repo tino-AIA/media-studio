@@ -486,7 +486,16 @@ def audit_and_upgrade_catalog():
                 patch_payload["is_featured"] = new_featured
 
             title_updated = False
-            if hr_title and hr_title != old_title and orig_lang != "en":
+            old_has_hr_chars = bool(re.search(r"[čćžšđČĆŽŠĐ]", old_title))
+            new_is_english_fallback = hr_title.lower() == (details.get("en_title") or "").strip().lower()
+            should_update_title = (
+                hr_title
+                and hr_title != old_title
+                and orig_lang != "en"
+                and (not old_title or bool(re.search(r"[^\u0000-\u024F\u1E00-\u1EFF\s\d\W]", old_title)))
+                and not (old_has_hr_chars and new_is_english_fallback)
+            )
+            if should_update_title:
                 patch_payload["title"] = hr_title
                 title_updated = True
 
