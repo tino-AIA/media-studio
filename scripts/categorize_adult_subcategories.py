@@ -54,7 +54,7 @@ from sync_common import (
     verify_stream_url_playable,
 )
 
-MAX_CATEGORIZE_DURATION_SECONDS = 18 * 60
+MAX_RUN_DURATION_SECONDS = 18 * 60
 
 SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"(?i)(?:\b(?:alpha[\s._-]*france|alphafrance|marc[\s._-]*dorcel|dorcel|"
@@ -101,7 +101,7 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
     r"l['’]amant|ljubavnik|bitter[\s._-]*moon|gorki[\s._-]*mjesec|poison[\s._-]*ivy|"
     r"sliver|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra|"
     r"femmes[\s._-]*de[\s._-]*sade|thundercrack|resurrection[\s._-]*of[\s._-]*eve|first[\s._-]*nudie[\s._-]*musical|"
-    r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|nagisa[\s._-]*[oō]shima|bijou|"
+    r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|bijou|"
     r"vivamax|kekko[\s._-]*kamen|pinku|naturist)\b)"
 )
 
@@ -116,8 +116,14 @@ BLOCKED_NOISE_RE = re.compile(
     r"bamse|tchoupi|planet[\s._-]*earth|ucberkeley|itunesu|webcast|round[\s._-]*table|reggae|chillout|"
     r"numismastic|numismatic|allmychildren|ator\b|cormack|buried[\s._-]*alive|endgame[\s._-]*bronx|"
     r"roman[\s._-]*polanski|giuseppe[\s._-]*tornatore|pier[\s._-]*paolo[\s._-]*pasolini|last[\s._-]*emperor|"
+    r"900[\s._-]*number[\s._-]*adult[\s._-]*wakeup|wakeup[\s._-]*service|d\.[\s._-]*d\.[\s._-]*teoli|"
+    r"conseil[\s._-]*scientifique|emmanuelle[\s._-]*darles|emmanuelle[\s._-]*tognoli|patrick[\s._-]*provost|"
+    r"banned[\s._-]*from[\s._-]*television|israels[\s._-]*bomb|radioactive[\s._-]*taboo|"
+    r"a[\s._-]*nau[\s._-]*dos[\s._-]*loucos|terrorists[\s._-]*killers[\s._-]*and[\s._-]*middle[\s._-]*east|"
+    r"bumfights|looking[\s._-]*for[\s._-]*an[\s._-]*angel|crowbar[\s._-]*crew|"
+    r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
-    r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|filmography-|ana\d{4,}))"
+    r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana\d{4,}))"
 )
 
 SOFT_GENRE_MARKERS_RE = re.compile(
@@ -190,13 +196,36 @@ def fetch_fast_adult_rows():
     return list(by_id.values())
 
 
+
+NON_ADULT_GENRE_OVERRIDES = [
+    (re.compile(r"(?i)\bmerry[\s._-]*christmas,?\s*mr\.?\s*lawrence\b"), ["Drama", "Ratni"]),
+    (re.compile(r"(?i)\bsrpski[\s._-]*film\b"), ["Ex-Yu filmovi", "Krimi", "Horor"]),
+    (re.compile(r"(?i)^inserts$"), ["Drama", "Komedija"]),
+    (re.compile(r"(?i)\btrilogy[\s._-]*of[\s._-]*terror\b"), ["Horor", "Triler i misterija"]),
+    (re.compile(r"(?i)\bhard[\s._-]*core[\s._-]*logo\b"), ["Drama", "Komedija"]),
+    (re.compile(r"(?i)\bhotel[\s._-]*hell\b"), ["Akcija i avantura", "Horor"]),
+    (re.compile(r"(?i)\bcannibal[\s._-]*orgy\b"), ["Horor"]),
+    (re.compile(r"(?i)\bgangsta[\s._-]*rap:?\s*the[\s._-]*glockumentary\b"), ["Komedija"]),
+]
+
+
+def get_non_adult_genre_override(title, arch_id):
+    blob = f"{title} {arch_id}"
+    for rx, target_genres in NON_ADULT_GENRE_OVERRIDES:
+        if rx.search(title.strip()) or rx.search(blob):
+            return list(target_genres)
+    return None
+
+
 def has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_details=None):
+    if get_non_adult_genre_override(title, arch_id) is not None:
+        return False
     blob = f"{title} {arch_id}"
     if SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(blob) or SOFT_EROTIC_MAINSTREAM_RE.search(blob):
         return True
     if tmdb_details and tmdb_details.get("adult") is True:
         return True
-    if HARDCORE_XXX_RE.search(f"{title} {arch_id} {desc}"):
+    if HARDCORE_XXX_RE.search(blob):
         return True
     return False
 
@@ -399,7 +428,7 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
 
 def run_categorize_adult():
     start_ts = time.monotonic()
-    deadline_ts = start_ts + MAX_CATEGORIZE_DURATION_SECONDS
+    deadline_ts = start_ts + MAX_RUN_DURATION_SECONDS
     print("=== [18+ REVIZIJA & OBNOVA v4.1] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
     all_rows = fetch_fast_adult_rows()
     print(f"  Učitano {len(all_rows)} relevantnih zapisa iz Supabasea.", flush=True)
@@ -425,6 +454,10 @@ def run_categorize_adult():
     tmdb_cache = {}
 
     for row in all_rows:
+        if time.monotonic() > deadline_ts:
+            print("  ⏱ Dostignut vremenski limit u fazi revizije baze, prelazim na završetak...", flush=True)
+            break
+
         row_id = row["id"]
         title = str(row.get("title") or "")
         arch_id = str(row.get("archive_id") or "")
@@ -456,7 +489,38 @@ def run_categorize_adult():
 
         full_blob = f"{title} {arch_id} {desc} {' '.join(genres)}"
 
-        # 1. Izbaci šum, autorske filmografije raspakirane kao 18+, serije, crtiće i ne-18+ zapise
+        # 0a. Sačuvaj kolekcije autora (nikad ih ne gasi, samo im skini 18+ oznaku ako je greškom dodana)
+        is_author_collection_row = (
+            arch_id.lower().startswith("filmography-")
+            or title.lower().startswith("filmography:")
+            or any(g.lower() == "autorski filmovi" for g in genres)
+        )
+        if is_author_collection_row:
+            if has_adult_tag:
+                clean_genres = [
+                    g for g in genres
+                    if not g.lower().startswith("18+") and "erotsk" not in g.lower() and "erotic" not in g.lower()
+                ]
+                if not clean_genres:
+                    clean_genres = ["Autorski filmovi"]
+                supabase_patch_row("catalog_items", row_id, {"genres": clean_genres})
+                cleaned_non_adult += 1
+                print(f"  🎬 Sačuvana kolekcija autora (skinut 18+): {title} -> {', '.join(clean_genres)}", flush=True)
+            continue
+
+        # 0b. Eksplicitni povratak regularnih filmova u pripadajuće žanrove
+        override_genres = get_non_adult_genre_override(title, arch_id)
+        if override_genres is not None:
+            if has_adult_tag or not is_valid:
+                patch_data = {"genres": override_genres}
+                if not is_valid and stream_url.startswith("http"):
+                    patch_data["is_valid"] = True
+                supabase_patch_row("catalog_items", row_id, patch_data)
+                cleaned_non_adult += 1
+                print(f"  ↩ Vraćen u pripadajuće žanrove: {title} -> {', '.join(override_genres)}", flush=True)
+            continue
+
+        # 1. Izbaci šum, serije, crtiće i ne-18+ zapise
         if BLOCKED_NOISE_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob):
             if is_valid:
                 supabase_patch_row("catalog_items", row_id, {"is_valid": False})
@@ -509,7 +573,7 @@ def run_categorize_adult():
         if new_genres != genres:
             updates["genres"] = new_genres
         if not is_valid and is_specific_adult_studio:
-            if time.monotonic() <= deadline_ts and verify_stream_url_playable(stream_url):
+            if verify_stream_url_playable(stream_url):
                 updates["is_valid"] = True
                 restored_direct += 1
                 print(f"  + Reaktiviran 18+ iz baze [{subcat}]: {title} ({arch_id})", flush=True)
@@ -571,9 +635,9 @@ def run_categorize_adult():
             b_ident, existing_archive_ids, seen_title_years, hint_t, deadline_ts=deadline_ts
         )
 
-    elapsed = (time.monotonic() - start_ts) / 60.0
+    elapsed_min = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [18+ REVIZIJA & OBNOVA v4.1] Gotovo za {elapsed:.1f} min! "
+        f"=== [18+ REVIZIJA & OBNOVA v4.1] Gotovo za {elapsed_min:.1f} min! "
         f"18+ Hard: {hard_cnt + unpacked_added} | 18+ Soft: {soft_cnt} | "
         f"Reaktivirano iz baze: {restored_direct} | Raspakirano iz paketa: {unpacked_added} | "
         f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk}. ===",
