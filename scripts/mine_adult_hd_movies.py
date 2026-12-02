@@ -63,6 +63,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    probe_video_container_title,
     session,
     supabase_upsert,
     translate_to_croatian,
@@ -110,7 +111,12 @@ SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"devil[\s._-]*in[\s._-]*miss[\s._-]*jones|insatiable|emmanuelle[\s._-]*in[\s._-]*america|"
     r"brigitte[\s._-]*lahaie|burd[\s._-]*tra[bn]baree|la[\s._-]*putiza|"
     r"ultimate[\s._-]*sexual[\s._-]*massage|arc[aá]njos[\s._-]*f[aá]licos|"
-    r"bestials[\s._-]*in[\s._-]*celestial[\s._-]*rage)\b)"
+    r"bestials[\s._-]*in[\s._-]*celestial[\s._-]*rage|"
+    r"teresa[\s._-]*orlowski|vto|magma[\s._-]*film|caballero|vcx|alpha[\s._-]*blue|"
+    r"marilyn[\s._-]*chambers|sekka|seka|john[\s._-]*holmes|ginger[\s._-]*lynn|"
+    r"traci[\s._-]*lords|christy[\s._-]*canyon|amber[\s._-]*lynn|hyapatia[\s._-]*lee|"
+    r"moana[\s._-]*pozzi|cicciolina|ilona[\s._-]*staller|rocco[\s._-]*siffredi|"
+    r"taboo[\s._-]*[1-9ivx]*|talk[\s._-]*dirty[\s._-]*to[\s._-]*me)\b)"
 )
 
 HARDCORE_XXX_RE = re.compile(
@@ -138,7 +144,8 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
     r"mal[eè]na|y[\s._-]*tu[\s._-]*mam[aá][\s._-]*tambi[eé]n|the[\s._-]*dreamers|sanjari|"
     r"l['’]amant|ljubavnik|bitter[\s._-]*moon|gorki[\s._-]*mjesec|poison[\s._-]*ivy|"
     r"sliver|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra|"
-    r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|bijou|hollywood[\s._-]*babylon)\b)"
+    r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|bijou|hollywood[\s._-]*babylon|"
+    r"vivamax|kekko[\s._-]*kamen|pinku|school[\s._-]*of[\s._-]*the[\s._-]*holy[\s._-]*beast)\b)"
 )
 
 BLOCKED_MALE_GAY_RE = re.compile(
@@ -156,7 +163,8 @@ BLOCKED_MALE_GAY_RE = re.compile(
     r"bumfights|looking[\s._-]*for[\s._-]*an[\s._-]*angel|crowbar[\s._-]*crew|"
     r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|"
     r"merry[\s._-]*christmas,?\s*mr\.?\s*lawrence|srpski[\s._-]*film|trilogy[\s._-]*of[\s._-]*terror|"
-    r"hard[\s._-]*core[\s._-]*logo|hotel[\s._-]*hell|cannibal[\s._-]*orgy|gangsta[\s._-]*rap)\b)"
+    r"hard[\s._-]*core[\s._-]*logo|hotel[\s._-]*hell|cannibal[\s._-]*orgy|gangsta[\s._-]*rap|"
+    r"todd[\s._-]*verow|bare_whore24)\b)"
 )
 
 TRUSTED_ADULT_COLLECTIONS = {"adultvhs", "mensmagazines_post70s"}
@@ -312,6 +320,41 @@ def direct_json_get(url, params=None, timeout=(2.5, 4)):
     return None
 
 
+
+DEEP_ADULT_DISCOVERY_SLICES = [
+    (
+        "disguised_non_movies_xxx",
+        f'mediatype:(data OR texts OR software OR opensource OR web) '
+        f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
+        f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 15000000000] '
+        f'AND {ADULT_SIGNAL_FILTER} '
+        f'AND -identifier:openpublica* AND -subject:government AND -subject:news AND -subject:wrestling '
+        f'AND -subject:gay AND -subject:"gay porn" AND -subject:"gay men" AND -subject:twink',
+    ),
+    (
+        "uncollected_movies_xxx",
+        f'mediatype:movies AND NOT {ALLOWED_COLLECTION_FILTER} '
+        f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
+        f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 15000000000] '
+        f'AND {ADULT_SIGNAL_FILTER} '
+        f'AND -identifier:openpublica* AND -subject:government AND -subject:news AND -subject:wrestling '
+        f'AND -subject:gay AND -subject:"gay porn" AND -subject:"gay men" AND -subject:twink',
+    ),
+    (
+        "vintage_stars_and_directors",
+        f'mediatype:(movies OR data OR texts OR software) '
+        f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
+        f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 15000000000] '
+        f'AND ("Brigitte Lahaie" OR "Marilyn Chambers" OR "Teresa Orlowski" OR "Moana Pozzi" '
+        f'OR "Cicciolina" OR "Ginger Lynn" OR "Traci Lords" OR "Seka" OR "Tinto Brass" '
+        f'OR "Just Jaeckin" OR "Radley Metzger" OR "Jess Franco" OR "Zalman King" '
+        f'OR "Jean Rollin" OR "Vivamax" OR "Taboo" OR "Swedish Erotica" OR "Alpha France") '
+        f'AND -identifier:openpublica* AND -subject:news AND -subject:wrestling '
+        f'AND -subject:gay AND -subject:"gay porn"',
+    ),
+]
+
+
 def load_miner_checkpoint():
     try:
         r = _HTTP_SESSION.get(
@@ -334,10 +377,11 @@ def load_miner_checkpoint():
                 return {
                     "completed_months": list(data.get("completed_months") or []),
                     "mined_uploaders": list(data.get("mined_uploaders") or []),
+                    "slice_pages": dict(data.get("slice_pages") or {}),
                 }
     except Exception:
         pass
-    return {"completed_months": [], "mined_uploaders": []}
+    return {"completed_months": [], "mined_uploaders": [], "slice_pages": {}}
 
 
 def save_miner_checkpoint(state):
@@ -650,7 +694,7 @@ def mine_adult_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     print(
-        "=== [ADULT 18+ MINER v5.4] Mjesečno skeniranje (2006–2026) + Strogi Soft/Hard & Studio filtar ===",
+        "=== [ADULT 18+ MINER v6.0] Dubinski lov (disguised data/texts/software + neindeksirani movies + zvijezde/redatelji) ===",
         flush=True,
     )
 
@@ -666,6 +710,7 @@ def mine_adult_hd_movies():
     checkpoint = load_miner_checkpoint()
     completed_months = set(checkpoint["completed_months"])
     mined_uploaders = set(checkpoint["mined_uploaders"])
+    slice_pages = dict(checkpoint.get("slice_pages") or {})
 
     all_months = build_monthly_windows()
     pending_months = [w for w in all_months if w[0] not in completed_months]
@@ -682,8 +727,62 @@ def mine_adult_hd_movies():
         completed_months.clear()
         pending_months = all_months
 
-    print("1/3 Iscrpno mjesečno skeniranje 18+ naslova (US + EU Vintage + Nested kolekcije)...", flush=True)
-    for m_label, d_from, d_to in pending_months:
+    print("1a/3 Dubinski lov izvan standardnih kolekcija (data/texts/software + uncollected movies + vintage zvijezde)...", flush=True)
+    for slice_name, sq in DEEP_ADULT_DISCOVERY_SLICES:
+        if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
+            break
+        spg = int(slice_pages.get(slice_name) or 1)
+        epg = spg + 5
+        before_s = len(candidate_docs)
+        s_total = 0
+        next_spg = spg
+        for pg in range(spg, epg + 1):
+            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
+                break
+            sdata = direct_json_get(
+                "https://archive.org/advancedsearch.php",
+                params={
+                    "q": sq,
+                    "fl[]": ["identifier", "title", "year", "downloads", "description", "subject", "uploader"],
+                    "sort[]": "downloads desc",
+                    "rows": 100,
+                    "page": pg,
+                    "output": "json",
+                },
+            )
+            if not sdata:
+                break
+            sresp = sdata.get("response") or {}
+            s_total = int(sresp.get("numFound") or 0)
+            sdocs = sresp.get("docs") or []
+            next_spg = pg + 1
+            if not sdocs:
+                next_spg = 1
+                break
+            for doc in sdocs:
+                ident = (doc.get("identifier") or "").strip()
+                if not ident or ident in existing_archive_ids or ident in candidate_docs:
+                    continue
+                if ident.lower().startswith(("openpublica-", "youtube-", "yt-")):
+                    mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
+                    continue
+                blob = f"{ident} {doc.get('title') or ''} {doc.get('subject') or ''} {str(doc.get('description') or '')[:500]}"
+                if NOISE_RE.search(blob) or BLOCKED_MALE_GAY_RE.search(blob):
+                    mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
+                    continue
+                candidate_docs[ident] = doc
+            if pg * 100 >= s_total or pg >= 100:
+                next_spg = 1
+                break
+        slice_pages[slice_name] = next_spg
+        print(
+            f"  · Dubinski sloj '{slice_name}' (str. {spg}->{max(spg, next_spg - 1)} / ukupno {s_total}): "
+            f"+{len(candidate_docs) - before_s} novih kandidata.",
+            flush=True,
+        )
+
+    print("1b/3 Osvježavanje najnovijih i preostalih mjesečnih prozora (2006–2026)...", flush=True)
+    for m_label, d_from, d_to in pending_months[:24]:
         if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
             break
         q = (
@@ -763,6 +862,12 @@ def mine_adult_hd_movies():
             imdb_id, title_candidates, parsed_y = extract_title_candidates_for_cluster(
                 ident, doc, cluster_vids, arch_md, is_multi_movie_item
             )
+            if not imdb_id and not title_candidates:
+                c_title, c_year = probe_video_container_title(best.get("stream_url") or "", _HTTP_SESSION)
+                if c_title:
+                    title_candidates = [c_title]
+                    if not parsed_y and c_year:
+                        parsed_y = c_year
             if not imdb_id and not title_candidates:
                 continue
 
@@ -950,8 +1055,8 @@ def mine_adult_hd_movies():
         for upl in target_upls:
             mined_uploaders.add(upl)
             uq = (
-                f'mediatype:movies AND uploader:"{upl}" '
-                f'AND format:("MPEG4" OR "Matroska") '
+                f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND uploader:"{upl}" '
+                f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *]'
             )
             collect_all_pages_for_query(
@@ -969,11 +1074,12 @@ def mine_adult_hd_movies():
     save_miner_checkpoint({
         "completed_months": sorted(completed_months),
         "mined_uploaders": sorted(mined_uploaders)[-500:],
+        "slice_pages": slice_pages,
     })
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ADULT 18+ MINER v5.4] Završeno za {elapsed:.1f} min! "
+        f"=== [ADULT 18+ MINER v6.0] Završeno za {elapsed:.1f} min! "
         f"Dodano {added_count[0]} potvrđenih naslova ('18+ Soft' & '18+ Hard') | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
