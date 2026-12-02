@@ -57,11 +57,13 @@ from sync_common import (
     contains_hentai_or_adult,
     determine_primary_genres,
     extract_year_from_text,
+    PRO_WRESTLING_AND_PPV_RE,
     fetch_existing_catalog_state,
     get_archive_item_details,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
     has_sequel_number_mismatch,
+    is_allowed_mainstream_production,
     is_foreign_dub_without_english,
     is_future_release,
     normalize_for_exact_title_compare,
@@ -90,7 +92,24 @@ def _create_fresh_http_session():
 _HTTP_SESSION = _create_fresh_http_session()
 
 MAX_MINE_DURATION_SECONDS = 42 * 60
-MIN_MOVIE_YEAR = 1900
+MIN_MOVIE_YEAR = 1970
+ABSOLUTE_MIN_CLASSIC_YEAR = 1920
+
+
+def is_pre_1970_cinema_classic_or_blockbuster(details):
+    """Filmovi stariji od 1970. prolaze samo ako su po TMDB-u značajni za kinematografiju ili blockbusteri."""
+    if not details:
+        return False
+    vote_avg = float(details.get("vote_average") or 0.0)
+    vote_cnt = int(details.get("vote_count") or 0)
+    popularity = float(details.get("popularity") or 0.0)
+    if vote_avg >= 7.3 and vote_cnt >= 250:
+        return True
+    if vote_avg >= 6.8 and vote_cnt >= 900:
+        return True
+    if vote_cnt >= 1800 or (popularity >= 22.0 and vote_cnt >= 200):
+        return True
+    return False
 MIN_HD_FILE_SIZE_MB = 350
 MAX_HD_FILE_SIZE_MB = 14000
 MAX_FILES_PER_MULTI_ITEM = 25
@@ -796,11 +815,15 @@ def mine_trusted_uploaders():
             DOCTOR_WHO_RE.search(full_check_blob)
             or BLOCKED_LGBT_RE.search(full_check_blob)
             or BLOCKED_NON_MOVIE_COMPILATION_RE.search(full_check_blob)
+            or PRO_WRESTLING_AND_PPV_RE.search(full_check_blob)
         ):
             return False
 
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, best["filename"], str(raw_title))
         target_media_type = concert_mtype or "movie"
+
+        if target_media_type == "movie" and not is_allowed_mainstream_production(details):
+            return False
 
         if not is_allowed_east_asian_movie(details, target_media_type):
             return False
@@ -819,8 +842,9 @@ def mine_trusted_uploaders():
                     return False
 
         rel_year = extract_year_from_text(details.get("release_date") or "") or parsed_y
-        if 0 < rel_year < MIN_MOVIE_YEAR:
-            return False
+        if target_media_type == "movie" and 0 < rel_year < MIN_MOVIE_YEAR:
+            if rel_year < ABSOLUTE_MIN_CLASSIC_YEAR or not is_pre_1970_cinema_classic_or_blockbuster(details):
+                return False
 
         tmdb_rt = int(details.get("runtime") or 0)
         size_mb_val = float(best.get("size_mb") or 0)
