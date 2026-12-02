@@ -1478,52 +1478,64 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (genre.isAdultCategory) {
-                    if (_genreMovies.value.isEmpty()) {
-                        _isGenreLoading.value = true
-                    }
                     val subMode = _adultSubFilter.value
                     val isHardMode = subMode == "HARD"
+                    val adultTargetKey = "ADULT_${subMode}_${SupabaseRepository.getCatalogItems().size}"
 
-                    val sbAdultRated = withContext(Dispatchers.Default) {
-                        getOrBuildCatalogSnapshot().adultMovies
-                            .filter { item ->
-                                if (isHardMode) !isSoftAdultItem(item) else isSoftAdultItem(item)
-                            }
-                            .sortedWith(
-                                compareByDescending<SupabaseCatalogItem> { it.rating }
-                                    .thenByDescending { it.popularityScore }
-                            )
-                            .map { item ->
-                                RatedMovie(
-                                    movie = item.toArchiveMovie(),
-                                    rating = if (item.rating > 0.0) String.format("%.1f", item.rating) else "",
-                                    relevanceScore = item.popularityScore + 2000.0
-                                )
-                            }
-                    }
-
-                    val archiveQuery = if (isHardMode) {
-                        "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\" OR \"mario salieri\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\" AND -subject:twink"
+                    val combinedAdult = if (cachedGenreKey == adultTargetKey && cachedGenreFullRated.isNotEmpty()) {
+                        cachedGenreFullRated
                     } else {
-                        "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\""
-                    }
+                        if (_genreMovies.value.isEmpty()) {
+                            _isGenreLoading.value = true
+                        }
+                        val sbAdultRated = withContext(Dispatchers.Default) {
+                            getOrBuildCatalogSnapshot().adultMovies
+                                .filter { item ->
+                                    if (isHardMode) !isSoftAdultItem(item) else isSoftAdultItem(item)
+                                }
+                                .sortedWith(
+                                    compareByDescending<SupabaseCatalogItem> { it.rating }
+                                        .thenByDescending { it.popularityScore }
+                                )
+                                .map { item ->
+                                    RatedMovie(
+                                        movie = item.toArchiveMovie(),
+                                        rating = if (item.rating > 0.0) String.format("%.1f", item.rating) else "",
+                                        relevanceScore = item.popularityScore + 2000.0
+                                    )
+                                }
+                        }
 
-                    val archiveAdult = fetchFromArchiveFallback(
-                        query = archiveQuery,
-                        rows = 80,
-                        page = page,
-                        excludeAdult = false,
-                        isAdultCategory = true
-                    ).filter { rm ->
-                        val blob = "${rm.movie.title} ${rm.movie.identifier}".lowercase()
-                        val looksSoft = softEroticKeywords.any { blob.contains(it) }
-                        val looksHard = hardcoreXxxKeywords.any { blob.contains(it) }
-                        if (isHardMode) !looksSoft else (looksSoft || !looksHard)
-                    }
+                        val archiveQuery = if (isHardMode) {
+                            "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\" OR \"mario salieri\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\" AND -subject:twink"
+                        } else {
+                            "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\""
+                        }
 
-                    val combinedAdult = (if (page == 1) sbAdultRated + archiveAdult else archiveAdult)
-                        .distinctBy { it.movie.identifier }
-                        .distinctBy { yearParenRegex.replace(it.movie.title.lowercase(), "").trim() }
+                        val archiveAdult = fetchFromArchiveFallback(
+                            query = archiveQuery,
+                            rows = 80,
+                            page = 1,
+                            excludeAdult = false,
+                            isAdultCategory = true
+                        ).filter { rm ->
+                            val blob = "${rm.movie.title} ${rm.movie.identifier}".lowercase()
+                            if (nonMainstreamRegionalRegex.containsMatchIn(blob)) return@filter false
+                            val looksSoft = softEroticKeywords.any { blob.contains(it) }
+                            val looksHard = hardcoreXxxKeywords.any { blob.contains(it) }
+                            if (isHardMode) !looksSoft else (looksSoft || !looksHard)
+                        }
+
+                        val merged = (sbAdultRated + archiveAdult)
+                            .distinctBy { it.movie.identifier }
+                            .distinctBy { yearParenRegex.replace(it.movie.title.lowercase(), "").trim() }
+
+                        if (merged.isNotEmpty()) {
+                            cachedGenreKey = adultTargetKey
+                            cachedGenreFullRated = merged
+                        }
+                        merged
+                    }
 
                     val total = combinedAdult.size
                     val pages = ceil(total.toDouble() / pageSize.toDouble()).toInt().coerceAtLeast(1)
@@ -1534,7 +1546,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     _currentGenrePage.value = safePage
                     _genreMovies.value = if (total > 0) combinedAdult.subList(fromIdx, toIdx) else emptyList()
                     _totalGenreMoviesCount.value = total
-                    _totalGenrePages.value = if (archiveAdult.size >= pageSize) maxOf(pages, page + 1) else pages
+                    _totalGenrePages.value = pages
 
                     if (combinedAdult.isNotEmpty()) {
                         unlockedAdultMovies = combinedAdult.map { it.movie }.take(20)
