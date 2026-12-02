@@ -1,0 +1,927 @@
+import calendar
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import unquote
+
+import requests
+import requests.api
+
+socket.setdefaulttimeout(15)
+
+_ORIG_SESSION_REQUEST = requests.Session.request
+_ORIG_API_REQUEST = requests.api.request
+
+
+def _enforced_timeout_request(self, method, url, *args, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
+    return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+
+
+def _enforced_api_request(method, url, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4)
+    return _ORIG_API_REQUEST(method, url, **kwargs)
+
+
+requests.Session.request = _enforced_timeout_request
+requests.api.request = _enforced_api_request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import sync_common as sc
+from sync_common import (
+    PRO_WRESTLING_AND_PPV_RE,
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
+    TMDB_API_KEY,
+    TMDB_BASE,
+    TMDB_IMG_BACKDROP,
+    TMDB_IMG_POSTER,
+    clean_filename_to_title,
+    compute_hollywood_popularity_score,
+    compute_true_quality_score,
+    contains_blocked_regional_or_arabic,
+    contains_hentai_or_adult,
+    determine_primary_genres,
+    extract_year_from_text,
+    fetch_existing_catalog_state,
+    get_archive_item_details,
+    get_tmdb_movie_details,
+    has_multiple_tmdb_versions,
+    has_sequel_number_mismatch,
+    is_allowed_mainstream_production,
+    is_foreign_dub_without_english,
+    is_future_release,
+    normalize_for_exact_title_compare,
+    pick_best_mp4_alternative,
+    pick_best_video_file,
+    sanitize_tmdb_rating,
+    supabase_deactivate_archive_id,
+    supabase_upsert,
+    validate_movie_match,
+    verify_stream_url_playable,
+)
+
+mem_lock = threading.RLock()
+
+
+def _create_fresh_http_session():
+    sess = requests.Session()
+    adp = requests.adapters.HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=0)
+    sess.mount("https://", adp)
+    sess.mount("http://", adp)
+    if hasattr(sc, "session"):
+        sc.session = sess
+    return sess
+
+
+_HTTP_SESSION = _create_fresh_http_session()
+
+MAX_MINE_DURATION_SECONDS = 25 * 60
+TARGET_CANDIDATES_PER_RUN = 500
+MAX_PAGES_PER_SLICE = 5
+MIN_MOVIE_YEAR = 1970
+MAX_MOVIE_YEAR = 2026
+ABSOLUTE_MIN_CLASSIC_YEAR = 1920
+MIN_HD_FILE_SIZE_MB = 450
+MAX_HD_FILE_SIZE_MB = 15000
+MAX_FILES_PER_MULTI_ITEM = 20
+MIN_ITEM_SIZE_BYTES = 550_000_000
+MAX_VERSIONS_PER_MOVIE = 3
+CHECKPOINT_ARCHIVE_ID = "checkpoint:disguised_video_miner_v1"
+
+RESTRICTED_REGIONAL_LANGS = {"ja", "ko", "zh", "cn", "th", "vi", "el", "tr", "he", "iw"}
+MIN_RESTRICTED_LANG_TMDB_RATING = 7.6
+MIN_RESTRICTED_LANG_TMDB_POPULARITY = 12.0
+
+ARCHIVE_HEALTH_PROBES = [
+    "https://archive.org/advancedsearch.php?q=identifier:prelinger&fl[]=identifier&rows=1&output=json",
+    "https://archive.org/metadata/night_of_the_living_dead",
+    "https://archive.org/metadata/his_girl_friday",
+]
+
+IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
+EPISODE_MARKER_RE = re.compile(
+    r"(?i)(?:\b\d{1,2}x(?!264\b|265\b|480\b|540\b|576\b|720\b|1080\b)\d{2,3}\b|\bs\d{1,2}e\d{1,3}\b|\bseason\s*\d+\b|\bepisode\s*\d+\b)"
+)
+PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
+PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*1\b")
+DOCTOR_WHO_RE = re.compile(r"(?i)\b(?:doctor|doktor)[\s._-]*who\b")
+
+BLOCKED_LGBT_RE = re.compile(
+    r"(?i)(?:\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\w*|homosexual\w*|queer|lgbt\w*|"
+    r"all[\s._-]*male|male[\s._-]*gay|men[\s._-]*on[\s._-]*men|man[\s._-]*on[\s._-]*man|"
+    r"boy[\s._-]*love|yaoi|bara|twinks?|bareback\w*|pat[\s._-]*rocco|mondo[\s._-]*rocco|"
+    r"bruce[\s._-]*labruce|tom[\s._-]*of[\s._-]*finland|bel[\s._-]*ami|corbin[\s._-]*fisher|"
+    r"sean[\s._-]*cody|cockyboys|lucas[\s._-]*entertainment|falcon[\s._-]*studios|"
+    r"titan[\s._-]*men|raging[\s._-]*stallion|kristen[\s._-]*bjorn|cazzo[\s._-]*film|istospoln\w*|"
+    r"todd[\s._-]*verow|bare_whore24)\b)"
+)
+
+BLOCKED_NON_MOVIE_COMPILATION_RE = re.compile(
+    r"(?i)(?:\b(?:computer\s+animation\s+(?:showcase|classics|celebration|magic)|"
+    r"computer\s+(?:visions|magic|dreams)|mind'?s\s+eye\b.*(?:computer|animation)|"
+    r"animation\s+(?:showcase|festival|anthology|compilation|demo|reel)|"
+    r"siggraph|demoreel|demo[\s._-]*reel|vhs[\s._-]*rip\s+compilation)\b)"
+)
+
+JUNK_NOISE_RE = re.compile(
+    r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
+    r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|olympic|championship|"
+    r"tournament|sermon|church|prayer|lecture|course|podcast|vlog|karaoke|"
+    r"clipchamp|legendary[\s._-]+entrance|opening[\s._-]+scene|ending[\s._-]+scene|fight[\s._-]+scene|best[\s._-]+scenes?|movie[\s._-]+clip|"
+    r"thomas[\s._-]*(?:&|and)[\s._-]*friends|the[\s._-]+wiggles|sesame[\s._-]+street|elmo'?s[\s._-]+potty[\s._-]+time|"
+    r"tv[\s._-]+burp|benny[\s._-]+hill|smeg[\s._-]+outs|smeg[\s._-]+ups|outtakes|gag[\s._-]+reel|"
+    r"wrestling|stardom|tjpw|seadlinnng|oz\s+academy|marvelous\s+10th|"
+    r"formula\s*1|grand\s+prix|motogp|nascar|super\s+bowl|world\s+cup|uefa|fifa|highlights|full\s+race|full\s+match|"
+    r"openpublica|civicclerk|swagit|granicus|legistar|council|meeting|hearing|ucberkeley|itunesu|webcast)\b|"
+    r"дискуссионный\s+клуб|телепередача|выпуск|прямой\s+эфир|"
+    r"tour\s+de\s+france|giro\s+d['\s]?italia|making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
+)
+
+GENERIC_STEM_RE = re.compile(
+    r"(?i)^(?:img|vid|mov|dsc|dcim|title|dvd[\s._-]*video|video|screen[\s._-]*recording|"
+    r"snapsave|rumble|original|m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|"
+    r"[0-9a-f]{12,}|[a-z0-9]{10,}|movie|film|output|final|encode|document|doc|pdf|scan|backup|archive)$"
+)
+
+EXPLICIT_DUB_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:lat|latino|castellano|doblado|espanol|español|audio[\s._-]*esp|"
+    r"peliculasbluray|cinecalidad|gnula|repelis|cuevana|wawacity|zone[\s._-]*telechargement|torrent9|cpasbien|"
+    r"dublado|vff|vfq|truefrench|italian[\s._-]*dub|german[\s._-]*dub|russian[\s._-]*dub|"
+    r"hindi[\s._-]*dub|lektor|pldub|dubbed)(?:$|[\s._)\]-])"
+)
+FOREIGN_TAG_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:esp|spa|spanish|french|fra|fre|italian|ita|german|ger|deu|deutsch|"
+    r"russian|rus|portuguese|por|pt[\s._-]*br|hindi|hin|tamil|telugu|turkish|tur|arabic|ara|"
+    r"polish|pol|pl|dutch|nld|swedish|swe|korean|kor|japanese|jap|jpn|chinese|chi|mandarin|cantonese)(?:$|[\s._)\]-])"
+)
+ENGLISH_OR_DUAL_RE = re.compile(
+    r"(?i)(?:^|[\s._(\[-])(?:eng|english|dual|dual[\s._-]*audio|multi|multi[\s._-]*audio|vostfr|ensub|ensubbed|subbed|subs|subtitles|altyaz[ıi])(?:$|[\s._)\]-])"
+)
+
+NARRATIVE_GENRE_IDS = {28, 12, 16, 35, 80, 18, 10751, 14, 36, 27, 9648, 10749, 878, 10770, 53, 10752, 37}
+_REJECTED_BUFFER = []
+
+
+def verify_archive_org_healthy():
+    ok = 0
+    for url in ARCHIVE_HEALTH_PROBES:
+        try:
+            r = _HTTP_SESSION.get(url, headers={"User-Agent": "MediaStudioHealthCheck/1.0"}, timeout=(4, 6))
+            if r.status_code == 200 and len(r.text or "") > 20:
+                ok += 1
+        except Exception:
+            pass
+    print(f"  [ARCHIVE.ORG HEALTH CHECK] Uspješnih probnih upita: {ok}/{len(ARCHIVE_HEALTH_PROBES)}", flush=True)
+    return ok >= 2
+
+
+def is_pre_1970_cinema_classic_or_blockbuster(details):
+    if not details:
+        return False
+    vote_avg = float(details.get("vote_average") or 0.0)
+    vote_cnt = int(details.get("vote_count") or 0)
+    popularity = float(details.get("popularity") or 0.0)
+    if vote_avg >= 7.3 and vote_cnt >= 250:
+        return True
+    if vote_avg >= 6.8 and vote_cnt >= 900:
+        return True
+    if vote_cnt >= 1800 or (popularity >= 22.0 and vote_cnt >= 200):
+        return True
+    return False
+
+
+def is_allowed_east_asian_movie(details):
+    orig_lang = (details.get("original_language") or "").lower()
+    if orig_lang in RESTRICTED_REGIONAL_LANGS:
+        vote_avg = float(details.get("vote_average") or 0.0)
+        tmdb_pop = float(details.get("popularity") or 0.0)
+        if vote_avg < MIN_RESTRICTED_LANG_TMDB_RATING or tmdb_pop < MIN_RESTRICTED_LANG_TMDB_POPULARITY:
+            return False
+    return True
+
+
+def has_non_original_dub_audio(ident, filename, orig_lang):
+    if is_foreign_dub_without_english({}, ident, filename, orig_lang):
+        return True
+    fn_clean = unquote(str(filename or ""))
+    combined = f"{ident} {fn_clean}"
+    lang_norm = (orig_lang or "").lower()
+
+    if EXPLICIT_DUB_RE.search(combined) and not re.search(r"(?i)\b(?:dual|multi)\b", combined):
+        return True
+
+    if lang_norm == "en":
+        if FOREIGN_TAG_RE.search(combined) and not ENGLISH_OR_DUAL_RE.search(combined):
+            return True
+    elif lang_norm:
+        if re.search(
+            r"(?i)\b(?:dub|dubbed|eng[\s._-]*dub|english[\s._-]*dub|lat|latino|castellano|doblado|dublado|lektor)\b",
+            combined,
+        ) and not re.search(r"(?i)\b(?:dual|multi)\b", combined):
+            return True
+    return False
+
+
+def direct_json_get(url, params=None, timeout=(3, 6)):
+    try:
+        r = _HTTP_SESSION.get(
+            url,
+            params=params,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=timeout,
+        )
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+
+def load_checkpoint():
+    try:
+        r = _HTTP_SESSION.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            params={"select": "description_hr", "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}", "limit": 1},
+            headers={
+                "apikey": SUPABASE_SERVICE_KEY,
+                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+            },
+            timeout=(5, 20),
+        )
+        if r.status_code == 200:
+            rows = r.json() or []
+            if rows and rows[0].get("description_hr"):
+                return json.loads(rows[0]["description_hr"])
+    except Exception:
+        pass
+    return {"slice_pages": {}}
+
+
+def save_checkpoint(state):
+    try:
+        supabase_upsert(
+            "catalog_items",
+            [{
+                "archive_id": CHECKPOINT_ARCHIVE_ID,
+                "tmdb_id": 0,
+                "title": "Disguised Video Miner Checkpoint v1",
+                "media_type": "movie",
+                "genres": [],
+                "release_year": 0,
+                "rating": 0.0,
+                "popularity_score": -9999.0,
+                "description_hr": json.dumps(state, ensure_ascii=False),
+                "poster_url": "",
+                "backdrop_url": "",
+                "stream_url": "",
+                "is_featured": False,
+                "is_valid": False,
+                "tmdb_runtime": 0,
+                "archive_runtime": 0,
+            }],
+            "archive_id",
+        )
+    except Exception:
+        pass
+
+
+def flush_rejected(force=False):
+    batch = []
+    with mem_lock:
+        if len(_REJECTED_BUFFER) >= 80 or (force and _REJECTED_BUFFER):
+            batch = list(_REJECTED_BUFFER)
+            _REJECTED_BUFFER.clear()
+    if batch:
+        try:
+            supabase_upsert("catalog_items", batch, "archive_id")
+        except Exception:
+            pass
+
+
+def mark_rejected(ident, title, year, existing_archive_ids):
+    if not ident or ident.startswith("http"):
+        return
+    with mem_lock:
+        if ident in existing_archive_ids:
+            return
+        existing_archive_ids.add(ident)
+        _REJECTED_BUFFER.append({
+            "archive_id": ident,
+            "tmdb_id": 0,
+            "title": str(title or ident)[:180],
+            "media_type": "movie",
+            "genres": [],
+            "release_year": int(year or 0),
+            "rating": 0.0,
+            "popularity_score": -1000.0,
+            "description_hr": "",
+            "poster_url": "",
+            "backdrop_url": "",
+            "stream_url": "",
+            "is_featured": False,
+            "is_valid": False,
+            "tmdb_runtime": 0,
+            "archive_runtime": 0,
+        })
+    flush_rejected(force=False)
+
+
+def lookup_tmdb_by_imdb_id(imdb_id):
+    if not imdb_id:
+        return None
+    res = direct_json_get(
+        f"{TMDB_BASE}/find/{imdb_id.lower()}",
+        params={"api_key": TMDB_API_KEY, "external_source": "imdb_id", "language": "en-US"},
+    )
+    hits = (res or {}).get("movie_results") or []
+    for h in hits:
+        if not h.get("adult") and not is_future_release(h.get("release_date") or ""):
+            return h
+    return None
+
+
+def search_tmdb_strict_by_filename(title_candidates, parsed_y):
+    cand_norms = {normalize_for_exact_title_compare(c) for c in title_candidates if c}
+    cand_norms.discard("")
+    if not cand_norms:
+        return None
+
+    for q in title_candidates[:3]:
+        params = {
+            "api_key": TMDB_API_KEY,
+            "query": q,
+            "language": "en-US",
+            "include_adult": "false",
+        }
+        if parsed_y > 0:
+            params["year"] = parsed_y
+        data = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
+        results = (data or {}).get("results") or []
+        if not results and parsed_y > 0:
+            params.pop("year", None)
+            data = direct_json_get(f"{TMDB_BASE}/search/movie", params=params)
+            results = (data or {}).get("results") or []
+
+        best = None
+        best_score = None
+        for hit in results[:8]:
+            if hit.get("adult") or is_future_release(hit.get("release_date") or ""):
+                continue
+            h_orig = hit.get("original_title") or ""
+            h_hr = hit.get("title") or ""
+            if has_sequel_number_mismatch([h_orig, h_hr], *title_candidates):
+                continue
+            hy = extract_year_from_text(hit.get("release_date") or "")
+            if parsed_y > 0 and hy > 0 and abs(hy - parsed_y) > 2:
+                continue
+            n1 = normalize_for_exact_title_compare(h_orig)
+            n2 = normalize_for_exact_title_compare(h_hr)
+            if n1 not in cand_norms and n2 not in cand_norms:
+                continue
+            votes = int(hit.get("vote_count") or 0)
+            if votes < 20:
+                continue
+            ydiff = abs(hy - parsed_y) if (parsed_y > 0 and hy > 0) else 1
+            score = (-ydiff, votes, float(hit.get("popularity") or 0.0))
+            if best_score is None or score > best_score:
+                best_score = score
+                best = hit
+        if best is not None:
+            return best
+    return None
+
+
+def extract_strict_file_candidates(video_obj):
+    """Izvlači naslov, godinu i IMDb ID ISKLJUČIVO iz stvarnog imena video datoteke (ignorira lažni opis itema)."""
+    fn = unquote(str(video_obj.get("filename") or ""))
+    imdb_match = IMDB_ID_RE.search(fn)
+    imdb_id = imdb_match.group(1).lower() if imdb_match else ""
+
+    title_candidates = []
+    detected_year = 0
+
+    parts = [p for p in fn.split("/") if p]
+    for part in reversed(parts):
+        stem = os.path.splitext(part)[0]
+        if GENERIC_STEM_RE.match(stem.strip()):
+            continue
+        cleaned, y = clean_filename_to_title(stem, fallback_to_stem=False)
+        if cleaned and len(cleaned) >= 3 and not GENERIC_STEM_RE.match(cleaned):
+            if cleaned.lower() not in {t.lower() for t in title_candidates}:
+                title_candidates.append(cleaned)
+            if not detected_year and y:
+                detected_year = y
+
+    return imdb_id, title_candidates, detected_year
+
+
+def choose_streamable_video_file(videos):
+    valid_sized = [v for v in videos if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB]
+    if not valid_sized:
+        return None
+    mp4_vids = [v for v in valid_sized if str(v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
+    if mp4_vids:
+        best_mp4 = pick_best_video_file(mp4_vids)
+        if best_mp4:
+            return best_mp4
+    return pick_best_video_file(valid_sized)
+
+
+def group_multi_movie_files(videos):
+    valid_sized = [
+        v for v in videos
+        if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB
+        and not JUNK_NOISE_RE.search(v.get("filename") or "")
+        and not PART2_ONLY_RE.search(v.get("filename") or "")
+    ]
+    groups = {}
+    for v in valid_sized:
+        fn = unquote(str(v.get("filename") or ""))
+        base = os.path.basename(fn)
+        stem = os.path.splitext(base)[0]
+        cleaned, y = clean_filename_to_title(stem, fallback_to_stem=False)
+        if not cleaned or len(cleaned) < 3 or GENERIC_STEM_RE.match(cleaned):
+            continue
+        norm = normalize_for_exact_title_compare(cleaned)
+        if not norm:
+            continue
+        groups.setdefault((norm, y), []).append(v)
+
+    selected = []
+    for key, grp in list(groups.items())[:MAX_FILES_PER_MULTI_ITEM]:
+        best = choose_streamable_video_file(grp)
+        if best:
+            selected.append((best, grp))
+    return selected
+
+
+DISGUISED_SEARCH_SLICES = [
+    (
+        "texts_large_video",
+        f'mediatype:texts AND format:("MPEG4" OR "Matroska" OR "h.264") '
+        f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 25000000000] '
+        f'AND NOT access-restricted-item:true '
+        f'AND -identifier:openpublica* AND -identifier:legistar* AND -identifier:granicus* AND -identifier:swagit*',
+    ),
+    (
+        "software_data_large_video",
+        f'mediatype:(software OR opensource OR web) AND format:("MPEG4" OR "Matroska" OR "h.264") '
+        f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 25000000000] '
+        f'AND NOT access-restricted-item:true '
+        f'AND -identifier:openpublica* AND -identifier:legistar* AND -identifier:granicus* AND -identifier:swagit*',
+    ),
+    (
+        "data_non_collection_large_video",
+        f'mediatype:data AND format:("MPEG4" OR "Matroska" OR "h.264") '
+        f'AND item_size:[700000000 TO 25000000000] '
+        f'AND NOT access-restricted-item:true '
+        f'AND -identifier:openpublica* AND -identifier:legistar* AND -identifier:granicus* AND -identifier:swagit* '
+        f'AND -subject:government AND -subject:council AND -subject:news',
+    ),
+]
+
+
+def mine_disguised_videos():
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
+    print(
+        "=== [DISGUISED VIDEO MINER v1] Lov na skrivene HD filmove u mediatype:(texts/software/opensource/web/data) ===",
+        flush=True,
+    )
+
+    if not verify_archive_org_healthy():
+        print(
+            "  ⚠ [SIGURNOSNI PREKID] Archive.org je trenutno nedostupan ili usporen. Prekidam lov.",
+            flush=True,
+        )
+        return
+
+    existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
+    existing_archive_ids.add(CHECKPOINT_ARCHIVE_ID)
+
+    tmdb_versions = {}
+    existing_stream_urls = set()
+    for r in all_movie_rows:
+        s_url = str(r.get("stream_url") or "")
+        if s_url:
+            existing_stream_urls.add(s_url)
+        if not r.get("is_valid", True):
+            continue
+        mid = int(r.get("tmdb_id") or 0)
+        if mid > 0:
+            arch_id = str(r.get("archive_id") or "")
+            fn_guess = unquote(s_url.split("/")[-1]) if "/" in s_url else arch_id
+            q_est = compute_true_quality_score(fn_guess)
+            pop_val = float(r.get("popularity_score") or 0.0)
+            tmdb_versions.setdefault(mid, []).append({
+                "archive_id": arch_id,
+                "quality_score": q_est,
+                "pop_score": pop_val,
+            })
+
+    for mid in tmdb_versions:
+        tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
+
+    ckpt = load_checkpoint()
+    slice_pages = ckpt.get("slice_pages") or {}
+    candidate_docs = {}
+
+    print("1/2 Prikupljanje velikih video zapisa skrivenih izvan 'movies' kategorije...", flush=True)
+    for slice_name, q in DISGUISED_SEARCH_SLICES:
+        if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 480:
+            break
+        start_pg = int(slice_pages.get(slice_name) or 1)
+        cur_pg = start_pg
+        total_found = 0
+        before_cnt = len(candidate_docs)
+
+        for pg in range(start_pg, start_pg + MAX_PAGES_PER_SLICE):
+            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 480:
+                break
+            data = direct_json_get(
+                "https://archive.org/advancedsearch.php",
+                params={
+                    "q": q,
+                    "fl[]": ["identifier", "title", "mediatype", "downloads", "uploader"],
+                    "sort[]": "downloads desc",
+                    "rows": 100,
+                    "page": pg,
+                    "output": "json",
+                },
+            )
+            if not data:
+                break
+            resp = data.get("response") or {}
+            total_found = int(resp.get("numFound") or 0)
+            docs = resp.get("docs") or []
+            cur_pg = pg + 1
+            if not docs:
+                cur_pg = 1
+                break
+
+            for doc in docs:
+                ident = (doc.get("identifier") or "").strip()
+                if not ident or ident in existing_archive_ids or ident in candidate_docs:
+                    continue
+                if ident.lower().startswith(("youtube-", "yt-", "openpublica-", "legistar-", "granicus-", "swagit-")):
+                    continue
+                if JUNK_NOISE_RE.search(ident) or BLOCKED_LGBT_RE.search(ident):
+                    mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
+                    continue
+                doc["_slice"] = slice_name
+                candidate_docs[ident] = doc
+
+            if pg * 100 >= total_found or pg >= 100:
+                cur_pg = 1
+                break
+
+        slice_pages[slice_name] = cur_pg
+        print(
+            f"  · Sloj '{slice_name}' (str. {start_pg}->{max(start_pg, cur_pg - 1)} / ukupno {total_found}): "
+            f"+{len(candidate_docs) - before_cnt} kandidata.",
+            flush=True,
+        )
+
+    cand_list = sorted(
+        candidate_docs.values(),
+        key=lambda d: float(d.get("downloads") or 0),
+        reverse=True,
+    )
+    print(f"2/2 Dubinska inspekcija stvarnih datoteka u {len(cand_list)} skrivenih kandidata...", flush=True)
+
+    added_count = [0]
+    upgraded_count = [0]
+
+    def process_file(ident, doc, arch_md, raw_title, best, sibling_videos, is_multi_package):
+        if time.monotonic() > deadline_ts:
+            return False
+        if not best or float(best.get("size_mb") or 0) > MAX_HD_FILE_SIZE_MB:
+            return False
+        if best["stream_url"] in existing_stream_urls:
+            return False
+        fn = best["filename"]
+        if JUNK_NOISE_RE.search(fn) or DOCTOR_WHO_RE.search(fn) or BLOCKED_LGBT_RE.search(fn) or BLOCKED_NON_MOVIE_COMPILATION_RE.search(fn):
+            return False
+
+        # Stroga ekstrakcija ISKLJUČIVO iz imena video filea (ignorira lažni opis itema)
+        imdb_id, title_candidates, parsed_y = extract_strict_file_candidates(best)
+        if not imdb_id and not title_candidates:
+            return False
+
+        chosen_hit = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
+        match_via = f"IMDb:{imdb_id}" if chosen_hit else "STRICT-FILE/TMDB"
+        if chosen_hit is None and title_candidates:
+            chosen_hit = search_tmdb_strict_by_filename(title_candidates, parsed_y)
+        if chosen_hit is None:
+            return False
+
+        mid = int(chosen_hit["id"])
+        save_archive_id = f"{ident},tmdb-{mid}" if (is_multi_package or ident in existing_archive_ids) else ident
+
+        with mem_lock:
+            if save_archive_id in existing_archive_ids:
+                return False
+
+        is_mp4_only = fn.lower().endswith((".mp4", ".m4v"))
+        arch_rt = int(best.get("duration_mins") or 0)
+        q_score = best.get("quality_score") or compute_true_quality_score(
+            fn,
+            best.get("size_mb", 0),
+            arch_rt,
+            best.get("width", 0),
+            best.get("height", 0),
+            best.get("is_derivative", False),
+        )
+
+        with mem_lock:
+            existing_vers = tmdb_versions.get(mid, [])
+            if len(existing_vers) >= MAX_VERSIONS_PER_MOVIE and q_score <= existing_vers[-1]["quality_score"]:
+                return False
+
+        details = get_tmdb_movie_details(mid)
+        if not details or not details.get("poster_path"):
+            return False
+
+        title_blob = f"{details.get('orig_title') or ''} {details.get('hr_title') or ''} {details.get('overview_hr') or ''}"
+        if (
+            DOCTOR_WHO_RE.search(title_blob)
+            or BLOCKED_LGBT_RE.search(title_blob)
+            or BLOCKED_NON_MOVIE_COMPILATION_RE.search(title_blob)
+            or PRO_WRESTLING_AND_PPV_RE.search(title_blob)
+            or contains_hentai_or_adult(ident, f"{fn} {title_blob}")
+            or contains_blocked_regional_or_arabic(ident, f"{fn} {title_blob}")
+        ):
+            return False
+
+        if not is_allowed_mainstream_production(details):
+            return False
+        if not is_allowed_east_asian_movie(details):
+            return False
+
+        g_ids_set = set(details.get("genre_ids") or [])
+        if 99 in g_ids_set and not (g_ids_set & (NARRATIVE_GENRE_IDS - {10770})):
+            return False
+
+        rel_year = extract_year_from_text(details.get("release_date") or "") or parsed_y
+        if 0 < rel_year < MIN_MOVIE_YEAR:
+            if rel_year < ABSOLUTE_MIN_CLASSIC_YEAR or not is_pre_1970_cinema_classic_or_blockbuster(details):
+                return False
+
+        tmdb_rt = int(details.get("runtime") or 0)
+        size_mb_val = float(best.get("size_mb") or 0)
+        if tmdb_rt >= 65 and arch_rt > 0:
+            if not (int(tmdb_rt * 0.72) <= arch_rt <= int(tmdb_rt * 1.30)):
+                return False
+        elif tmdb_rt >= 75 and arch_rt == 0:
+            if size_mb_val < 650.0:
+                return False
+        elif 0 < arch_rt < 48:
+            return False
+
+        expected_titles = list({details["orig_title"], details["hr_title"], details.get("en_title", "")} | set(title_candidates))
+        if not imdb_id:
+            if has_sequel_number_mismatch(expected_titles, fn, ""):
+                return False
+            # Prosljeđujemo prazan arch_md jer je opis itema namjerno maskiran (npr. PDF/doc)!
+            ok, _ = validate_movie_match(
+                ident,
+                {},
+                arch_rt,
+                details,
+                expected_titles,
+                rel_year,
+                require_credits=has_multiple_tmdb_versions(details["orig_title"]),
+                chosen_filename=fn,
+                chosen_size_mb=best["size_mb"],
+            )
+            if not ok:
+                return False
+
+        if has_non_original_dub_audio(ident, fn, details.get("original_language", "")):
+            return False
+
+        if not verify_stream_url_playable(best["stream_url"]):
+            return False
+
+        pop_score = compute_hollywood_popularity_score(details, rel_year, q_score)
+        norm_t = normalize_for_exact_title_compare(details["hr_title"])
+        ty_key = (norm_t, rel_year)
+        replaced_arch_id = None
+
+        with mem_lock:
+            if save_archive_id in existing_archive_ids or best["stream_url"] in existing_stream_urls:
+                return False
+            existing_vers = tmdb_versions.setdefault(mid, [])
+            if not existing_vers and norm_t and ty_key in seen_title_years:
+                return False
+            if len(existing_vers) >= MAX_VERSIONS_PER_MOVIE:
+                weakest = existing_vers[-1]
+                if q_score <= weakest["quality_score"]:
+                    return False
+                replaced_arch_id = weakest["archive_id"]
+                existing_vers.pop()
+
+            existing_archive_ids.add(save_archive_id)
+            existing_stream_urls.add(best["stream_url"])
+            seen_tmdb_ids.add(mid)
+            existing_vers.append({
+                "archive_id": save_archive_id,
+                "quality_score": q_score,
+                "pop_score": pop_score,
+            })
+            existing_vers.sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
+            if norm_t:
+                seen_title_years.add(ty_key)
+
+        if replaced_arch_id:
+            supabase_deactivate_archive_id(replaced_arch_id)
+
+        genres = determine_primary_genres(
+            details["genre_ids"],
+            details["companies"],
+            details["orig_title"],
+            details["hr_title"],
+            details["overview_hr"],
+            None,
+            orig_lang=details.get("original_language", ""),
+            countries=details.get("countries"),
+            rel_year=rel_year,
+            vote_average=details.get("vote_average", 0.0),
+            has_backdrop=bool(details.get("backdrop_path")),
+        )[:3]
+
+        rows = [{
+            "archive_id": save_archive_id,
+            "tmdb_id": mid,
+            "title": details["hr_title"],
+            "media_type": "movie",
+            "genres": genres,
+            "release_year": rel_year,
+            "rating": sanitize_tmdb_rating(details),
+            "popularity_score": pop_score,
+            "description_hr": details["overview_hr"],
+            "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+            "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+            "stream_url": best["stream_url"],
+            "is_featured": details["vote_average"] >= 7.8 and 16 not in details["genre_ids"],
+            "is_valid": True,
+            "tmdb_runtime": tmdb_rt,
+            "archive_runtime": arch_rt,
+        }]
+
+        if not is_mp4_only:
+            with mem_lock:
+                can_add_fb = len(tmdb_versions.get(mid, [])) < MAX_VERSIONS_PER_MOVIE
+            if can_add_fb:
+                mp4_alt = pick_best_mp4_alternative(sibling_videos, exclude_url=best["stream_url"])
+                if mp4_alt and mp4_alt.get("stream_url") and f"{save_archive_id},mp4" not in existing_archive_ids:
+                    alt_q = mp4_alt.get("quality_score") or max(10, q_score - 5)
+                    alt_pop = compute_hollywood_popularity_score(details, rel_year, alt_q)
+                    with mem_lock:
+                        existing_archive_ids.add(f"{save_archive_id},mp4")
+                        existing_stream_urls.add(mp4_alt["stream_url"])
+                        tmdb_versions[mid].append({
+                            "archive_id": f"{save_archive_id},mp4",
+                            "quality_score": alt_q,
+                            "pop_score": alt_pop,
+                        })
+                        tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
+                    rows.append({
+                        "archive_id": f"{save_archive_id},mp4",
+                        "tmdb_id": mid,
+                        "title": details["hr_title"],
+                        "media_type": "movie",
+                        "genres": genres,
+                        "release_year": rel_year,
+                        "rating": sanitize_tmdb_rating(details),
+                        "popularity_score": alt_pop,
+                        "description_hr": details["overview_hr"],
+                        "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+                        "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+                        "stream_url": mp4_alt["stream_url"],
+                        "is_featured": False,
+                        "is_valid": True,
+                        "tmdb_runtime": tmdb_rt,
+                        "archive_runtime": mp4_alt.get("duration_mins") or arch_rt,
+                    })
+
+        supabase_upsert("catalog_items", rows, "archive_id")
+        with mem_lock:
+            if replaced_arch_id:
+                upgraded_count[0] += 1
+            else:
+                added_count[0] += 1
+        mtype_orig = doc.get("mediatype") or "unknown"
+        print(
+            f"  + [ULOV IZ '{mtype_orig}' | {int(best['size_mb'])}MB | Q:{q_score} | {match_via}] "
+            f"{details['hr_title']} ({rel_year}) [{os.path.basename(fn)}] -> {', '.join(genres)}",
+            flush=True,
+        )
+        return True
+
+    def inspect_doc(doc):
+        if time.monotonic() > deadline_ts:
+            return
+        ident = doc.get("identifier") or ""
+        raw_title = doc.get("title") or ident
+        if isinstance(raw_title, list):
+            raw_title = raw_title[0]
+
+        videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
+        if not videos:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
+        if ep_hits >= 2:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        grouped = group_multi_movie_files(videos)
+        if not grouped:
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        if len(grouped) >= 2:
+            saved_any = False
+            for best_vid, sibling_grp in grouped:
+                if time.monotonic() > deadline_ts:
+                    break
+                if process_file(ident, doc, arch_md, raw_title, best_vid, sibling_grp, is_multi_package=True):
+                    saved_any = True
+            if not saved_any:
+                mark_rejected(ident, raw_title, 0, existing_archive_ids)
+            return
+
+        part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
+        if part1_videos:
+            best = choose_streamable_video_file(part1_videos)
+        else:
+            non_part2 = [v for v in videos if not PART2_ONLY_RE.search(v.get("filename") or "")]
+            if not non_part2:
+                mark_rejected(ident, raw_title, 0, existing_archive_ids)
+                return
+            best = choose_streamable_video_file(non_part2)
+
+        if not process_file(ident, doc, arch_md, raw_title, best, videos, is_multi_package=False):
+            mark_rejected(ident, raw_title, 0, existing_archive_ids)
+
+    pool = ThreadPoolExecutor(max_workers=12)
+    try:
+        for start_i in range(0, len(cand_list), 24):
+            if time.monotonic() > deadline_ts - 30:
+                break
+            chunk = cand_list[start_i:start_i + 24]
+            futs = [pool.submit(inspect_doc, d) for d in chunk]
+            try:
+                for fut in as_completed(futs, timeout=min(40, max(2.0, deadline_ts - time.monotonic()))):
+                    try:
+                        fut.result(timeout=1)
+                    except Exception:
+                        pass
+            except Exception:
+                for f in futs:
+                    f.cancel()
+            flush_rejected(force=True)
+            if (start_i // 24 + 1) % 4 == 0:
+                print(
+                    f"  ... Pregledano {min(start_i + 24, len(cand_list))}/{len(cand_list)} skrivenih kandidata "
+                    f"(ulovljeno novih: {added_count[0]}, nadograđeno: {upgraded_count[0]})...",
+                    flush=True,
+                )
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    flush_rejected(force=True)
+    save_checkpoint({"slice_pages": slice_pages})
+
+    elapsed = (time.monotonic() - start_ts) / 60.0
+    print(
+        f"=== [DISGUISED VIDEO MINER v1] Završeno za {elapsed:.1f} min! "
+        f"Ulovljeno novih filmova: {added_count[0]} | Nadograđeno verzija: {upgraded_count[0]}. ===",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    mine_disguised_videos()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
