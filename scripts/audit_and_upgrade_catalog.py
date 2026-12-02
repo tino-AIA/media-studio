@@ -328,13 +328,16 @@ def audit_and_upgrade_catalog():
         if not rows:
             return True
 
-        # Zaštiti 18+ Soft i 18+ Hard katalog prije bilo kakve TMDB provjere
-        is_adult_catalog_row = any(
-            str(g).lower() in ("18+ soft", "18+ hard", "18+")
+        # Zaštiti 18+ katalog, istaknute klasike (is_featured) i autorske/vremeplov kolekcije
+        is_protected_row = any(
+            bool(r.get("_cur_featured", False))
+            or any(
+                str(g).lower() in ("18+ soft", "18+ hard", "18+", "disney i pixar klasici", "vremeplov")
+                for g in (r.get("genres") or [])
+            )
             for r in rows
-            for g in (r.get("genres") or [])
         )
-        if is_adult_catalog_row:
+        if is_protected_row:
             return True
 
         details = get_tmdb_movie_details(mid)
