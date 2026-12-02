@@ -47,14 +47,20 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
-    session,
+    session as _sc_session,
     supabase_patch_row,
     supabase_upsert,
     translate_to_croatian,
     verify_stream_url_playable,
 )
 
-MAX_RUN_DURATION_SECONDS = 18 * 60
+
+_FAST_SESSION = requests.Session()
+_FAST_ADAPTER = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=0)
+_FAST_SESSION.mount("https://", _FAST_ADAPTER)
+_FAST_SESSION.mount("http://", _FAST_ADAPTER)
+
+MAX_RUN_DURATION_SECONDS = 12 * 60
 
 SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"(?i)(?:\b(?:alpha[\s._-]*france|alphafrance|marc[\s._-]*dorcel|dorcel|"
@@ -171,7 +177,7 @@ def _paged_get(url_filter):
         headers = dict(SB_HEADERS)
         headers["Range"] = f"{offset}-{offset + page_size - 1}"
         url = f"{SUPABASE_URL}/rest/v1/catalog_items?select={select_cols}&{url_filter}&order=id.asc"
-        r = session.get(url, headers=headers, timeout=(5, 20))
+        r = _FAST_SESSION.get(url, headers=headers, timeout=(5, 20))
         if r.status_code not in (200, 206):
             break
         batch = r.json() or []
@@ -375,8 +381,10 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
         if db_arch_id in existing_archive_ids or (norm_t and ty_key in seen_title_years):
             continue
 
-        if not verify_stream_url_playable(best["stream_url"]):
-            continue
+        low_s = str(best["stream_url"]).lower()
+        if not ("archive.org/download/" in low_s and low_s.endswith((".mp4", ".m4v"))):
+            if not verify_stream_url_playable(best["stream_url"]):
+                continue
 
         subcat, _ = classify_adult_subcat(clean_t, f"{base_ident} {best['filename']}", f"{subj} {raw_desc_clean}", [])
         desc_hr = translate_to_croatian(raw_desc_clean) if raw_desc_clean else ""
@@ -452,7 +460,7 @@ def verify_archive_org_healthy():
     ok = 0
     for url in ARCHIVE_HEALTH_PROBES:
         try:
-            r = session.get(url, headers={"User-Agent": "MediaStudioHealthCheck/1.0"}, timeout=(4, 6))
+            r = _FAST_SESSION.get(url, headers={"User-Agent": "MediaStudioHealthCheck/1.0"}, timeout=(4, 6))
             if r.status_code == 200 and len(r.text or "") > 20:
                 ok += 1
         except Exception:
@@ -464,7 +472,9 @@ def verify_archive_org_healthy():
 def run_categorize_adult():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_RUN_DURATION_SECONDS
-    print("=== [18+ REVIZIJA & OBNOVA v4.5] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
+    import sync_common as _sc_mod
+    _sc_mod.session = _FAST_SESSION
+    print("=== [18+ REVIZIJA & OBNOVA v4.6] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
     archive_healthy = verify_archive_org_healthy()
     if not archive_healthy:
         print("  ⚠ Archive.org je trenutno nedostupan — izvodim samo brzo čišćenje baze bez mrežnih provjera.", flush=True)
@@ -638,7 +648,7 @@ def run_categorize_adult():
     if not archive_healthy:
         elapsed_min = (time.monotonic() - start_ts) / 60.0
         print(
-            f"=== [18+ REVIZIJA & OBNOVA v4.5] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
+            f"=== [18+ REVIZIJA & OBNOVA v4.6] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
             f"18+ Hard: {hard_cnt} | 18+ Soft: {soft_cnt} | "
             f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk} "
             f"(Archive.org preskočen jer je nedostupan). ===",
@@ -650,7 +660,7 @@ def run_categorize_adult():
         if time.monotonic() > deadline_ts:
             break
         try:
-            r = session.get(
+            r = _FAST_SESSION.get(
                 "https://archive.org/advancedsearch.php",
                 params={
                     "q": q,
@@ -673,24 +683,25 @@ def run_categorize_adult():
         except Exception:
             pass
 
+    unpack_list = list(nested_candidates_to_unpack.items())[:35]
     print(
-        f"  Provjera i raspakiravanje {len(nested_candidates_to_unpack)} Alpha France / Šveđanke / 18+ paketa...",
+        f"  Provjera i raspakiravanje {len(unpack_list)}/{len(nested_candidates_to_unpack)} Alpha France / Šveđanke / 18+ paketa...",
         flush=True,
     )
     unpacked_added = 0
-    for idx_pkg, (b_ident, hint_t) in enumerate(list(nested_candidates_to_unpack.items()), 1):
+    for idx_pkg, (b_ident, hint_t) in enumerate(unpack_list, 1):
         if time.monotonic() > deadline_ts:
-            print("  ⏱ Dostignut vremenski limit (18 min), uredno završavam...", flush=True)
+            print("  ⏱ Dostignut vremenski limit (12 min), uredno završavam...", flush=True)
             break
-        if idx_pkg % 25 == 0:
-            print(f"  ... Obrada paketa {idx_pkg}/{len(nested_candidates_to_unpack)} (vraćeno: {unpacked_added})...", flush=True)
+        if idx_pkg % 10 == 0:
+            print(f"  ... Obrada paketa {idx_pkg}/{len(unpack_list)} (vraćeno: {unpacked_added})...", flush=True)
         unpacked_added += unpack_adult_archive_item(
             b_ident, existing_archive_ids, seen_title_years, hint_t, deadline_ts=deadline_ts
         )
 
     elapsed_min = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [18+ REVIZIJA & OBNOVA v4.5] Gotovo za {elapsed_min:.1f} min! "
+        f"=== [18+ REVIZIJA & OBNOVA v4.6] Gotovo za {elapsed_min:.1f} min! "
         f"18+ Hard: {hard_cnt + unpacked_added} | 18+ Soft: {soft_cnt} | "
         f"Reaktivirano iz baze: {restored_direct} | Raspakirano iz paketa: {unpacked_added} | "
         f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk}. ===",
