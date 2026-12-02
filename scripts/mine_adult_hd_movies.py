@@ -293,6 +293,12 @@ NOISE_RE = re.compile(
     r"bamse|tchoupi|planet[\s._-]*earth|ucberkeley|itunesu|webcast|round[\s._-]*table|reggae|chillout|"
     r"numismastic|numismatic|allmychildren|ator\b|cormack|buried[\s._-]*alive|endgame[\s._-]*bronx|"
     r"roman[\s._-]*polanski|giuseppe[\s._-]*tornatore|pier[\s._-]*paolo[\s._-]*pasolini|last[\s._-]*emperor|"
+    r"e\.?\s*michael[\s._-]*jones|jew[\s._-]*taboo|palestine[\s._-]*taboo|columbia[\s._-]*college|"
+    r"flushyourmeds|scott[\s._-]*barry|modern[\s._-]*day[\s._-]*neanderthals|"
+    r"hardcore[\s._-]*homecoming|ryuji[\s._-]*ito|king[\s._-]*of[\s._-]*hardcore|bjw|czw|deathmatch|"
+    r"htvod|howard[\s._-]*stern|penthouse[\s._-]*pet[\s._-]*pageant|banned[\s._-]*from[\s._-]*television|"
+    r"slamdunk|sakuragi|revilla[\s._-]*at[\s._-]*sotto|br[\s._-]*at[\s._-]*vs|xxxtentacion|"
+    r"italian\s*\+|spanish\s*\+|german\s*\+|french\s*\+|doblado|dublado|lektor|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
     r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|filmography-|ana\d{4,}))"
 )
@@ -348,7 +354,7 @@ DEEP_ADULT_DISCOVERY_SLICES = [
         f'AND ("Brigitte Lahaie" OR "Marilyn Chambers" OR "Teresa Orlowski" OR "Moana Pozzi" '
         f'OR "Cicciolina" OR "Ginger Lynn" OR "Traci Lords" OR "Seka" OR "Tinto Brass" '
         f'OR "Just Jaeckin" OR "Radley Metzger" OR "Jess Franco" OR "Zalman King" '
-        f'OR "Jean Rollin" OR "Vivamax" OR "Taboo" OR "Swedish Erotica" OR "Alpha France") '
+        f'OR "Jean Rollin" OR "Vivamax" OR "Taboo 1980" OR "Taboo II" OR "Taboo III" OR "Kay Parker" OR "Swedish Erotica" OR "Alpha France") '
         f'AND -identifier:openpublica* AND -subject:news AND -subject:wrestling '
         f'AND -subject:gay AND -subject:"gay porn"',
     ),
@@ -628,11 +634,20 @@ def is_verified_non_tmdb_xxx(ident, doc, arch_md, title_candidates, arch_rt, bes
     if NOISE_RE.search(full_check_blob) or BLOCKED_MALE_GAY_RE.search(full_check_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_check_blob):
         return False, ""
 
-    in_adult_collection = bool(coll_set & TRUSTED_ADULT_COLLECTIONS)
-    has_strong_xxx_signal = bool(SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(signal_blob)) or bool(SOFT_EROTIC_MAINSTREAM_RE.search(signal_blob))
-
-    if not in_adult_collection and not has_strong_xxx_signal:
+    file_and_title_blob = f"{candidate_title} {fn}"
+    if NOISE_RE.search(file_and_title_blob) or BLOCKED_MALE_GAY_RE.search(file_and_title_blob) or PRO_WRESTLING_AND_PPV_RE.search(file_and_title_blob):
         return False, ""
+
+    in_adult_collection = bool(coll_set & TRUSTED_ADULT_COLLECTIONS)
+    has_file_or_title_signal = bool(SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(file_and_title_blob)) or bool(SOFT_EROTIC_MAINSTREAM_RE.search(file_and_title_blob))
+    has_item_signal = bool(SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(signal_blob)) or bool(SOFT_EROTIC_MAINSTREAM_RE.search(signal_blob))
+
+    if not in_adult_collection and not has_item_signal:
+        return False, ""
+    if not in_adult_collection and not has_file_or_title_signal:
+        # Ako signal dolazi samo iz roditeljskog paketa (npr. multi-file item), zahtijevaj barem 55 min i čist filmski naslov
+        if arch_rt < 55:
+            return False, ""
 
     return True, candidate_title
 
@@ -694,7 +709,7 @@ def mine_adult_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     print(
-        "=== [ADULT 18+ MINER v6.0] Dubinski lov (disguised data/texts/software + neindeksirani movies + zvijezde/redatelji) ===",
+        "=== [ADULT 18+ MINER v6.1] Dubinski lov (disguised data/texts/software + neindeksirani movies + zvijezde/redatelji) ===",
         flush=True,
     )
 
@@ -1079,7 +1094,7 @@ def mine_adult_hd_movies():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ADULT 18+ MINER v6.0] Završeno za {elapsed:.1f} min! "
+        f"=== [ADULT 18+ MINER v6.1] Završeno za {elapsed:.1f} min! "
         f"Dodano {added_count[0]} potvrđenih naslova ('18+ Soft' & '18+ Hard') | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
