@@ -35,6 +35,7 @@ from sync_common import (
     is_future_release,
     normalize_for_exact_title_compare,
     pick_best_video_file,
+    probe_video_container_title,
     safe_get,
     state_lock,
     supabase_upsert,
@@ -862,7 +863,13 @@ def run_community_media_sync():
             mins = int(v.get("duration_mins") or 0)
             if (mins > 0 and mins < 55) or is_explicit_junk_item(b_id, "", fname):
                 continue
-            clean_t, y = clean_filename_to_title(fname, fallback_to_stem=True)
+            clean_t, y = clean_filename_to_title(fname, fallback_to_stem=False)
+            if not clean_t or len(clean_t) < 2:
+                c_title, c_year = probe_video_container_title(v.get("stream_url") or "")
+                if c_title:
+                    clean_t, y = c_title, (y or c_year)
+                else:
+                    clean_t, y = clean_filename_to_title(fname, fallback_to_stem=True)
             if not clean_t or len(clean_t) < 2:
                 continue
             stem_key = re.sub(r"(?i)\.ia$", "", fname.rsplit("/", 1)[-1].rsplit(".", 1)[0]).lower()
