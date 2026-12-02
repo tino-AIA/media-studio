@@ -559,11 +559,10 @@ fun HomeScreen(
                                             .weight(chipWeight)
                                             .then(if (idx == 0) Modifier.focusRequester(firstGenreChipFR) else Modifier)
                                             .focusProperties {
-                                                up = activeTabFR
-                                                if (idx == 0) left = FocusRequester.Cancel
-                                                if (idx == quickMovieGenres.lastIndex) right = FocusRequester.Cancel
-                                                if (hasHeroVisible) down = heroPlayFocusRequester
-                                            },
+                                            up = activeTabFR
+                                            if (idx == 0) left = FocusRequester.Cancel
+                                            if (idx == quickMovieGenres.lastIndex) right = FocusRequester.Cancel
+                                        },
                                         onClick = { onGenreSelect(genre) }
                                     )
                                 }
