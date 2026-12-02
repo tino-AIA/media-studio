@@ -45,6 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    PRO_WRESTLING_AND_PPV_RE,
     SB_HEADERS,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
@@ -93,19 +94,30 @@ MIN_ITEM_SIZE_BYTES = 450_000_000
 MAX_NESTED_FILES_PER_ITEM = 35
 CHECKPOINT_ARCHIVE_ID = "checkpoint:adult_miner_monthly_v5"
 
-HARDCORE_XXX_RE = re.compile(
-    r"(?i)(?:\b(?:xxx|porno?|pornography|vintage[\s._-]*porn|"
-    r"golden[\s._-]*age[\s._-]*porn|classic[\s._-]*xxx|film[\s._-]*x|vietato[\s._-]*ai[\s._-]*minori|vm18|"
-    r"adult[\s._-]*vhs|adultvhs|alpha[\s._-]*france|dorcel|marc[\s._-]*dorcel|private[\s._-]*gold|private[\s._-]*media|"
+SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
+    r"(?i)(?:\b(?:alpha[\s._-]*france|alphafrance|marc[\s._-]*dorcel|dorcel|"
+    r"private[\s._-]*gold|private[\s._-]*media|private[\s._-]*film\w*|color[\s._-]*climax|"
+    r"swedish[\s._-]*erotica|swedish[\s._-]*wildcats|swedish[\s._-]*classics|svensk[\s._-]*erotik\w*|"
+    r"sechs[\s._-]*schwedinnen|svedsk\w*[\s._-]*erotik\w*|švedsk\w*[\s._-]*erotik\w*|šveđank\w*|svedjank\w*|"
+    r"adult[\s._-]*vhs|adultvhs|vintage[\s._-]*porn|golden[\s._-]*age[\s._-]*porn|classic[\s._-]*xxx|"
     r"colmax|burdigala|mario[\s._-]*salieri|joe[\s._-]*d['’]?amato|lasse[\s._-]*braun|"
     r"g[eé]rard[\s._-]*kiko[iï]ne|francis[\s._-]*leroi|jean[\s._-]*rollin|"
-    r"vivid[\s._-]*entertainment|hustler|penthouse|playboy|brazzers|wicked[\s._-]*pictures|digital[\s._-]*playground|"
+    r"vivid[\s._-]*entertainment|brazzers|wicked[\s._-]*pictures|digital[\s._-]*playground|"
     r"naughty[\s._-]*america|reality[\s._-]*kings|evil[\s._-]*angel|bluebird[\s._-]*films|"
     r"new[\s._-]*sensations|vixen|tushy|blacked|deeper|jules[\s._-]*jordan|elegant[\s._-]*angel|"
     r"zero[\s._-]*tolerance|sweet[\s._-]*sinner|pure[\s._-]*taboo|girlfriends[\s._-]*films|"
     r"deep[\s._-]*throat|behind[\s._-]*the[\s._-]*green[\s._-]*door|"
     r"devil[\s._-]*in[\s._-]*miss[\s._-]*jones|insatiable|emmanuelle[\s._-]*in[\s._-]*america|"
-    r"orgy|fetish|bdsm|anal|blowjob|cumshot|gangbang|swinger|erotic[\s._-]*tales)\b)"
+    r"brigitte[\s._-]*lahaie|burd[\s._-]*tra[bn]baree|la[\s._-]*putiza|"
+    r"ultimate[\s._-]*sexual[\s._-]*massage|arc[aá]njos[\s._-]*f[aá]licos|"
+    r"bestials[\s._-]*in[\s._-]*celestial[\s._-]*rage)\b)"
+)
+
+HARDCORE_XXX_RE = re.compile(
+    r"(?:\b(?:hardcore|hard[\s._-]*core|porno?|pornography|film[\s._-]*x|vietato[\s._-]*ai[\s._-]*minori|vm18|"
+    r"blowjob|cumshot|gangbang|erotic[\s._-]*tales|bondage|bdsm|europorn|europe[\s._-]*porn|russian[\s._-]*institute)\b)|"
+    + SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.pattern.replace("(?i)", "", 1),
+    re.IGNORECASE,
 )
 
 SOFT_EROTIC_MAINSTREAM_RE = re.compile(
@@ -251,13 +263,22 @@ IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
 PART_NUM_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([1-9])\b")
 NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|telesync|compilation|pmv|"
-    r"hentai|anime|cartoon|3d\s*sfm|mmd|vr\s*180|oculus|gearvr|podcast|lecture|sermon|"
-    r"medjugorje|međugorj\w*|commentaire|ukazanj\w*|molitv\w*|propovijed\w*|"
+    r"hentai|ecchi|yaoi|yuri|bara|anime|cartoon|crtić|crtic|3d\s*sfm|mmd|vr\s*180|oculus|gearvr|"
+    r"podcast|lecture|sermon|medjugorje|međugorj\w*|commentaire|ukazanj\w*|molitv\w*|propovijed\w*|"
     r"wrestling|ecw|wwc|fmw|wwe|wwf|nwa|tna|roh|stardom|randy\s+savage|abdullah|"
     r"frontline|48\s+hours|holocaust\s+myth|behind\s+the\s+scenes|making\s+of|"
     r"conseil\s+scientifique|brain\s+coordination|elipss|quanti\s+fridays|"
     r"openpublica|civicclerk|swagit|granicus|legistar|council|meeting|commission|hearing|ministry|church|"
-    r"twitch|rumble|rewatchables|screenrecorder|othervideos|you-cut|untitled|qualifiers|tournament|major-v|major-iv)\b)"
+    r"twitch|rumble|rewatchables|screenrecorder|othervideos|you-cut|untitled|qualifiers|tournament|major-v|major-iv|"
+    r"betty[\s._-]*boop|crayon[\s._-]*shin|road[\s._-]*runner|wile[\s._-]*e[\s._-]*coyote|"
+    r"vintage[\s._-]*commercials|news|cnn|fox[\s._-]*news|msnbc|cspan|"
+    r"concert|koncert|symphony|philharmonic|gameplay|walkthrough|speedrun|adult[\s._-]*swim|"
+    r"star[\s._-]*trek|transformers|dragonball|dragon[\s._-]*ball|pok[eé]mon|nalle[\s._-]*puh|winnie[\s._-]*the[\s._-]*pooh|"
+    r"bamse|tchoupi|planet[\s._-]*earth|ucberkeley|itunesu|webcast|round[\s._-]*table|reggae|chillout|"
+    r"numismastic|numismatic|allmychildren|ator\b|cormack|buried[\s._-]*alive|endgame[\s._-]*bronx|"
+    r"roman[\s._-]*polanski|giuseppe[\s._-]*tornatore|pier[\s._-]*paolo[\s._-]*pasolini|last[\s._-]*emperor|"
+    r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
+    r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|filmography-|ana\d{4,}))"
 )
 GENERIC_STEM_RE = re.compile(
     r"(?i)^(?:img|vid|mov|dsc|dcim|title|dvd[\s._-]*video|video|screen[\s._-]*recording|"
@@ -552,11 +573,11 @@ def is_verified_non_tmdb_xxx(ident, doc, arch_md, title_candidates, arch_rt, bes
     signal_blob = f"{ident} {arch_title} {candidate_title} {subj} {fn}"
 
     full_check_blob = f"{signal_blob} {desc[:600]}"
-    if NOISE_RE.search(full_check_blob) or BLOCKED_MALE_GAY_RE.search(full_check_blob):
+    if NOISE_RE.search(full_check_blob) or BLOCKED_MALE_GAY_RE.search(full_check_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_check_blob):
         return False, ""
 
     in_adult_collection = bool(coll_set & TRUSTED_ADULT_COLLECTIONS)
-    has_strong_xxx_signal = bool(HARDCORE_XXX_RE.search(signal_blob)) or bool(SOFT_EROTIC_MAINSTREAM_RE.search(signal_blob))
+    has_strong_xxx_signal = bool(SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(signal_blob)) or bool(SOFT_EROTIC_MAINSTREAM_RE.search(signal_blob))
 
     if not in_adult_collection and not has_strong_xxx_signal:
         return False, ""
@@ -621,7 +642,7 @@ def mine_adult_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     print(
-        "=== [ADULT 18+ MINER v5.3] Mjesečno skeniranje (2006–2026) + Strogi Soft/Hard filtar ===",
+        "=== [ADULT 18+ MINER v5.4] Mjesečno skeniranje (2006–2026) + Strogi Soft/Hard & Studio filtar ===",
         flush=True,
     )
 
@@ -707,7 +728,7 @@ def mine_adult_hd_movies():
             return
 
         item_meta_blob = f"{ident} {raw_title} {arch_md.get('subject', '')} {str(arch_md.get('description') or '')[:600]}"
-        if NOISE_RE.search(item_meta_blob) or BLOCKED_MALE_GAY_RE.search(item_meta_blob):
+        if NOISE_RE.search(item_meta_blob) or BLOCKED_MALE_GAY_RE.search(item_meta_blob) or PRO_WRESTLING_AND_PPV_RE.search(item_meta_blob):
             mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
 
@@ -797,7 +818,7 @@ def mine_adult_hd_movies():
                 source_tag = f"ARCHIVE-XXX:{arch_rt}m"
 
             full_final_blob = f"{ident} {final_title} {desc} {raw_tmdb_overview} {arch_md.get('subject', '')} {best['filename']}"
-            if NOISE_RE.search(full_final_blob) or BLOCKED_MALE_GAY_RE.search(full_final_blob):
+            if NOISE_RE.search(full_final_blob) or BLOCKED_MALE_GAY_RE.search(full_final_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_final_blob):
                 continue
 
             if mid > 0 and (rel_year < MIN_MOVIE_YEAR or rel_year > MAX_MOVIE_YEAR):
@@ -944,7 +965,7 @@ def mine_adult_hd_movies():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ADULT 18+ MINER v5.3] Završeno za {elapsed:.1f} min! "
+        f"=== [ADULT 18+ MINER v5.4] Završeno za {elapsed:.1f} min! "
         f"Dodano {added_count[0]} potvrđenih naslova ('18+ Soft' & '18+ Hard') | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
