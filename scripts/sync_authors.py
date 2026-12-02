@@ -481,6 +481,13 @@ def retire_vhs_rows_for_tmdb(mid, new_arch_id, rel_year, all_rows, tmdb_version_
     return len(rows_to_retire)
 
 
+
+NON_FILM_AUTHOR_OR_ALBUM_RE = re.compile(
+    r"(?i)(?:\b(?:xxxtentacion|full[\s._-]*album|official[\s._-]*audio|music[\s._-]*video|"
+    r"mixtape|ep[\s._-]*rip|tracklist|discography|soundtrack[\s._-]*album|album[\s._-]*rip)\b)"
+)
+
+
 def extract_variant_label(filename):
     base = filename.rsplit("/", 1)[-1]
     name = re.sub(r"\.(mp4|mkv|avi|ogv|mov)$", "", base, flags=re.IGNORECASE)
@@ -957,6 +964,8 @@ def run_authors_sync():
 
         author_name = prof["name"]
         archive_id = prof["archive_id"]
+        if NON_FILM_AUTHOR_OR_ALBUM_RE.search(f"{author_name} {archive_id}"):
+            return f"  [{idx}/{len(profiles)}] {author_name}: preskočen glazbeni album/izvođač"
 
         saved_authors = supabase_upsert(
             "authors",
@@ -1013,6 +1022,8 @@ def run_authors_sync():
             for item in sorted(deduped.values(), key=lambda x: x["year"], reverse=True)[:30]:
                 if time.monotonic() > deadline_ts:
                     break
+                if NON_FILM_AUTHOR_OR_ALBUM_RE.search(f"{item['title']} {item['filename']}"):
+                    continue
                 enriched = tmdb_enrich_author_movie(
                     item["title"],
                     item["year"],
