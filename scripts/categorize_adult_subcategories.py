@@ -72,7 +72,13 @@ SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"devil[\s._-]*in[\s._-]*miss[\s._-]*jones|insatiable|emmanuelle[\s._-]*in[\s._-]*america|"
     r"brigitte[\s._-]*lahaie|burd[\s._-]*tra[bn]baree|la[\s._-]*putiza|"
     r"ultimate[\s._-]*sexual[\s._-]*massage|arc[aá]njos[\s._-]*f[aá]licos|"
-    r"bestials[\s._-]*in[\s._-]*celestial[\s._-]*rage)\b)"
+    r"bestials[\s._-]*in[\s._-]*celestial[\s._-]*rage|"
+    r"teresa[\s._-]*orlowski|vto|magma[\s._-]*film|caballero|vcx|alpha[\s._-]*blue|"
+    r"marilyn[\s._-]*chambers|sekka|seka|john[\s._-]*holmes|ginger[\s._-]*lynn|"
+    r"traci[\s._-]*lords|christy[\s._-]*canyon|amber[\s._-]*lynn|hyapatia[\s._-]*lee|"
+    r"moana[\s._-]*pozzi|cicciolina|ilona[\s._-]*staller|rocco[\s._-]*siffredi|"
+    r"taboo[\s._-]*[1-9ivx]*|talk[\s._-]*dirty[\s._-]*to[\s._-]*me|"
+    r"collections?[\s._-]*priv[eé]es?)\b)"
 )
 
 HARDCORE_XXX_RE = re.compile(
@@ -102,7 +108,9 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
     r"sliver|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra|"
     r"femmes[\s._-]*de[\s._-]*sade|thundercrack|resurrection[\s._-]*of[\s._-]*eve|first[\s._-]*nudie[\s._-]*musical|"
     r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|bijou|"
-    r"vivamax|kekko[\s._-]*kamen|pinku|naturist)\b)"
+    r"vivamax|vmx|vmax|playboy|penthouse|hustler|"
+    r"kekko[\s._-]*kamen|pinku|naturist|"
+    r"nuits[\s._-]*brulantes|toque[\s._-]*de[\s._-]*sedu[cç][aã]o)\b)"
 )
 
 BLOCKED_NOISE_RE = re.compile(
@@ -450,7 +458,7 @@ def verify_archive_org_healthy():
 def run_categorize_adult():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_RUN_DURATION_SECONDS
-    print("=== [18+ REVIZIJA & OBNOVA v4.2] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
+    print("=== [18+ REVIZIJA & OBNOVA v4.4] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
     archive_healthy = verify_archive_org_healthy()
     if not archive_healthy:
         print("  ⚠ Archive.org je trenutno nedostupan — izvodim samo brzo čišćenje baze bez mrežnih provjera.", flush=True)
@@ -558,8 +566,10 @@ def run_categorize_adult():
                 tmdb_cache[tmdb_id] = get_tmdb_movie_details(tmdb_id)
             tmdb_det = tmdb_cache[tmdb_id]
 
-        # 2. Ako zapis bez TMDB-a (tmdb_id == 0) nema nikakav pravi 18+ signal, ugasi ga
-        if has_adult_tag and not has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_det):
+        already_verified_subcat = any(g in ("18+ Soft", "18+ Hard") for g in genres) and stream_url.startswith("http")
+
+        # 2. Ako zapis nema nikakav pravi 18+ signal i nije već verificiran kao 18+ Soft/Hard, očisti ga
+        if has_adult_tag and not already_verified_subcat and not has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_det):
             if is_valid:
                 if tmdb_id <= 0:
                     supabase_patch_row("catalog_items", row_id, {"is_valid": False})
@@ -622,7 +632,7 @@ def run_categorize_adult():
     if not archive_healthy:
         elapsed_min = (time.monotonic() - start_ts) / 60.0
         print(
-            f"=== [18+ REVIZIJA & OBNOVA v4.2] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
+            f"=== [18+ REVIZIJA & OBNOVA v4.4] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
             f"18+ Hard: {hard_cnt} | 18+ Soft: {soft_cnt} | "
             f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk} "
             f"(Archive.org preskočen jer je nedostupan). ===",
@@ -674,7 +684,7 @@ def run_categorize_adult():
 
     elapsed_min = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [18+ REVIZIJA & OBNOVA v4.1] Gotovo za {elapsed_min:.1f} min! "
+        f"=== [18+ REVIZIJA & OBNOVA v4.4] Gotovo za {elapsed_min:.1f} min! "
         f"18+ Hard: {hard_cnt + unpacked_added} | 18+ Soft: {soft_cnt} | "
         f"Reaktivirano iz baze: {restored_direct} | Raspakirano iz paketa: {unpacked_added} | "
         f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk}. ===",
