@@ -246,7 +246,6 @@ fun GenreScreen(
                                     up = backBtnFR
                                     left = FocusRequester.Cancel
                                     right = hardTabFR
-                                    if (movies.isNotEmpty()) down = firstItemFocusRequester
                                 },
                             onClick = { viewModel.setAdultSubFilter("SOFT") }
                         )
@@ -260,7 +259,6 @@ fun GenreScreen(
                                     up = backBtnFR
                                     left = softTabFR
                                     right = FocusRequester.Cancel
-                                    if (movies.isNotEmpty()) down = firstItemFocusRequester
                                 },
                             onClick = { viewModel.setAdultSubFilter("HARD") }
                         )
@@ -286,7 +284,6 @@ fun GenreScreen(
                                         up = backBtnFR
                                         left = if (idx == 0) FocusRequester.Cancel else decadeFocusRequesters[idx - 1]
                                         right = if (idx == decadeTabs.lastIndex) FocusRequester.Cancel else decadeFocusRequesters[idx + 1]
-                                        if (movies.isNotEmpty()) down = firstItemFocusRequester
                                     },
                                 onClick = { viewModel.setTimeMachineDecade(key) }
                             )
