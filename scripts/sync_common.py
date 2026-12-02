@@ -1287,6 +1287,89 @@ def _extract_popcorn_shotlist_videos(md, meta_runtime, min_size_mb, allow_mkv):
     return extracted
 
 
+
+CONTAINER_JUNK_TITLE_RE = re.compile(
+    r"(?i)^(?:video|movie|film|output|final|encode|title|track\s*\d+|"
+    r"handbrake.*|ffmpeg.*|lavf\d+.*|mkvmerge.*|gpac.*|iso\s*media.*|mp4.*|matroska.*|"
+    r"untitled.*|unknown.*|default.*|eng|english|und|n/a|none|test|sample|temp|tmp|clip\d*|vid_?\d*|img_?\d*|mov_?\d*|"
+    r"[0-9a-f]{12,}|[a-z0-9]{10,})$"
+)
+
+
+def probe_video_container_title(stream_url, http_session=None):
+    """Čita prvih 96 KB i zadnjih 96 KB MP4/MKV zaglavlja preko HTTP Range upita i izvlači ugrađeni naslov iz kontejnera."""
+    if not stream_url or not str(stream_url).startswith("http"):
+        return "", 0
+    low_url = str(stream_url).lower()
+    if not any(ext in low_url for ext in (".mp4", ".m4v", ".mkv", ".mov")):
+        return "", 0
+
+    sess = http_session or session
+    chunks = []
+    for rng in ("bytes=0-98303", "bytes=-98304"):
+        try:
+            r = sess.get(
+                stream_url,
+                headers={
+                    "Range": rng,
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                },
+                allow_redirects=True,
+                timeout=(2.5, 4),
+            )
+            if r.status_code in (200, 206):
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                if "text/html" not in ctype and r.content:
+                    chunks.append(r.content)
+                    if r.status_code == 200:
+                        break
+        except Exception:
+            pass
+
+    if not chunks:
+        return "", 0
+
+    raw_bytes = b"\n".join(chunks)
+    raw_candidates = []
+
+    # 1. MP4/M4V/MOV moov/udta/meta ©nam atom
+    for m in re.finditer(b"\xa9nam", raw_bytes):
+        pos = m.end()
+        window = raw_bytes[pos:pos + 220]
+        dm = re.search(b"data\x00\x00\x00\x01\x00\x00\x00\x00([^\x00-\x1f]{3,140})", window)
+        if dm:
+            try:
+                raw_candidates.append(dm.group(1).decode("utf-8", errors="ignore").strip())
+            except Exception:
+                pass
+
+    # 2. MKV / Matroska Info Segment Title element (0x7BA9 + VINT + UTF-8)
+    for m in re.finditer(b"\x7b\xa9", raw_bytes):
+        pos = m.end()
+        if pos < len(raw_bytes):
+            vint = raw_bytes[pos]
+            if 0x83 <= vint <= 0xFE:
+                slen = vint & 0x7F
+                val_bytes = raw_bytes[pos + 1:pos + 1 + slen]
+                if len(val_bytes) == slen and all(32 <= b < 127 or b >= 0xC2 for b in val_bytes):
+                    try:
+                        raw_candidates.append(val_bytes.decode("utf-8", errors="ignore").strip())
+                    except Exception:
+                        pass
+
+    for cand in raw_candidates:
+        cand_clean = re.sub(r"[\x00-\x1f]+", " ", cand).strip()
+        if not cand_clean or len(cand_clean) < 3 or len(cand_clean) > 120:
+            continue
+        if CONTAINER_JUNK_TITLE_RE.match(cand_clean):
+            continue
+        cleaned, yr = clean_filename_to_title(cand_clean, fallback_to_stem=False)
+        if cleaned and len(cleaned) >= 3 and not CONTAINER_JUNK_TITLE_RE.match(cleaned):
+            return cleaned, yr
+
+    return "", 0
+
+
 def get_archive_item_details(identifier, min_size_mb=35, allow_mkv=True):
     meta = safe_get(f"https://archive.org/metadata/{identifier}", timeout=6, max_bytes=3_500_000)
     if not meta or meta.get("is_dark") or meta.get("is_restricted"):
