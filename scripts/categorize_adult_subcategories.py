@@ -1,7 +1,37 @@
 import os
 import re
+import socket
 import sys
+import time
 from urllib.parse import unquote
+
+import requests
+import requests.api
+
+socket.setdefaulttimeout(12)
+
+_ORIG_SESSION_REQUEST = requests.Session.request
+_ORIG_API_REQUEST = requests.api.request
+
+
+def _fast_timeout_request(self, method, url, *args, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 20)
+        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+    kwargs["timeout"] = (3, 6)
+    return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+
+
+def _fast_api_request(method, url, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 20)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
+    kwargs["timeout"] = (3, 6)
+    return _ORIG_API_REQUEST(method, url, **kwargs)
+
+
+requests.Session.request = _fast_timeout_request
+requests.api.request = _fast_api_request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -23,6 +53,8 @@ from sync_common import (
     translate_to_croatian,
     verify_stream_url_playable,
 )
+
+MAX_CATEGORIZE_DURATION_SECONDS = 18 * 60
 
 SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"(?i)(?:\b(?:alpha[\s._-]*france|alphafrance|marc[\s._-]*dorcel|dorcel|"
@@ -235,7 +267,9 @@ def split_nested_videos_into_clusters(videos):
     return result[:40]
 
 
-def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years, item_hint_title=""):
+def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years, item_hint_title="", deadline_ts=None):
+    if deadline_ts and time.monotonic() > deadline_ts:
+        return 0
     if BLOCKED_NOISE_RE.search(f"{base_ident} {item_hint_title}"):
         return 0
 
@@ -266,6 +300,9 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
     added = 0
 
     for idx, (_, cluster_vids) in enumerate(clusters):
+        if deadline_ts and time.monotonic() > deadline_ts:
+            break
+
         mp4_vids = [v for v in cluster_vids if str(v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
         best = pick_best_video_file(mp4_vids) if mp4_vids else pick_best_video_file(cluster_vids)
         if not best:
@@ -361,7 +398,9 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
 
 
 def run_categorize_adult():
-    print("=== [18+ REVIZIJA & OBNOVA v4] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_CATEGORIZE_DURATION_SECONDS
+    print("=== [18+ REVIZIJA & OBNOVA v4.1] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
     all_rows = fetch_fast_adult_rows()
     print(f"  Učitano {len(all_rows)} relevantnih zapisa iz Supabasea.", flush=True)
 
@@ -470,7 +509,7 @@ def run_categorize_adult():
         if new_genres != genres:
             updates["genres"] = new_genres
         if not is_valid and is_specific_adult_studio:
-            if verify_stream_url_playable(stream_url):
+            if time.monotonic() <= deadline_ts and verify_stream_url_playable(stream_url):
                 updates["is_valid"] = True
                 restored_direct += 1
                 print(f"  + Reaktiviran 18+ iz baze [{subcat}]: {title} ({arch_id})", flush=True)
@@ -491,6 +530,8 @@ def run_categorize_adult():
     )
 
     for q in TARGETED_ADULT_QUERIES:
+        if time.monotonic() > deadline_ts:
+            break
         try:
             r = session.get(
                 "https://archive.org/advancedsearch.php",
@@ -502,7 +543,7 @@ def run_categorize_adult():
                     "page": 1,
                     "output": "json",
                 },
-                timeout=(4, 10),
+                timeout=(3, 6),
             )
             if r.status_code == 200:
                 for doc in ((r.json() or {}).get("response") or {}).get("docs") or []:
@@ -521,12 +562,18 @@ def run_categorize_adult():
     )
     unpacked_added = 0
     for idx_pkg, (b_ident, hint_t) in enumerate(list(nested_candidates_to_unpack.items()), 1):
+        if time.monotonic() > deadline_ts:
+            print("  ⏱ Dostignut vremenski limit (18 min), uredno završavam...", flush=True)
+            break
         if idx_pkg % 25 == 0:
             print(f"  ... Obrada paketa {idx_pkg}/{len(nested_candidates_to_unpack)} (vraćeno: {unpacked_added})...", flush=True)
-        unpacked_added += unpack_adult_archive_item(b_ident, existing_archive_ids, seen_title_years, hint_t)
+        unpacked_added += unpack_adult_archive_item(
+            b_ident, existing_archive_ids, seen_title_years, hint_t, deadline_ts=deadline_ts
+        )
 
+    elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [18+ REVIZIJA & OBNOVA v4] Gotovo! "
+        f"=== [18+ REVIZIJA & OBNOVA v4.1] Gotovo za {elapsed:.1f} min! "
         f"18+ Hard: {hard_cnt + unpacked_added} | 18+ Soft: {soft_cnt} | "
         f"Reaktivirano iz baze: {restored_direct} | Raspakirano iz paketa: {unpacked_added} | "
         f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk}. ===",
