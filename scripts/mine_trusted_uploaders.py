@@ -600,7 +600,7 @@ def group_multi_movie_files(videos):
 
 def fetch_uploader_items(uploader_email, start_page, max_pages, existing_archive_ids, deadline_ts):
     q = (
-        f'mediatype:(movies OR data) AND uploader:"{uploader_email}" '
+        f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND uploader:"{uploader_email}" '
         f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
         f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
         f'AND NOT access-restricted-item:true'
@@ -618,7 +618,7 @@ def fetch_uploader_items(uploader_email, start_page, max_pages, existing_archive
             "https://archive.org/advancedsearch.php",
             params={
                 "q": q,
-                "fl[]": ["identifier", "title", "year", "downloads", "description", "subject", "uploader"],
+                "fl[]": ["identifier", "title", "mediatype", "year", "downloads", "description", "subject", "uploader"],
                 "sort[]": "downloads desc",
                 "rows": 100,
                 "page": page,
@@ -756,8 +756,10 @@ def mine_trusted_uploaders():
         ):
             return False
 
+        item_mtype = str(doc.get("mediatype") or arch_md.get("mediatype") or "movies").strip().lower()
+        is_disguised_mtype = item_mtype not in ("movies", "")
         imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
-            ident, doc, best, arch_md, allow_item_fallback=(not is_multi_package)
+            ident, doc, best, arch_md, allow_item_fallback=(not is_multi_package and not is_disguised_mtype)
         )
         if not imdb_id and not title_candidates:
             return False
@@ -870,7 +872,7 @@ def mine_trusted_uploaders():
                 return False
             ok, _ = validate_movie_match(
                 ident,
-                {} if is_multi_package else arch_md,
+                {} if (is_multi_package or is_disguised_mtype) else arch_md,
                 arch_rt,
                 details,
                 expected_titles,
