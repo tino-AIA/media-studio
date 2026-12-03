@@ -545,6 +545,8 @@ def run_archive_radar_sniffer():
                 with mem_lock:
                     existing_archive_ids.add(f"series_seed:{ident}")
                     queued_series[0] += 1
+                    if upl_clean and "@" in upl_clean:
+                        discovered_uploaders.add(upl_clean)
                 queue_series_seed_item(ident, clean_raw_title, arch_md)
                 print(f"  + [SERIJA-PAKET | {ep_hits} ep.] {clean_raw_title} [{ident}]", flush=True)
             mark_rejected(ident, clean_raw_title, 0)
