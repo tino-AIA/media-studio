@@ -744,38 +744,38 @@ def aggregate_series_from_archive(
     if len(clean_q) <= 3 and first_air_year > 0:
         queries.append((
             f'title:"{clean_q}" AND year:[{first_air_year - 1} TO {max(first_air_year + 2, last_air_year)}] '
-            f'AND mediatype:movies AND -subject:trailer AND -subject:news',
+            f'AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer AND -subject:news',
             45
         ))
     else:
         queries.append((
             f'title:"{clean_q}" AND (title:"Season 1" OR title:"S01" OR title:"1x" OR title:"Complete") '
-            f'AND mediatype:movies AND -subject:trailer AND -subject:news',
+            f'AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer AND -subject:news',
             60
         ))
         queries.append((
-            f'title:"{clean_q}" AND mediatype:movies AND -subject:trailer AND -subject:news AND -subject:review',
+            f'title:"{clean_q}" AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer AND -subject:news AND -subject:review',
             60
         ))
         queries.append((
-            f'title:"{clean_q}" AND (collection:classic_tv OR collection:vhstvshows OR collection:tvprograms OR collection:television_inbox) AND mediatype:movies AND -subject:trailer',
+            f'title:"{clean_q}" AND (collection:classic_tv OR collection:vhstvshows OR collection:tvprograms OR collection:television_inbox) AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
             50
         ))
         kw_tokens = [w for w in clean_q.lower().split() if len(w) >= 3 and w not in _TV_QUERY_STOPWORDS]
         if len(kw_tokens) >= 2:
             kw_clause = " AND ".join(f"title:{w}" for w in kw_tokens[:4])
             queries.append((
-                f'({kw_clause}) AND mediatype:movies AND -subject:trailer AND -subject:news',
+                f'({kw_clause}) AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer AND -subject:news',
                 40
             ))
         if en_tv_name and en_tv_name.lower() != clean_q.lower() and len(en_tv_name) >= 3:
             queries.append((
-                f'title:"{en_tv_name}" AND mediatype:movies AND -subject:trailer AND -subject:news',
+                f'title:"{en_tv_name}" AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer AND -subject:news',
                 40
             ))
         if first_air_year > 0:
             queries.append((
-                f'title:"{clean_q}" AND year:[{first_air_year - 1} TO {first_air_year + 2}] AND mediatype:movies AND -subject:trailer',
+                f'title:"{clean_q}" AND year:[{first_air_year - 1} TO {first_air_year + 2}] AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
                 25
             ))
 
@@ -783,7 +783,7 @@ def aggregate_series_from_archive(
         for ep_no in sorted(set(missing_s1_episodes))[:6]:
             ep_q = (
                 f'title:"{clean_q}" AND ("S01E{ep_no:02d}" OR "1x{ep_no:02d}" OR "1x{ep_no}") '
-                f'AND mediatype:movies AND -subject:trailer AND -subject:news'
+                f'AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer AND -subject:news'
             )
             queries.append((ep_q, 15))
 
@@ -791,7 +791,7 @@ def aggregate_series_from_archive(
         for s_target in sorted(set(missing_seasons))[:4]:
             s_query = (
                 f'title:"{clean_q}" AND (title:"Season {s_target}" OR title:"S{s_target:02d}" OR title:"Series {s_target}") '
-                f'AND mediatype:movies AND -subject:trailer AND -subject:news'
+                f'AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer AND -subject:news'
             )
             queries.append((s_query, 25))
 
@@ -1327,11 +1327,11 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
         is_ex_yu_q = cartoon_query in ex_yu_set
 
         if is_ex_yu_q:
-            query = f'title:"{cartoon_query}" AND mediatype:(movies OR web) AND -subject:trailer AND -subject:news'
+            query = f'title:"{cartoon_query}" AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer AND -subject:news'
         elif is_disney_q:
-            query = f'title:"{cartoon_query}" AND mediatype:movies AND (subject:animation OR subject:cartoon OR {col_clause} OR collection:opensource_movies) AND -subject:trailer'
+            query = f'title:"{cartoon_query}" AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND (subject:animation OR subject:cartoon OR {col_clause} OR collection:opensource_movies) AND -subject:trailer'
         else:
-            query = f'title:"{cartoon_query}" AND mediatype:movies AND (subject:animation OR subject:cartoon OR {col_clause}) AND -subject:trailer'
+            query = f'title:"{cartoon_query}" AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND (subject:animation OR subject:cartoon OR {col_clause}) AND -subject:trailer'
 
         data = direct_json_get(
             "https://archive.org/advancedsearch.php",
@@ -1354,7 +1354,7 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
         data = direct_json_get(
             "https://archive.org/advancedsearch.php",
             params={
-                "q": f"collection:{short_col} AND mediatype:movies AND -subject:trailer",
+                "q": f"collection:{short_col} AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer",
                 "fl[]": ["identifier", "title", "year", "downloads", "description"],
                 "sort[]": random.choice(["downloads desc", "addeddate desc"]),
                 "rows": 60,
@@ -1547,9 +1547,9 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
         if time.monotonic() > discover_deadline:
             break
         if col in ("opensource_movies", "additional_collections_video"):
-            query = f'mediatype:movies AND collection:{col} AND (title:"Season 1" OR title:"S01E01" OR title:"Complete Series") AND -subject:trailer AND -subject:news'
+            query = f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:{col} AND (title:"Season 1" OR title:"S01E01" OR title:"Complete Series") AND -subject:trailer AND -subject:news'
         else:
-            query = f"mediatype:movies AND collection:{col} AND -subject:trailer AND -subject:news"
+            query = f"mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:{col} AND -subject:trailer AND -subject:news"
 
         pages_to_check = list(range(1, max_pages + 1)) + [random.randint(max_pages + 1, max_pages + 6)]
         for page in pages_to_check:
