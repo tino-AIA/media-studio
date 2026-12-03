@@ -88,7 +88,6 @@ from mine_hidden_hd_movies import (
     MIN_MOVIE_YEAR,
     MULTI_PACKAGE_HINT_RE,
     NARRATIVE_GENRE_IDS,
-    SITE_PREFIX_RE,
     choose_streamable_video_file,
     classify_concert_route,
     extract_candidates_for_file,
@@ -101,12 +100,15 @@ from mine_hidden_hd_movies import (
     sync_discovered_uploaders_to_supabase,
 )
 from mine_adult_hd_movies import (
-    ADULT_HARD_HINT_RE,
-    HARD_ADULT_GENRE_RE,
     is_verified_non_tmdb_xxx,
     lookup_tmdb_adult_by_imdb,
     resolve_adult_genres,
     search_tmdb_adult_movie,
+)
+
+SITE_PREFIX_RE = re.compile(r"(?i)^(?:sanet\.st|www\.[a-z0-9\-]+\.[a-z]{2,4})[\s._-]+")
+ADULT_HARD_HINT_RE = re.compile(
+    r"(?i)(?:\b(?:xxx|porn|porno|erotic|erotica|softcore|soft[\s._-]*core|adult[\s._-]*vhs|sexploitation|playboy|penthouse|hustler|vivamax|emmanuelle)\b)"
 )
 
 mem_lock = threading.RLock()
