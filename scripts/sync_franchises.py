@@ -16,21 +16,21 @@ _ORIG_API_REQUEST = requests.api.request
 
 def _enforced_timeout_request(self, method, url, *args, **kwargs):
     if "supabase.co" in str(url):
-        kwargs["timeout"] = (5, 25)
+        kwargs["timeout"] = (6, 25)
         return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 5):
-        kwargs["timeout"] = (2.5, 4)
+    if t is None or (isinstance(t, (int, float)) and t < 6):
+        kwargs["timeout"] = (5, 12)
     return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
 
 
 def _enforced_api_request(method, url, **kwargs):
     if "supabase.co" in str(url):
-        kwargs["timeout"] = (5, 25)
+        kwargs["timeout"] = (6, 25)
         return _ORIG_API_REQUEST(method, url, **kwargs)
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 5):
-        kwargs["timeout"] = (2.5, 4)
+    if t is None or (isinstance(t, (int, float)) and t < 6):
+        kwargs["timeout"] = (5, 12)
     return _ORIG_API_REQUEST(method, url, **kwargs)
 
 
@@ -449,7 +449,54 @@ def run_franchises_sync():
             catalog_by_tmdb[mid] = (rank_key, r)
     catalog_by_tmdb = {mid: item[1] for mid, item in catalog_by_tmdb.items()}
 
-    print(f"  Aktivnih jedinstvenih filmova u bazi: {len(catalog_by_tmdb)}.", flush=True)
+    existing_fm_by_cid = {}
+    try:
+        headers_sb = {
+            "apikey": SUPABASE_SERVICE_KEY,
+            "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        }
+        r_f = requests.get(
+            f"{SUPABASE_URL}/rest/v1/franchises?select=id,tmdb_collection_id",
+            headers=headers_sb,
+            timeout=(6, 20),
+        )
+        fid_to_cid = {
+            int(row["id"]): int(row["tmdb_collection_id"])
+            for row in (r_f.json() or [])
+            if row.get("id") and row.get("tmdb_collection_id")
+        }
+        offset = 0
+        while True:
+            h_page = dict(headers_sb)
+            h_page["Range"] = f"{offset}-{offset + 999}"
+            r_fm = requests.get(
+                f"{SUPABASE_URL}/rest/v1/franchise_movies?select=franchise_id,tmdb_id,title,release_year,stream_url,poster_url,backdrop_url,description_hr,rating&order=id.asc",
+                headers=h_page,
+                timeout=(6, 20),
+            )
+            batch = r_fm.json() or []
+            for fm in batch:
+                cid_val = fid_to_cid.get(int(fm.get("franchise_id") or 0))
+                mid_val = int(fm.get("tmdb_id") or 0)
+                s_val = str(fm.get("stream_url") or "")
+                if cid_val and mid_val > 0 and s_val.startswith("http"):
+                    existing_fm_by_cid.setdefault(cid_val, {})[mid_val] = {
+                        "tmdb_id": mid_val,
+                        "title": fm.get("title") or "",
+                        "release_year": int(fm.get("release_year") or 0),
+                        "stream_url": s_val,
+                        "poster_url": fm.get("poster_url") or "",
+                        "backdrop_url": fm.get("backdrop_url") or "",
+                        "description_hr": fm.get("description_hr") or "",
+                        "rating": float(fm.get("rating") or 0.0),
+                    }
+            if len(batch) < 1000:
+                break
+            offset += 1000
+    except Exception:
+        pass
+
+    print(f"  Aktivnih jedinstvenih filmova u bazi: {len(catalog_by_tmdb)} (postojećih franšiznih veza: {sum(len(v) for v in existing_fm_by_cid.values())}).", flush=True)
     print(f"  Kuriranih hollywoodskih franšiza na popisu: {len(CURATED_HOLLYWOOD_FRANCHISES)}.", flush=True)
 
     synced_franchises = [0]
@@ -472,40 +519,54 @@ def run_franchises_sync():
             if extra_mid not in candidate_mids:
                 candidate_mids.append(extra_mid)
 
-        available_mids = [m for m in candidate_mids if m in catalog_by_tmdb]
-        if len(available_mids) < MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE:
-            return ""
+        existing_fm_map = existing_fm_by_cid.get(resolved_cid, {})
+        merged_entries_by_mid = dict(existing_fm_map)
 
-        live_action_entries = []
+        available_mids = [m for m in candidate_mids if m in catalog_by_tmdb]
         for mid in available_mids:
             cat_row = catalog_by_tmdb[mid]
             det = get_tmdb_movie_details(mid)
-            if not is_live_action_feature(det):
+            if det and not is_live_action_feature(det):
                 continue
 
-            rel_year = extract_year_from_text(det.get("release_date") or "") or int(cat_row.get("release_year") or 0)
-            title_hr = det.get("hr_title") or cat_row.get("title") or ""
+            rel_year = (
+                extract_year_from_text((det or {}).get("release_date") or "")
+                or int(cat_row.get("release_year") or 0)
+                or int((existing_fm_map.get(mid) or {}).get("release_year") or 0)
+            )
+            title_hr = (
+                (det or {}).get("hr_title")
+                or cat_row.get("title")
+                or (existing_fm_map.get(mid) or {}).get("title")
+                or ""
+            )
             poster_url = (
                 f"{TMDB_IMG_POSTER}{det['poster_path']}"
-                if det.get("poster_path")
-                else (cat_row.get("poster_url") or "")
+                if (det and det.get("poster_path"))
+                else (cat_row.get("poster_url") or (existing_fm_map.get(mid) or {}).get("poster_url") or "")
             )
             backdrop_url = (
                 f"{TMDB_IMG_BACKDROP}{det['backdrop_path']}"
-                if det.get("backdrop_path")
-                else (cat_row.get("backdrop_url") or "")
+                if (det and det.get("backdrop_path"))
+                else (cat_row.get("backdrop_url") or (existing_fm_map.get(mid) or {}).get("backdrop_url") or "")
             )
-            live_action_entries.append({
+            merged_entries_by_mid[mid] = {
                 "tmdb_id": mid,
                 "title": title_hr,
                 "release_year": rel_year,
                 "stream_url": cat_row["stream_url"],
                 "poster_url": poster_url,
                 "backdrop_url": backdrop_url,
-                "description_hr": det.get("overview_hr") or (cat_row.get("description_hr") or ""),
-                "rating": round(float(det.get("vote_average") or 0.0), 1),
-            })
+                "description_hr": (
+                    (det or {}).get("overview_hr")
+                    or (cat_row.get("description_hr") or "")
+                    or (existing_fm_map.get(mid) or {}).get("description_hr")
+                    or ""
+                ),
+                "rating": round(float((det or {}).get("vote_average") or (existing_fm_map.get(mid) or {}).get("rating") or 0.0), 1),
+            }
 
+        live_action_entries = list(merged_entries_by_mid.values())
         if len(live_action_entries) < MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE:
             return ""
 
@@ -531,7 +592,6 @@ def run_franchises_sync():
             return ""
 
         franchise_db_id = saved_f[0]["id"]
-        supabase_delete_franchise_movies(franchise_db_id)
 
         fm_rows = []
         for order_i, item in enumerate(live_action_entries, start=1):
@@ -558,7 +618,7 @@ def run_franchises_sync():
             titles_preview += f" ... (+{len(live_action_entries) - 4})"
         return f"  + {col_info['name']}: {len(fm_rows)} igranih filmova [{titles_preview}]"
 
-    pool = ThreadPoolExecutor(max_workers=12)
+    pool = ThreadPoolExecutor(max_workers=6)
     try:
         futures = [pool.submit(process_franchise, t) for t in CURATED_HOLLYWOOD_FRANCHISES]
         rem_timeout = max(5.0, deadline_ts - time.monotonic())
