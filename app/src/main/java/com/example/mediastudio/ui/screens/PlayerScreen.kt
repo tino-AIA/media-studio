@@ -2054,8 +2054,10 @@ private suspend fun loadAllMovieVersions(
         if (isShortCartoonItem && currentFileStemTitle.length >= 3) currentFileStemTitle
         else translatedEn.ifBlank { cleanLocalized }
     )
-    val isAuthorOrMultiCollection = Regex(
-        "(?i)\\b(filmography|complete\\s+films|collection|anthology|trilogy|quadrilogy|pack|boxset|box\\s*set|cartoons|shorts|volumes)\\b"
+    val isUnpackedSubEntry = sbItem?.archiveId?.contains(",f", ignoreCase = true) == true ||
+        sbItem?.archiveId?.contains(",tmdb-", ignoreCase = true) == true
+    val isAuthorOrMultiCollection = isUnpackedSubEntry || Regex(
+        "(?i)\\b(filmography|complete\\s+films|collection|anthology|trilogy|quadrilogy|pack|boxset|box\\s*set|cartoons|shorts|volumes|films\\s+culte|erotica)\\b"
     ).containsMatchIn("$cleanArchiveId $movieTitle")
     var detectedMultiMovieBundle = isAuthorOrMultiCollection
 
@@ -2092,7 +2094,7 @@ private suspend fun loadAllMovieVersions(
                         maxItemRuntimeSecs = lSecs
                     }
                 }
-                detectedMultiMovieBundle = itemIsCollection || (!episodeCtx.isSeries && distinctFeatureStems.size >= 4)
+                detectedMultiMovieBundle = itemIsCollection || (!episodeCtx.isSeries && distinctFeatureStems.size >= 2)
 
                 if (maxItemRuntimeSecs > detectedPrimaryRuntimeSecs) {
                     detectedPrimaryRuntimeSecs = maxItemRuntimeSecs
@@ -2132,7 +2134,17 @@ private suspend fun loadAllMovieVersions(
                         }
                     } else if (detectedMultiMovieBundle) {
                         val fileCleanTitle = cleanMovieTitleForSubtitleSearch(name.substringAfterLast("/").substringBeforeLast("."))
-                        val matchesByTitle = titlesMatchStrictly(targetMovieWords, fileCleanTitle)
+                        val effectiveTargetWords = if (currentFileStemTitle.length >= 3) {
+                            normalizeTitleWordsForMatch(currentFileStemTitle)
+                        } else {
+                            targetMovieWords
+                        }
+                        val matchesByTitle = effectiveTargetWords.isNotEmpty() &&
+                            fileCleanTitle.length >= 3 &&
+                            titlesMatchStrictly(effectiveTargetWords, fileCleanTitle) &&
+                            (currentFileStemTitle.length < 3 ||
+                                fileCleanTitle.equals(currentFileStemTitle, ignoreCase = true) ||
+                                normalizeTitleWordsForMatch(fileCleanTitle) == effectiveTargetWords)
                         if (!matchesByTitle && !isCurrentFile) continue
                     }
 
