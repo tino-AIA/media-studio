@@ -202,15 +202,15 @@ RADAR_PROBES = [
         "quota": 170,
     },
     {
-        "name": "Sonda-6: Tematske Filmske Kolekcije (cinemagreats/scifi/horror/classic | week desc)",
+        "name": "Sonda-6: Tematske Filmske Kolekcije (SciFi_Horror/film_noir/silent_films/drivein_movies | week desc)",
         "q": (
-            "(collection:cinemagreats OR collection:scifi_movies OR collection:horror_movies "
-            "OR collection:classic_cinema OR collection:european_cinema OR collection:drivein_movies) "
+            "(collection:SciFi_Horror OR collection:film_noir OR collection:silent_films "
+            "OR collection:drivein_movies OR collection:comedy_films OR collection:ephemera) "
             "AND item_size:[350000000 TO 80000000000]"
         ),
         "sort": "week desc",
         "max_pages": 3,
-        "quota": 130,
+        "quota": 140,
     },
     {
         "name": "Sonda-7: Hidden Data/Audio Video Vaults (month desc)",
@@ -546,7 +546,13 @@ def run_archive_radar_sniffer():
             return
 
         ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
-        if ep_hits >= 3 or (ep_hits >= 2 and SERIES_SEASON_HINT_RE.search(f"{ident} {clean_raw_title}")):
+        feature_len_hits = sum(1 for v in videos if 68 <= int(v.get("duration_mins") or 0) <= 210)
+        looks_like_movie_pack = (
+            bool(re.search(r"(?i)\b(?:movies|films|filmovi|trilogy|tetralogy|quadrilogy|movie\s*pack|film\s*collection)\b", f"{ident} {clean_raw_title}"))
+            and not SERIES_SEASON_HINT_RE.search(f"{ident} {clean_raw_title}")
+            and feature_len_hits >= 3
+        )
+        if not looks_like_movie_pack and (ep_hits >= 3 or (ep_hits >= 2 and SERIES_SEASON_HINT_RE.search(f"{ident} {clean_raw_title}"))):
             if f"series_seed:{ident}" not in existing_archive_ids:
                 with mem_lock:
                     existing_archive_ids.add(f"series_seed:{ident}")
@@ -561,7 +567,7 @@ def run_archive_radar_sniffer():
         stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
         is_multi_pkg = len(stems) > 1
         if is_multi_pkg:
-            movie_groups = group_multi_movie_files(videos)[:40]
+            movie_groups = group_multi_movie_files(videos)[:100]
         else:
             best_single = choose_streamable_video_file(videos)
             movie_groups = [[best_single]] if best_single else []
