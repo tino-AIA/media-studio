@@ -234,7 +234,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "koralina", "coraline", "angry birds", "mačak u čizmama", "puss in boots",
         "evangelion", "wolfwalkers", "klaus", "bojack", "phineas", "gumball", "dr.stone",
         "batman: crtana", "animated series", "south park", "simpsons",
-        "baltazar", "balthazar", "šegrt hlapić", "čudesna šuma", "čarobnjakov šešir", "surogat"
+        "profesor baltazar", "professor balthazar", "šegrt hlapić", "čudesna šuma", "čarobnjakov šešir", "surogat"
     )
 
     private val animGenresSet = setOf(
@@ -263,7 +263,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val exYuKeywords = listOf(
         "ex-yu", "ex yu", "zagreb film", "jadran film", "avala film", "centar film",
         "sutjeska film", "bosna film", "vardar film", "croatia film", "domaci film",
-        "domaći film", "jugoslavija", "yugoslavia", "baltazar", "balthazar",
+        "domaći film", "jugoslavija", "yugoslavia", "profesor baltazar", "professor balthazar",
         "šegrt hlapić", "čudesna šuma", "čarobnjakov šešir", "surogat",
         "ko to tamo peva", "maratonci", "balkanski špijun", "tko pjeva zlo ne misli",
         "vlak u snijegu", "družba pere kvržice", "bitka na neretvi",
