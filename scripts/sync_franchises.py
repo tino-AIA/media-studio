@@ -261,6 +261,33 @@ EXTRA_FRANCHISE_TMDB_IDS = {
     86055: [607, 608, 41154, 479455],
 }
 
+# Posebna izdanja (npr. Dune 1984 Alternative Edition Redux / The Complete Saga) povezana po archive_id-u
+SPECIAL_FRANCHISE_ARCHIVE_EDITIONS = {
+    726871: [
+        {
+            "synthetic_tmdb_id": 841001,
+            "base_tmdb_id": 841,
+            "archive_ids": [
+                "dune-1984-alternative-edition-redux-edited-by-spicediver-multiple-subs-4-k-up",
+                "dune-1984-alternative-edition-redux-fanedit-mkv-flac-subs",
+            ],
+            "title": "Dina: Alternative Edition Redux (Spicediver)",
+            "release_year": 1984,
+            "description_hr": "Proširena i restaurirana alternativna montaža kultnog SF spektakla Davida Lyncha iz 1984. godine (Spicediver Redux izdanje, 179 min).",
+        },
+        {
+            "synthetic_tmdb_id": 841002,
+            "base_tmdb_id": 841,
+            "archive_ids": [
+                "DuneTheCompleteSagaVimeo",
+            ],
+            "title": "Dina: The Complete Saga (Extended TV verzija)",
+            "release_year": 1984,
+            "description_hr": "Proširena televizijska verzija filma Dina iz 1984. godine s dodatnim scenama i naracijom (183 min).",
+        },
+    ]
+}
+
 MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE = 2
 MAX_SYNC_DURATION_SECONDS = 45 * 60
 NON_FEATURE_TITLE_RE = re.compile(r"(?i)\b(?:stand[\s-]*up|specijali?\s+uživo|live\s+at|concert|tour)\b")
@@ -435,7 +462,12 @@ def run_franchises_sync():
     _, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
 
     catalog_by_tmdb = {}
+    catalog_by_archive_id = {}
     for r in all_movie_rows:
+        aid = str(r.get("archive_id") or "").strip()
+        s_url_any = str(r.get("stream_url") or "")
+        if aid and s_url_any.startswith("http"):
+            catalog_by_archive_id[aid] = r
         if not r.get("is_valid", True):
             continue
         mid = int(r.get("tmdb_id") or 0)
@@ -565,6 +597,36 @@ def run_franchises_sync():
                 ),
                 "rating": round(float((det or {}).get("vote_average") or (existing_fm_map.get(mid) or {}).get("rating") or 0.0), 1),
             }
+
+        for sp in SPECIAL_FRANCHISE_ARCHIVE_EDITIONS.get(resolved_cid, []):
+            sp_row = None
+            for cand_aid in sp.get("archive_ids", []):
+                if cand_aid in catalog_by_archive_id:
+                    sp_row = catalog_by_archive_id[cand_aid]
+                    break
+            if sp_row and str(sp_row.get("stream_url") or "").startswith("http"):
+                base_det = get_tmdb_movie_details(sp.get("base_tmdb_id") or 0) or {}
+                sp_poster = (
+                    f"{TMDB_IMG_POSTER}{base_det['poster_path']}"
+                    if base_det.get("poster_path")
+                    else (sp_row.get("poster_url") or "")
+                )
+                sp_backdrop = (
+                    f"{TMDB_IMG_BACKDROP}{base_det['backdrop_path']}"
+                    if base_det.get("backdrop_path")
+                    else (sp_row.get("backdrop_url") or "")
+                )
+                syn_mid = int(sp["synthetic_tmdb_id"])
+                merged_entries_by_mid[syn_mid] = {
+                    "tmdb_id": syn_mid,
+                    "title": sp["title"],
+                    "release_year": int(sp.get("release_year") or sp_row.get("release_year") or 0),
+                    "stream_url": sp_row["stream_url"],
+                    "poster_url": sp_poster,
+                    "backdrop_url": sp_backdrop,
+                    "description_hr": sp.get("description_hr") or sp_row.get("description_hr") or "",
+                    "rating": round(float(base_det.get("vote_average") or 6.5), 1),
+                }
 
         live_action_entries = list(merged_entries_by_mid.values())
         if len(live_action_entries) < MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE:
