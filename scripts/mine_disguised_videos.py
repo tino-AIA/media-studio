@@ -93,9 +93,9 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_MINE_DURATION_SECONDS = 25 * 60
-TARGET_CANDIDATES_PER_RUN = 500
-MAX_PAGES_PER_SLICE = 5
+MAX_MINE_DURATION_SECONDS = 32 * 60
+TARGET_CANDIDATES_PER_RUN = 800
+MAX_PAGES_PER_MONTH_SLICE = 6
 MIN_MOVIE_YEAR = 1970
 MAX_MOVIE_YEAR = 2026
 ABSOLUTE_MIN_CLASSIC_YEAR = 1920
@@ -293,6 +293,62 @@ def direct_json_get(url, params=None, timeout=(3, 6)):
     return None
 
 
+def build_monthly_windows():
+    """Svi mjeseci uploada od 2026-12 unatrag do 2006-01 (cijela povijest Archive.org videa)."""
+    windows = []
+    for yr in range(2026, 2005, -1):
+        for mo in range(12, 0, -1):
+            last_day = calendar.monthrange(yr, mo)[1]
+            label = f"{yr}-{mo:02d}"
+            d_from = f"{yr}-{mo:02d}-01T00:00:00Z"
+            d_to = f"{yr}-{mo:02d}-{last_day:02d}T23:59:59Z"
+            windows.append((label, d_from, d_to))
+    return windows
+
+
+def probe_archive_upload_year_counts():
+    """Brzi upit koji otkriva koje godine i mjeseci uploada na Archive.org-u imaju najviše skrivenih videa."""
+    q = (
+        f'mediatype:(texts OR software OR opensource OR web OR data) '
+        f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
+        f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 25000000000] '
+        f'AND NOT access-restricted-item:true '
+        f'AND -identifier:openpublica* AND -identifier:legistar* AND -identifier:granicus* AND -identifier:swagit* '
+        f'AND -subject:government AND -subject:council AND -subject:news'
+    )
+    year_counts = {}
+    try:
+        r = _HTTP_SESSION.get(
+            "https://archive.org/services/search/v1/scrape",
+            params={"q": q, "fields": "publicdate", "count": 5000},
+            timeout=(3, 6),
+        )
+        if r.status_code == 200:
+            for item in (r.json().get("items") or []):
+                pd_str = str(item.get("publicdate") or "")
+                if len(pd_str) >= 7 and pd_str[:4].isdigit():
+                    ym = pd_str[:7]
+                    year_counts[ym] = year_counts.get(ym, 0) + 1
+    except Exception:
+        pass
+
+    if not year_counts:
+        for yr in range(2026, 2005, -1):
+            sample_q = (
+                f"{q} AND publicdate:[{yr}-01-01T00:00:00Z TO {yr}-12-31T23:59:59Z]"
+            )
+            data = direct_json_get(
+                "https://archive.org/advancedsearch.php",
+                params={"q": sample_q, "rows": 0, "output": "json"},
+                timeout=(2.5, 4),
+            )
+            cnt = int(((data or {}).get("response") or {}).get("numFound") or 0)
+            est_per_month = max(1, cnt // 12) if cnt > 0 else 0
+            for mo in range(1, 13):
+                year_counts[f"{yr}-{mo:02d}"] = est_per_month
+    return year_counts
+
+
 def load_checkpoint():
     try:
         r = _HTTP_SESSION.get(
@@ -307,10 +363,14 @@ def load_checkpoint():
         if r.status_code == 200:
             rows = r.json() or []
             if rows and rows[0].get("description_hr"):
-                return json.loads(rows[0]["description_hr"])
+                data = json.loads(rows[0]["description_hr"])
+                return {
+                    "month_stats": dict(data.get("month_stats") or {}),
+                    "slice_pages": dict(data.get("slice_pages") or {}),
+                }
     except Exception:
         pass
-    return {"slice_pages": {}}
+    return {"month_stats": {}, "slice_pages": {}}
 
 
 def save_checkpoint(state):
@@ -586,19 +646,62 @@ def mine_disguised_videos():
         tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
 
     ckpt = load_checkpoint()
-    slice_pages = ckpt.get("slice_pages") or {}
+    month_stats = ckpt.get("month_stats") or {}
     candidate_docs = {}
+    slice_updates = {}
 
-    print("1/2 Prikupljanje velikih video zapisa skrivenih izvan 'movies' kategorije...", flush=True)
-    for slice_name, q in DISGUISED_SEARCH_SLICES:
+    all_months = build_monthly_windows()
+    density_map = probe_archive_upload_year_counts()
+
+    def month_priority_key(w):
+        m_lbl = w[0]
+        st = month_stats.get(m_lbl) or {}
+        known_found = int(st.get("total_found") or 0)
+        est_density = int(density_map.get(m_lbl) or 0)
+        pages_done = max(0, int(st.get("next_page") or 1) - 1)
+        added_so_far = int(st.get("added") or 0)
+        hit_bonus = added_so_far * 250
+        score = max(known_found, est_density * 10) + hit_bonus - (pages_done * 80)
+        return (score, m_lbl)
+
+    pending_months = [w for w in all_months if not (month_stats.get(w[0]) or {}).get("completed")]
+    if not pending_months:
+        month_stats.clear()
+        pending_months = list(all_months)
+    pending_months.sort(key=month_priority_key, reverse=True)
+    completed_cnt = len(all_months) - len(pending_months)
+
+    base_disguised_q = (
+        f'mediatype:(texts OR software OR opensource OR web OR data) '
+        f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
+        f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 25000000000] '
+        f'AND NOT access-restricted-item:true '
+        f'AND -identifier:openpublica* AND -identifier:legistar* AND -identifier:granicus* AND -identifier:swagit* '
+        f'AND -subject:government AND -subject:council AND -subject:news'
+    )
+
+    top_preview = ", ".join(w[0] for w in pending_months[:5])
+    print(
+        f"  Dovršeno mjeseci: {completed_cnt}/{len(all_months)} | Prioritetni skok na mjesece: [{top_preview}...]",
+        flush=True,
+    )
+    print(
+        f"1/2 Pametno skakanje kroz najbogatije mjesece (do {MAX_PAGES_PER_MONTH_SLICE} str./mjesec, "
+        f"cilj ~{TARGET_CANDIDATES_PER_RUN} kandidata)...",
+        flush=True,
+    )
+    for m_label, d_from, d_to in pending_months:
         if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 480:
             break
-        start_pg = int(slice_pages.get(slice_name) or 1)
+        st = dict(month_stats.get(m_label) or {})
+        start_pg = int(st.get("next_page") or 1)
         cur_pg = start_pg
         total_found = 0
+        finished_all = False
         before_cnt = len(candidate_docs)
+        q = f"{base_disguised_q} AND publicdate:[{d_from} TO {d_to}]"
 
-        for pg in range(start_pg, start_pg + MAX_PAGES_PER_SLICE):
+        for pg in range(start_pg, start_pg + MAX_PAGES_PER_MONTH_SLICE):
             if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 480:
                 break
             data = direct_json_get(
@@ -616,13 +719,18 @@ def mine_disguised_videos():
                 break
             resp = data.get("response") or {}
             total_found = int(resp.get("numFound") or 0)
+            if pg == 1 and total_found == 0:
+                finished_all = True
+                break
             docs = resp.get("docs") or []
             cur_pg = pg + 1
             if not docs:
-                cur_pg = 1
+                finished_all = True
                 break
 
             for doc in docs:
+                if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN:
+                    break
                 ident = (doc.get("identifier") or "").strip()
                 if not ident or ident in existing_archive_ids or ident in candidate_docs:
                     continue
@@ -631,17 +739,21 @@ def mine_disguised_videos():
                 if JUNK_NOISE_RE.search(ident) or BLOCKED_LGBT_RE.search(ident):
                     mark_rejected(ident, doc.get("title") or ident, 0, existing_archive_ids)
                     continue
-                doc["_slice"] = slice_name
+                doc["_slice"] = f"month:{m_label}"
                 candidate_docs[ident] = doc
 
             if pg * 100 >= total_found or pg >= 100:
-                cur_pg = 1
+                finished_all = True
                 break
 
-        slice_pages[slice_name] = cur_pg
+        st["total_found"] = max(int(st.get("total_found") or 0), total_found)
+        st["next_page"] = cur_pg
+        st["completed"] = bool(finished_all)
+        st["last_run"] = time.strftime("%Y-%m-%d")
+        slice_updates[m_label] = st
         print(
-            f"  · Sloj '{slice_name}' (str. {start_pg}->{max(start_pg, cur_pg - 1)} / ukupno {total_found}): "
-            f"+{len(candidate_docs) - before_cnt} kandidata.",
+            f"  · Mjesec {m_label} (str. {start_pg}->{max(start_pg, cur_pg - 1)}): ukupno {total_found} stavki -> "
+            f"+{len(candidate_docs) - before_cnt} novih kandidata (ukupno u redu: {len(candidate_docs)}){' [DOVRŠEN]' if finished_all else ''}.",
             flush=True,
         )
 
@@ -887,6 +999,11 @@ def mine_disguised_videos():
                 upgraded_count[0] += 1
             else:
                 added_count[0] += 1
+            src_tag = str(doc.get("_slice") or "")
+            if src_tag.startswith("month:"):
+                m_k = src_tag.split(":", 1)[1]
+                if m_k in slice_updates:
+                    slice_updates[m_k]["added"] = int(slice_updates[m_k].get("added") or 0) + 1
             upl_raw = doc.get("uploader") or arch_md.get("uploader") or ""
             if isinstance(upl_raw, list):
                 upl_raw = upl_raw[0]
@@ -978,7 +1095,9 @@ def mine_disguised_videos():
     saved_upls = sync_discovered_uploaders_to_supabase(discovered_uploaders)
     if saved_upls > 0:
         print(f"  ✓ Spremljeno/sinkronizirano {saved_upls} uploadera u Supabase tablicu 'trusted_uploaders'.", flush=True)
-    save_checkpoint({"slice_pages": slice_pages})
+    for m_k, st_val in slice_updates.items():
+        month_stats[m_k] = st_val
+    save_checkpoint({"month_stats": month_stats})
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
