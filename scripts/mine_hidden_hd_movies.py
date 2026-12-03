@@ -884,7 +884,9 @@ def mine_hidden_hd_movies():
                 break
             st = dict(month_stats.get(m_label) or {})
             start_pg = int(st.get("next_page") or 1)
-            q = (
+            half_pages = max(2, MAX_PAGES_PER_MONTH_SLICE // 2)
+            # Sloj A: kurirane filmske kolekcije s HD signalima
+            q_col = (
                 f'mediatype:(movies OR data) AND {ALLOWED_COLLECTION_FILTER} '
                 f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
                 f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
@@ -893,17 +895,42 @@ def mine_hidden_hd_movies():
                 f'AND NOT access-restricted-item:true '
                 f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
             )
+            # Sloj B: svi veliki video zapisi u mediatype:movies (uklj. community_movies, neindeksirane uploadove i čiste nazive bez 1080p oznake)
+            q_open = (
+                f'mediatype:movies '
+                f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
+                f'AND item_size:[650000000 TO *] '
+                f'AND publicdate:[{d_from} TO {d_to}] '
+                f'AND NOT access-restricted-item:true '
+                f'AND -identifier:openpublica* AND -identifier:legistar* AND -identifier:granicus* AND -identifier:swagit* '
+                f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television AND -subject:government'
+            )
             before_cnt = len(candidate_docs)
-            num_found, next_pg, finished_all = collect_pages_slice_for_query(
-                q,
+            num_found_a, next_pg_a, fin_a = collect_pages_slice_for_query(
+                q_col,
                 start_page=start_pg,
-                max_pages_this_slice=MAX_PAGES_PER_MONTH_SLICE,
+                max_pages_this_slice=half_pages,
                 existing_archive_ids=existing_archive_ids,
                 candidate_docs=candidate_docs,
                 deadline_ts=monthly_deadline_ts,
                 source_tag=f"month:{m_label}",
                 max_candidates=TARGET_CANDIDATES_PER_RUN,
             )
+            open_start_pg = int(st.get("open_next_page") or 1)
+            num_found_b, next_pg_b, fin_b = collect_pages_slice_for_query(
+                q_open,
+                start_page=open_start_pg,
+                max_pages_this_slice=half_pages,
+                existing_archive_ids=existing_archive_ids,
+                candidate_docs=candidate_docs,
+                deadline_ts=monthly_deadline_ts,
+                source_tag=f"month:{m_label}",
+                max_candidates=TARGET_CANDIDATES_PER_RUN,
+            )
+            num_found = max(num_found_a, num_found_b)
+            next_pg = next_pg_a
+            finished_all = bool(fin_a and fin_b)
+            st["open_next_page"] = next_pg_b
             st["total_found"] = max(int(st.get("total_found") or 0), num_found)
             st["next_page"] = next_pg
             st["completed"] = bool(finished_all)
@@ -1332,7 +1359,9 @@ def mine_hidden_hd_movies():
 
         videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
         if not videos:
-            if ident not in existing_archive_ids:
+            pub_str = str(arch_md.get("publicdate") or arch_md.get("addeddate") or "")
+            is_fresh_upload = pub_str.startswith(time.strftime("%Y-%m-"))
+            if not is_fresh_upload and ident not in existing_archive_ids:
                 mark_rejected(ident, raw_title, 0, existing_archive_ids)
             return
 
