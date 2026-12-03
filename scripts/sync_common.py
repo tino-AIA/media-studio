@@ -1295,7 +1295,8 @@ def _extract_popcorn_shotlist_videos(md, meta_runtime, min_size_mb, allow_mkv):
 
 
 CONTAINER_JUNK_TITLE_RE = re.compile(
-    r"(?i)^(?:video|movie|film|output|final|encode|title|track\s*\d+|"
+    r"(?i)^(?:(?:video|movie|film|output|final|encode|title|track|disc|disk|dvd|cd|part|pt|file|chapter|vts|segment|feature|main|rip|stream)[\s._-]*\d*|"
+    r"vts[\s._-]*\d+[\s._-]*\d*|dvd[\s._-]*video|screen[\s._-]*recording.*|"
     r"handbrake.*|ffmpeg.*|lavf\d+.*|mkvmerge.*|gpac.*|iso\s*media.*|mp4.*|matroska.*|"
     r"untitled.*|unknown.*|default.*|eng|english|und|n/a|none|test|sample|temp|tmp|clip\d*|vid_?\d*|img_?\d*|mov_?\d*|"
     r"[0-9a-f]{12,}|[a-z0-9]{10,})$"
@@ -1303,7 +1304,7 @@ CONTAINER_JUNK_TITLE_RE = re.compile(
 
 
 def probe_video_container_title(stream_url, http_session=None):
-    """Čita prvih 96 KB i zadnjih 96 KB MP4/MKV zaglavlja preko HTTP Range upita i izvlači ugrađeni naslov iz kontejnera."""
+    """Čita prvih 192 KB i zadnjih 384 KB MP4/MKV zaglavlja preko HTTP Range upita i izvlači ugrađeni naslov ili IMDb ID iz kontejnera."""
     if not stream_url or not str(stream_url).startswith("http"):
         return "", 0
     low_url = str(stream_url).lower()
@@ -1312,7 +1313,7 @@ def probe_video_container_title(stream_url, http_session=None):
 
     sess = http_session or session
     chunks = []
-    for rng in ("bytes=0-98303", "bytes=-98304"):
+    for rng in ("bytes=0-196607", "bytes=-393216"):
         try:
             r = sess.get(
                 stream_url,
@@ -1321,7 +1322,7 @@ def probe_video_container_title(stream_url, http_session=None):
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
                 },
                 allow_redirects=True,
-                timeout=(2.5, 4),
+                timeout=(5, 10),
             )
             if r.status_code in (200, 206):
                 ctype = (r.headers.get("Content-Type") or "").lower()
@@ -1338,18 +1339,18 @@ def probe_video_container_title(stream_url, http_session=None):
     raw_bytes = b"\n".join(chunks)
     raw_candidates = []
 
-    # 1. MP4/M4V/MOV moov/udta/meta ©nam atom
+    # 1. MP4/M4V/MOV moov/udta/meta ©nam atom (svi UTF-8 / text data flagovi)
     for m in re.finditer(b"\xa9nam", raw_bytes):
         pos = m.end()
-        window = raw_bytes[pos:pos + 220]
-        dm = re.search(b"data\x00\x00\x00\x01\x00\x00\x00\x00([^\x00-\x1f]{3,140})", window)
+        window = raw_bytes[pos:pos + 260]
+        dm = re.search(b"data\x00\x00\x00[\x01\x15]\x00\x00\x00\x00([^\x00-\x1f]{3,160})", window)
         if dm:
             try:
                 raw_candidates.append(dm.group(1).decode("utf-8", errors="ignore").strip())
             except Exception:
                 pass
 
-    # 2. MKV / Matroska Info Segment Title element (0x7BA9 + VINT + UTF-8)
+    # 2. MKV / Matroska Info Segment Title element (0x7BA9 + 1-byte ili 2-byte VINT + UTF-8)
     for m in re.finditer(b"\x7b\xa9", raw_bytes):
         pos = m.end()
         if pos < len(raw_bytes):
@@ -1362,11 +1363,27 @@ def probe_video_container_title(stream_url, http_session=None):
                         raw_candidates.append(val_bytes.decode("utf-8", errors="ignore").strip())
                     except Exception:
                         pass
+            elif 0x40 <= vint <= 0x7F and pos + 1 < len(raw_bytes):
+                slen = ((vint & 0x3F) << 8) | raw_bytes[pos + 1]
+                if 3 <= slen <= 200:
+                    val_bytes = raw_bytes[pos + 2:pos + 2 + slen]
+                    if len(val_bytes) == slen and all(32 <= b < 127 or b >= 0xC2 for b in val_bytes):
+                        try:
+                            raw_candidates.append(val_bytes.decode("utf-8", errors="ignore").strip())
+                        except Exception:
+                            pass
+
+    # 3. Ugrađeni IMDb ID (tt1234567) unutar komentara / opisa kontejnera
+    imdb_m = re.search(b"\b(tt\d{7,8})\b", raw_bytes)
+    if imdb_m:
+        raw_candidates.append(imdb_m.group(1).decode("ascii", errors="ignore"))
 
     for cand in raw_candidates:
         cand_clean = re.sub(r"[\x00-\x1f]+", " ", cand).strip()
-        if not cand_clean or len(cand_clean) < 3 or len(cand_clean) > 120:
+        if not cand_clean or len(cand_clean) < 3 or len(cand_clean) > 140:
             continue
+        if re.match(r"^tt\d{7,8}$", cand_clean, re.I):
+            return cand_clean.lower(), 0
         if CONTAINER_JUNK_TITLE_RE.match(cand_clean):
             continue
         cleaned, yr = clean_filename_to_title(cand_clean, fallback_to_stem=False)
