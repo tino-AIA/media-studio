@@ -143,7 +143,8 @@ BLOCKED_NOISE_RE = re.compile(
     r"slamdunk|sakuragi|revilla[\s._-]*at[\s._-]*sotto|br[\s._-]*at[\s._-]*vs|xxxtentacion|"
     r"italian\s*\+|spanish\s*\+|german\s*\+|french\s*\+|doblado|dublado|lektor|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
-    r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana\d{4,})|\b\d+\s+europe\s+porn\b)"
+    r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana(?:\d{4,}|[\s._-]*dig))|"
+    r"\b(?:\d+\s+europe\s+porn|lolcats|picha\s+de\s+hitler|true\s+hollywood\s+story|pstar\s+ginger\s+lynn|fast\s+food\s+1989)\b)"
 )
 
 SOFT_GENRE_MARKERS_RE = re.compile(
@@ -226,6 +227,9 @@ NON_ADULT_GENRE_OVERRIDES = [
     (re.compile(r"(?i)\bhotel[\s._-]*hell\b"), ["Akcija i avantura", "Horor"]),
     (re.compile(r"(?i)\bcannibal[\s._-]*orgy\b"), ["Horor"]),
     (re.compile(r"(?i)\bgangsta[\s._-]*rap:?\s*the[\s._-]*glockumentary\b"), ["Komedija"]),
+    (re.compile(r"(?i)\bvieni[\s._-]*avanti[\s._-]*cretino\b"), ["Komedija"]),
+    (re.compile(r"(?i)\bw[\s._-]*la[\s._-]*foca\b"), ["Komedija"]),
+    (re.compile(r"(?i)\bzombies?'?[\s._-]*lake\b"), ["Horor"]),
 ]
 
 
