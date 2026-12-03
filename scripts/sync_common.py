@@ -189,7 +189,9 @@ EXPLICIT_DUB_KEYWORDS = [
     "german dub", "italian dub", "hindi dubbed", "truefrench", "vostfr",
     "audio latino", "latino", "castellano", "espanol", "español", "sub espanol", "sub español",
     "lektor pl", "lektor polski", "polski lektor", "dubbing pl", "polski dubbing", "polish dub", "pldub",
-    "staffel", "german audio", "deutsch dub"
+    "staffel", "german audio", "deutsch dub",
+    "thuyet minh", "thuyetminh", "vietsub", "viet sub", "long tieng", "longtieng",
+    "tagalog dub", "indonesian dub", "bahasa dub"
 ]
 
 NON_ENGLISH_LANG_TOKENS = {
