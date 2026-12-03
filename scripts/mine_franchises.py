@@ -197,7 +197,7 @@ def search_archive_candidates_for_movie(details, imdb_id):
     queries = []
     if imdb_id:
         queries.append(
-            f'mediatype:movies AND "{imdb_id}" AND format:("MPEG4" OR "Matroska") '
+            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{imdb_id}" AND format:("MPEG4" OR "Matroska") '
             f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] AND -subject:trailer'
         )
 
@@ -215,13 +215,13 @@ def search_archive_candidates_for_movie(details, imdb_id):
     for tv in title_variants[:2]:
         slug_part = re.sub(r"[^a-z0-9]+", "*", tv.lower()).strip("*")
         queries.append(
-            f'mediatype:movies AND (title:"{tv}" OR identifier:*{slug_part}*) '
+            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND (title:"{tv}" OR identifier:*{slug_part}*) '
             f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
         if rel_year > 0:
             queries.append(
-                f'mediatype:movies AND "{tv}" AND "{rel_year}" '
+                f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{tv}" AND "{rel_year}" '
                 f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
                 f'AND -subject:trailer AND -subject:news'
             )
