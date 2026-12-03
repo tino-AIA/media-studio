@@ -74,6 +74,7 @@ from sync_franchises import (
     resolve_collection_id_by_name,
     run_franchises_sync,
 )
+from unpack_existing_packages import unpack_existing_packages
 
 mem_lock = threading.RLock()
 
@@ -541,6 +542,11 @@ def mine_franchises():
         f"Pronađeno {added_count[0]} novih + reaktivirano {reactivated_count[0]} postojećih dijelova franšiza. ===",
         flush=True,
     )
+
+    try:
+        unpack_existing_packages()
+    except Exception as e:
+        print(f"  ⚠ Upozorenje kod raspakiravanja paketa nakon rudarenja franšiza: {e}", flush=True)
 
     run_franchises_sync()
 
