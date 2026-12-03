@@ -12,7 +12,7 @@ from urllib.parse import unquote
 import requests
 import requests.api
 
-socket.setdefaulttimeout(15)
+socket.setdefaulttimeout(18)
 
 _ORIG_SESSION_REQUEST = requests.Session.request
 _ORIG_API_REQUEST = requests.api.request
@@ -23,8 +23,8 @@ def _enforced_timeout_request(self, method, url, *args, **kwargs):
         kwargs["timeout"] = (5, 25)
         return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 5):
-        kwargs["timeout"] = (2.5, 4.5)
+    if t is None:
+        kwargs["timeout"] = (5, 14)
     return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
 
 
@@ -33,8 +33,8 @@ def _enforced_api_request(method, url, **kwargs):
         kwargs["timeout"] = (5, 25)
         return _ORIG_API_REQUEST(method, url, **kwargs)
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 5):
-        kwargs["timeout"] = (2.5, 4.5)
+    if t is None:
+        kwargs["timeout"] = (5, 14)
     return _ORIG_API_REQUEST(method, url, **kwargs)
 
 
@@ -73,6 +73,7 @@ from sync_common import (
     sanitize_tmdb_rating,
     supabase_deactivate_archive_id,
     supabase_upsert,
+    translate_to_croatian,
     validate_movie_match,
     verify_stream_url_playable,
 )
@@ -108,7 +109,7 @@ from mine_adult_hd_movies import (
 
 SITE_PREFIX_RE = re.compile(r"(?i)^(?:sanet\.st|www\.[a-z0-9\-]+\.[a-z]{2,4})[\s._-]+")
 ADULT_HARD_HINT_RE = re.compile(
-    r"(?i)(?:\b(?:xxx|porn|porno|erotic|erotica|softcore|soft[\s._-]*core|adult[\s._-]*vhs|sexploitation|playboy|penthouse|hustler|vivamax|emmanuelle)\b)"
+    r"(?i)(?:\b(?:xxx|porn|porno|erotic|erotica|softcore|soft[\s._-]*core|adult[\s._-]*vhs|adultfilm|pinku|sexploitation|playboy|penthouse|hustler|vivamax|emmanuelle)\b)"
 )
 
 mem_lock = threading.RLock()
@@ -126,8 +127,8 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-CHECKPOINT_ARCHIVE_ID = "checkpoint:archive_radar_sniffer_v2"
-MAX_RADAR_DURATION_SECONDS = 40 * 60
+CHECKPOINT_ARCHIVE_ID = "checkpoint:archive_radar_sniffer_v3"
+MAX_RADAR_DURATION_SECONDS = 42 * 60
 TARGET_CANDIDATES_PER_RUN = 1050
 MIN_SNIFFER_FILE_SIZE_MB = 300
 MAX_SNIFFER_FILE_SIZE_MB = 25000
@@ -144,21 +145,17 @@ KNOWN_CORE_COLLECTIONS = {
     "movies",
 }
 
-NOISE_EXCLUSIONS = (
-    "AND -collection:television AND -collection:classic_tv AND -collection:television_inbox "
-    "AND -collection:vhskids AND -collection:anime AND -collection:anime_miscellaneous "
-    "AND -collection:animationandcartoons AND -collection:prelinger "
-    "AND -collection:audio_religion AND -collection:audio_islamic AND -collection:audio_bookspoetry "
-    "AND -subject:trailer AND -subject:news AND -subject:television AND -subject:podcast AND -subject:vlog"
+# Lagane negacije koje ne ruše Lucene tražilicu na Archive.org-u
+LIGHT_EXCLUSIONS = (
+    "AND -collection:prelinger AND -collection:television AND -collection:vhskids "
+    "AND -subject:trailer AND -subject:news AND -subject:television AND -subject:podcast"
 )
 
+# 7 uravnoteženih sondi s brzim, optimiziranim upitima
 RADAR_PROBES = [
     {
         "name": "Sonda-1: Mid-Size Clean Movies (320MB-650MB | week desc)",
-        "q": (
-            f"mediatype:movies AND item_size:[335000000 TO 680000000] "
-            f"AND -collection:opensource_movies AND -collection:moviesandfilms {NOISE_EXCLUSIONS}"
-        ),
+        "q": f"mediatype:movies AND item_size:[335000000 TO 680000000] {LIGHT_EXCLUSIONS}",
         "sort": "week desc",
         "max_pages": 3,
         "quota": 160,
@@ -167,9 +164,8 @@ RADAR_PROBES = [
         "name": "Sonda-2: Movie Trilogies & Film Packs (2GB-250GB | downloads desc)",
         "q": (
             'mediatype:(movies OR data) '
-            'AND (trilogy OR trilogia OR tetralogy OR quadrilogy OR pentalogy OR saga OR boxset OR "complete collection" OR "movie pack" OR "film collection") '
-            'AND item_size:[2000000000 TO 260000000000] '
-            'AND -subject:news AND -subject:gameplay AND -subject:longplay AND -subject:walkthrough'
+            'AND (trilogy OR trilogia OR tetralogy OR quadrilogy OR saga OR boxset OR "complete collection" OR "movie pack") '
+            'AND item_size:[2000000000 TO 260000000000] AND -subject:news AND -subject:gameplay'
         ),
         "sort": "downloads desc",
         "max_pages": 3,
@@ -179,8 +175,7 @@ RADAR_PROBES = [
         "name": "Sonda-3: Mega-Paketi & Kompletne Serije (14GB-450GB | downloads desc)",
         "q": (
             "mediatype:(movies OR data) AND item_size:[15000000000 TO 480000000000] "
-            "AND -collection:prelinger AND -collection:audio_religion AND -collection:audio_islamic "
-            "AND -subject:news AND -subject:gameplay AND -subject:longplay AND -subject:walkthrough"
+            "AND -collection:prelinger AND -subject:news AND -subject:gameplay AND -subject:longplay"
         ),
         "sort": "downloads desc",
         "max_pages": 3,
@@ -188,44 +183,41 @@ RADAR_PROBES = [
     },
     {
         "name": "Sonda-4: No-ItemSize Index Clean Movies (week desc bez item_size filtra)",
-        "q": (
-            f"mediatype:movies AND -collection:opensource_movies AND -collection:additional_collections_video "
-            f"{NOISE_EXCLUSIONS}"
-        ),
+        "q": f"mediatype:movies AND -collection:opensource_movies {LIGHT_EXCLUSIONS}",
         "sort": "week desc",
         "max_pages": 3,
         "quota": 150,
     },
     {
-        "name": "Sonda-5: Grindhouse / Adult / Sexploitation Kolekcije (downloads desc)",
+        "name": "Sonda-5: Grindhouse / Adult / Sexploitation / Pinku (downloads desc)",
         "q": (
-            "(collection:adultvhs OR collection:mensmagazines_post70s OR collection:erotica "
-            "OR collection:sexploitation OR collection:grindhouse OR collection:drivein_movies "
+            "(collection:adultvhs OR collection:adultfilm OR collection:pinku-eiga-society "
+            "OR collection:mensmagazines_post70s OR collection:erotica OR collection:sexploitation "
+            "OR collection:grindhouse OR collection:frank-moore-archives "
             "OR subject:erotic OR subject:sexploitation OR subject:softcore OR subject:adult) "
             "AND item_size:[330000000 TO 50000000000]"
         ),
         "sort": "downloads desc",
         "max_pages": 3,
-        "quota": 160,
+        "quota": 170,
     },
     {
         "name": "Sonda-6: Tematske Filmske Kolekcije (cinemagreats/scifi/horror/classic | week desc)",
         "q": (
             "(collection:cinemagreats OR collection:scifi_movies OR collection:horror_movies "
-            "OR collection:classic_cinema OR collection:european_cinema OR collection:action_movies "
-            "OR collection:comedy_films OR collection:mystery_suspense) "
+            "OR collection:classic_cinema OR collection:european_cinema OR collection:drivein_movies) "
             "AND item_size:[350000000 TO 80000000000]"
         ),
         "sort": "week desc",
         "max_pages": 3,
-        "quota": 140,
+        "quota": 130,
     },
     {
         "name": "Sonda-7: Hidden Data/Audio Video Vaults (month desc)",
         "q": (
             "mediatype:(audio OR data) AND item_size:[450000000 TO 120000000000] "
-            "AND -collection:audio_religion AND -collection:audio_islamic AND -collection:audio_bookspoetry "
-            "AND -collection:opensource_audio AND -subject:audiobook AND -subject:podcast AND -subject:radio AND -subject:news"
+            "AND -collection:librivoxaudio AND -collection:audio_bookspoetry "
+            "AND -subject:audiobook AND -subject:podcast AND -subject:news"
         ),
         "sort": "month desc",
         "max_pages": 2,
@@ -251,13 +243,20 @@ def _supabase_headers(prefer=""):
     return headers
 
 
-def direct_json_get(url, params=None, timeout=(2.5, 4.5)):
-    try:
-        r = _HTTP_SESSION.get(url, params=params, timeout=timeout)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
-        pass
+def direct_json_get(url, params=None, timeout=(5, 14)):
+    """Otporan HTTP GET s 1 automatskim ponavljanjem ako Archive.org tražilica trenutno kasni."""
+    for attempt in range(2):
+        try:
+            r = _HTTP_SESSION.get(url, params=params, timeout=timeout)
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                time.sleep(1.5)
+                continue
+        except Exception:
+            if attempt == 0:
+                time.sleep(1.0)
+                continue
     return None
 
 
@@ -338,7 +337,7 @@ def queue_series_seed_item(ident, raw_title, arch_md):
 def run_archive_radar_sniffer():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_RADAR_DURATION_SECONDS
-    print("=== [ARCHIVE RADAR SNIFFER v2] Uravnoteženo sondiranje 7 slijepih pjega + trilogija/paketa ===", flush=True)
+    print("=== [ARCHIVE RADAR SNIFFER v3] Stabilno sondiranje 7 slijepih pjega + 18+ fallback + uploaderi ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, seen_concert_tmdb_ids, seen_concert_title_years, _ = fetch_existing_catalog_state("concert")
@@ -392,6 +391,7 @@ def run_archive_radar_sniffer():
         probe_quota = int(probe.get("quota") or 150)
         probe_added = 0
         total_found = 0
+        api_ok = False
 
         for pg in range(cur_pg, cur_pg + probe["max_pages"]):
             if probe_added >= probe_quota or len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
@@ -406,8 +406,12 @@ def run_archive_radar_sniffer():
                     "page": pg,
                     "output": "json",
                 },
+                timeout=(5, 14),
             )
-            resp = (data or {}).get("response") or {}
+            if not data or "response" not in data:
+                break
+            api_ok = True
+            resp = data.get("response") or {}
             total_found = int(resp.get("numFound") or total_found)
             docs = resp.get("docs") or []
             cur_pg = pg + 1
@@ -446,9 +450,11 @@ def run_archive_radar_sniffer():
                 candidate_docs.append(doc)
                 probe_added += 1
 
-        probe_pages[p_key] = cur_pg
+        if api_ok:
+            probe_pages[p_key] = cur_pg
+        status_note = f"indeksirano {total_found} stavki" if api_ok else "API timeout (preskočeno za sljedeći ciklus)"
         print(
-            f"  · {probe['name']}: indeksirano {total_found} stavki -> +{probe_added} kandidata (ukupno u redu: {len(candidate_docs)}).",
+            f"  · {probe['name']}: {status_note} -> +{probe_added} kandidata (ukupno u redu: {len(candidate_docs)}).",
             flush=True,
         )
 
@@ -583,7 +589,7 @@ def run_archive_radar_sniffer():
 
             clean_fn = SITE_PREFIX_RE.sub("", os.path.basename(best["filename"])).strip()
             arch_rt = int(best.get("duration_mins") or 0)
-            if 0 < arch_rt < 52 or arch_rt > 280:
+            if 0 < arch_rt < 48 or arch_rt > 280:
                 continue
 
             blob_check = f"{ident} {clean_raw_title} {clean_fn} {doc.get('subject') or ''}"
@@ -595,6 +601,7 @@ def run_archive_radar_sniffer():
             if not parsed_y:
                 parsed_y = extract_year_from_text(f"{clean_fn} {clean_raw_title} {ident}")
 
+            # 1) 18+ ruta (Put A: TMDB Adult + Put B: Verificirani Archive.org 18+ bez TMDB-a)
             if is_adult_probe and not BLOCKED_LGBT_RE.search(blob_check):
                 adult_det = lookup_tmdb_adult_by_imdb(imdb_id) if imdb_id else None
                 if not adult_det and title_cands:
@@ -641,11 +648,70 @@ def run_archive_radar_sniffer():
                             if upl_clean and "@" in upl_clean:
                                 discovered_uploaders.add(upl_clean)
                             print(
-                                f"  + [18+ RADAR | {int(sz_mb)}MB | {', '.join(a_genres)}] "
+                                f"  + [18+ RADAR-TMDB | {int(sz_mb)}MB | {', '.join(a_genres)}] "
                                 f"{adult_det['hr_title']} ({a_rel_year}) [{clean_fn}]",
                                 flush=True,
                             )
                             continue
+
+                # Put B: Verificirani 18+ film iz pouzdane 18+ kolekcije (npr. adultfilm, adultvhs, pinku-eiga-society) bez TMDB zapisa
+                ok_xxx, xxx_title = is_verified_non_tmdb_xxx(ident, doc, arch_md, title_cands, arch_rt, best)
+                if ok_xxx and xxx_title:
+                    save_aid = ident if len(movie_groups) == 1 else f"{ident},part-{grp_idx + 1}"
+                    norm_x = normalize_for_exact_title_compare(xxx_title)
+                    x_year = parsed_y if 1965 <= parsed_y <= MAX_MOVIE_YEAR else 0
+                    if save_aid not in existing_archive_ids and (not norm_x or (norm_x, x_year) not in seen_title_years):
+                        if verify_stream_url_playable(best["stream_url"]):
+                            a_genres = resolve_adult_genres(None, ident, arch_md, xxx_title)
+                            q_score = best.get("quality_score") or compute_true_quality_score(
+                                best["filename"], sz_mb, arch_rt, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
+                            )
+                            raw_desc = arch_md.get("description") or doc.get("description") or ""
+                            if isinstance(raw_desc, list):
+                                raw_desc = " ".join(str(x) for x in raw_desc)
+                            clean_desc = re.sub(r"<[^>]+>", " ", str(raw_desc)).strip()[:600]
+                            hr_desc = translate_to_croatian(clean_desc) if clean_desc else ""
+                            with mem_lock:
+                                existing_archive_ids.add(save_aid)
+                                if norm_x:
+                                    seen_title_years.add((norm_x, x_year))
+                                existing_stream_urls.add(best["stream_url"])
+                                added_adult[0] += 1
+                            supabase_upsert(
+                                "catalog_items",
+                                [{
+                                    "archive_id": save_aid,
+                                    "tmdb_id": 0,
+                                    "title": xxx_title,
+                                    "media_type": "movie",
+                                    "genres": a_genres,
+                                    "release_year": x_year,
+                                    "rating": 6.2,
+                                    "popularity_score": float(q_score * 10.0),
+                                    "description_hr": hr_desc,
+                                    "poster_url": f"https://archive.org/services/img/{ident}",
+                                    "backdrop_url": "",
+                                    "stream_url": best["stream_url"],
+                                    "is_featured": False,
+                                    "is_valid": True,
+                                    "tmdb_runtime": arch_rt,
+                                    "archive_runtime": arch_rt,
+                                }],
+                                "archive_id",
+                            )
+                            item_had_valid_hit = True
+                            if upl_clean and "@" in upl_clean:
+                                discovered_uploaders.add(upl_clean)
+                            print(
+                                f"  + [18+ RADAR-VAULT | {int(sz_mb)}MB | {', '.join(a_genres)}] "
+                                f"{xxx_title} ({x_year or 'N/A'}) [{clean_fn}]",
+                                flush=True,
+                            )
+                            continue
+
+            # 2) Standardni igrani film ili koncert preko TMDB-a
+            if arch_rt < 52:
+                continue
 
             details = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
             match_src = "IMDb" if details else "FILENAME/TMDB"
@@ -898,7 +964,7 @@ def run_archive_radar_sniffer():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ARCHIVE RADAR SNIFFER v2] Završeno za {elapsed:.1f} min! "
+        f"=== [ARCHIVE RADAR SNIFFER v3] Završeno za {elapsed:.1f} min! "
         f"Filmovi: +{added_movies[0]} novih / ↻{upgraded_movies[0]} nadograđenih | "
         f"18+: +{added_adult[0]} | Koncerti: +{added_concerts[0]} | Serije-paketi u redu: +{queued_series[0]}. ===",
         flush=True,
