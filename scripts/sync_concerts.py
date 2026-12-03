@@ -435,7 +435,7 @@ def find_better_concert_on_archive(title, year, exclude_ids, deadline_ts):
 
     year_clause = f" AND year:[{year - 1} TO {year + 1}]" if year > 0 else ""
     query = (
-        f'title:"{clean_q}"{year_clause} AND mediatype:movies '
+        f'title:"{clean_q}"{year_clause} AND mediatype:(movies OR data OR texts OR software OR opensource OR web) '
         f'AND -collection:vhsconcerts_music AND -subject:trailer AND -subject:interview'
     )
     data = safe_get(
@@ -606,19 +606,19 @@ def run_concerts_sync():
     candidate_docs = {}
 
     collection_queries = [
-        ('mediatype:movies AND title:("Classic Albums") AND -subject:trailer', 4, "Rock i Metal"),
-        ("mediatype:movies AND collection:live_music_video AND -subject:trailer AND -subject:interview AND -subject:news", 4, None),
-        ("mediatype:movies AND collection:concerts AND -subject:trailer AND -subject:interview AND -subject:news", 5, None),
-        ("mediatype:movies AND collection:vhsconcerts_music AND -subject:trailer AND -subject:interview AND -subject:news", 6, None),
-        ("mediatype:movies AND collection:harry-styles-concert-videos AND -subject:trailer", 3, "Pop glazba"),
-        ("mediatype:movies AND collection:moonalicevideo AND -subject:trailer", 2, "Rock i Metal"),
-        ("mediatype:movies AND collection:goldenrod-festival-archive AND -subject:trailer", 2, "Rock i Metal"),
-        ("mediatype:movies AND collection:quarantine-happy-hour-music AND -subject:trailer", 2, "Pop glazba"),
-        ("mediatype:movies AND collection:12minuteslive AND -subject:trailer", 2, "Rock i Metal"),
-        ("mediatype:movies AND collection:access-to-bluegrass AND -subject:trailer", 2, "Klasika i Jazz"),
-        ('mediatype:movies AND collection:artsandmusicvideos AND title:(concert OR live OR tour) AND -subject:trailer', 4, None),
-        ('mediatype:movies AND collection:opensource_movies AND item_size:[350000000 TO 150000000000] AND title:(concert OR "live at" OR "live in" OR wembley OR "world tour") AND title:(1080p OR 720p OR bluray OR dvd) AND -subject:trailer', 3, None),
-        ('mediatype:movies AND collection:additional_collections_video AND item_size:[350000000 TO 150000000000] AND title:(concert OR "live at" OR "live in" OR wembley OR "world tour") AND -subject:trailer', 3, None),
+        ('mediatype:(movies OR data OR texts OR software OR opensource OR web) AND title:("Classic Albums") AND -subject:trailer', 4, "Rock i Metal"),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:live_music_video AND -subject:trailer AND -subject:interview AND -subject:news", 4, None),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:concerts AND -subject:trailer AND -subject:interview AND -subject:news", 5, None),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:vhsconcerts_music AND -subject:trailer AND -subject:interview AND -subject:news", 6, None),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:harry-styles-concert-videos AND -subject:trailer", 3, "Pop glazba"),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:moonalicevideo AND -subject:trailer", 2, "Rock i Metal"),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:goldenrod-festival-archive AND -subject:trailer", 2, "Rock i Metal"),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:quarantine-happy-hour-music AND -subject:trailer", 2, "Pop glazba"),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:12minuteslive AND -subject:trailer", 2, "Rock i Metal"),
+        ("mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:access-to-bluegrass AND -subject:trailer", 2, "Klasika i Jazz"),
+        ('mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:artsandmusicvideos AND title:(concert OR live OR tour) AND -subject:trailer', 4, None),
+        ('mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:opensource_movies AND item_size:[350000000 TO 150000000000] AND title:(concert OR "live at" OR "live in" OR wembley OR "world tour") AND title:(1080p OR 720p OR bluray OR dvd) AND -subject:trailer', 3, None),
+        ('mediatype:(movies OR data OR texts OR software OR opensource OR web) AND collection:additional_collections_video AND item_size:[350000000 TO 150000000000] AND title:(concert OR "live at" OR "live in" OR wembley OR "world tour") AND -subject:trailer', 3, None),
     ]
 
     for q, max_pages, hint in collection_queries:
@@ -671,9 +671,9 @@ def run_concerts_sync():
         artist, hint_genre = task
         clean_artist = artist.replace('"', "").strip()
         if len(clean_artist) <= 3:
-            q = f'mediatype:movies AND title:"{clean_artist}" AND (title:(live OR concert OR tour OR wembley) OR collection:concerts OR collection:vhsconcerts_music OR subject:concert) AND -subject:trailer'
+            q = f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND title:"{clean_artist}" AND (title:(live OR concert OR tour OR wembley) OR collection:concerts OR collection:vhsconcerts_music OR subject:concert) AND -subject:trailer'
         else:
-            q = f'mediatype:movies AND title:"{clean_artist}" AND (title:(live OR concert OR tour OR unplugged OR wembley OR budokan OR arena OR stadium) OR collection:live_music_video OR collection:concerts OR collection:vhsconcerts_music OR subject:concert) AND -subject:trailer AND -subject:interview'
+            q = f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND title:"{clean_artist}" AND (title:(live OR concert OR tour OR unplugged OR wembley OR budokan OR arena OR stadium) OR collection:live_music_video OR collection:concerts OR collection:vhsconcerts_music OR subject:concert) AND -subject:trailer AND -subject:interview'
         data = safe_get(
             "https://archive.org/advancedsearch.php",
             params={
