@@ -260,7 +260,7 @@ def search_archive_single_combined_query(details):
         return []
 
     q = (
-        f'mediatype:(movies OR data) AND ({" OR ".join(or_clauses)}) '
+        f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND ({" OR ".join(or_clauses)}) '
         f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
         f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
     )
