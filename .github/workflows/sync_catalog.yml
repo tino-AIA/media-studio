@@ -6,12 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Što sinkronizirati (all, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams)'
+        description: 'Što sinkronizirati (all, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams)'
         required: true
         default: 'all'
         type: choice
         options:
           - all
+          - radar_sniffer
           - authors
           - franchises
           - mine_franchises
@@ -82,8 +83,29 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python scripts/mine_hidden_hd_movies.py
 
+  archive-radar-sniffer:
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'radar_sniffer'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Run Archive.org Blindspot Radar Sniffer
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -u scripts/archive_radar_sniffer.py
+
   mine-trusted-uploaders:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'trusted_uploaders'))
+    needs: [mine-hidden-hd-movies, archive-radar-sniffer]
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'trusted_uploaders')))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -191,7 +213,8 @@ jobs:
         run: python -u scripts/categorize_adult_subcategories.py
 
   sync-series-cartoons:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'series_cartoons'))
+    needs: [archive-radar-sniffer]
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'series_cartoons')))
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -231,7 +254,7 @@ jobs:
         run: python scripts/sync_concerts.py
 
   mine-franchises:
-    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies]
+    needs: [sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies]
     if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_franchises')))
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -252,7 +275,7 @@ jobs:
         run: python -u scripts/mine_franchises.py
 
   sync-authors:
-    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts]
+    needs: [sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts]
     if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'authors')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -273,7 +296,7 @@ jobs:
         run: python scripts/sync_authors.py
 
   sync-franchises:
-    needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts, mine-franchises]
+    needs: [sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts, mine-franchises]
     if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'franchises')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -497,7 +520,7 @@ jobs:
 
   keep-repo-alive:
     if: always()
-    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers, check-dead-streams]
+    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers, check-dead-streams]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -505,6 +528,7 @@ jobs:
         with:
           ref: main
       - name: Update sync timestamp
+        continue-on-error: true
         run: |
           mkdir -p .github
           date -u +"%Y-%m-%d %H:%M:%S UTC" > .github/last_sync.txt
@@ -512,5 +536,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .github/last_sync.txt
           git diff --staged --quiet || git commit -m "chore: keep repository and sync schedule active"
-          git pull --rebase origin main
-          git push origin main
+          git pull --rebase origin main || true
+          git push origin main || true
