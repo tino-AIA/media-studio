@@ -393,6 +393,10 @@ object SupabaseRepository {
         val isShortCartoon = item.genres.any { it in SHORT_CARTOON_GENRES } ||
             item.title.contains("kratki", ignoreCase = true)
 
+        if (item.mediaType == "series" && !item.streamUrl.startsWith("http")) {
+            return true
+        }
+
         if (item.mediaType == "movie" && item.archiveRuntime > 0) {
             if (item.tmdbRuntime >= 65) {
                 val minAllowed = (item.tmdbRuntime * 0.72).toInt()
