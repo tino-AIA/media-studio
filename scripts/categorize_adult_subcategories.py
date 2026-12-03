@@ -143,7 +143,7 @@ BLOCKED_NOISE_RE = re.compile(
     r"slamdunk|sakuragi|revilla[\s._-]*at[\s._-]*sotto|br[\s._-]*at[\s._-]*vs|xxxtentacion|"
     r"italian\s*\+|spanish\s*\+|german\s*\+|french\s*\+|doblado|dublado|lektor|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
-    r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana\d{4,}))"
+    r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana\d{4,})|\b\d+\s+europe\s+porn\b)"
 )
 
 SOFT_GENRE_MARKERS_RE = re.compile(
@@ -364,6 +364,8 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
         fn_stem = PART_NUM_RE.sub(" ", os.path.splitext(os.path.basename(unquote(best["filename"])))[0]).strip()
         clean_t, parsed_y = clean_filename_to_title(fn_stem, fallback_to_stem=True)
         if not clean_t or len(clean_t) < 3 or GENERIC_STEM_RE.match(clean_t):
+            if is_multi:
+                continue
             clean_t, parsed_y2 = clean_filename_to_title(str(raw_item_title), fallback_to_stem=True)
             if not parsed_y:
                 parsed_y = parsed_y2
