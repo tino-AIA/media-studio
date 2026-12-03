@@ -310,7 +310,7 @@ def is_allowed_mainstream_production(details):
     is_mainstream_country = bool(countries & MAINSTREAM_PRODUCTION_COUNTRIES)
 
     if is_mainstream_lang and (not countries or is_mainstream_country):
-        return vote_cnt >= 250 or (vote_avg >= 6.8 and vote_cnt >= 120)
+        return vote_cnt >= 35 or (vote_avg >= 6.2 and vote_cnt >= 20)
 
     # Međunarodni klasici i festivalski pobjednici (npr. Studio Ghibli, Mizoguchi, Kurosawa, Wong Kar-wai, Oshima, Tropa de Elite)
     rel_y = extract_year_from_text(details.get("release_date") or "")
