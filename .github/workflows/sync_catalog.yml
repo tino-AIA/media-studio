@@ -276,7 +276,7 @@ jobs:
     needs: [sync-movies, mine-hidden-hd-movies, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts, mine-franchises]
     if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'franchises')))
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -291,7 +291,7 @@ jobs:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/sync_franchises.py
+        run: python -u scripts/sync_franchises.py
 
   fix-cartoon-movie-mixups:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'fix_cartoon_mixups'
