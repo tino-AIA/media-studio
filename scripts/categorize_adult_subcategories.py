@@ -47,6 +47,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    probe_video_container_title,
     session as _sc_session,
     supabase_patch_row,
     supabase_upsert,
@@ -368,11 +369,17 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
         fn_stem = PART_NUM_RE.sub(" ", os.path.splitext(os.path.basename(unquote(best["filename"])))[0]).strip()
         clean_t, parsed_y = clean_filename_to_title(fn_stem, fallback_to_stem=True)
         if not clean_t or len(clean_t) < 3 or GENERIC_STEM_RE.match(clean_t):
-            if is_multi:
-                continue
-            clean_t, parsed_y2 = clean_filename_to_title(str(raw_item_title), fallback_to_stem=True)
-            if not parsed_y:
-                parsed_y = parsed_y2
+            c_title, c_year = probe_video_container_title(best["stream_url"], http_session=_FAST_SESSION)
+            if c_title and len(c_title) >= 3 and not GENERIC_STEM_RE.match(c_title):
+                clean_t = c_title
+                if not parsed_y and c_year:
+                    parsed_y = c_year
+            else:
+                if is_multi:
+                    continue
+                clean_t, parsed_y2 = clean_filename_to_title(str(raw_item_title), fallback_to_stem=True)
+                if not parsed_y:
+                    parsed_y = parsed_y2
         if not clean_t or len(clean_t) < 3:
             continue
 
