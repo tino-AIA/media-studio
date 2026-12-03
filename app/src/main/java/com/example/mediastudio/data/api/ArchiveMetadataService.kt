@@ -320,7 +320,8 @@ object ArchiveMetadataModule {
                         val distinctEpNums = epsForSeason.mapIndexed { idx, ep ->
                             if (ep.episode > 0) ep.episode else idx + 1
                         }.toSet()
-                        if (reqCount <= 0 || distinctEpNums.size < reqCount) {
+                        val minRequired = if (sNum == 1) reqCount else (reqCount - 1).coerceAtLeast(1)
+                        if (reqCount <= 0 || distinctEpNums.size < minRequired) {
                             break
                         }
                         validSeasonNumbers.add(sNum)
