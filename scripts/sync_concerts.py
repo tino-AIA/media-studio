@@ -46,6 +46,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    probe_video_container_title,
     safe_get,
     state_lock,
     supabase_patch_row,
@@ -80,6 +81,12 @@ CONCERT_EVENT_REQUIRED_RE = re.compile(
     r"woodstock|glastonbury|montreux|rock\s+in\s+rio|live\s+aid|madison\s+square\s+garden|"
     r"royal\s+albert\s+hall|red\s+rocks|opera|symphony|philharmonic|orchestra|recital|"
     r"classic\s+albums|mtv|vh1|in\s+concert|world\s+tour|arena|stadium)\b)"
+)
+
+GENERIC_CONCERT_TITLE_RE = re.compile(
+    r"(?i)^(?:img|vid|mov|dsc|dcim|title|dvd[\s._-]*video|video|screen[\s._-]*recording|"
+    r"original|m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|"
+    r"[0-9a-f]{12,}|[a-z0-9]{10,}|concert|live|music|show|tape|track\s*\d+|vhs\d*)$"
 )
 
 CONCERT_ROCK_METAL_ARTISTS = [
@@ -724,9 +731,6 @@ def run_concerts_sync():
         if is_junk_concert(ident, f"{raw_title} {desc[:250]}"):
             return
 
-        if not CONCERT_EVENT_REQUIRED_RE.search(f"{ident} {raw_title} {subj}"):
-            return
-
         if contains_hentai_or_adult(ident, raw_title, desc) or \
            contains_blocked_regional_or_arabic(ident, raw_title, desc):
             return
@@ -736,6 +740,30 @@ def run_concerts_sync():
             raw_clean = re.sub(r"\s+", " ", str(raw_title)).strip()
             if len(raw_clean) > len(clean_t):
                 clean_t = raw_clean
+
+        has_event_signal = bool(CONCERT_EVENT_REQUIRED_RE.search(f"{ident} {raw_title} {subj}"))
+        is_generic_name = (not clean_t or len(clean_t) < 3 or bool(GENERIC_CONCERT_TITLE_RE.match(clean_t)))
+        if not has_event_signal and not is_generic_name:
+            return
+
+        videos, arch_md = get_archive_item_details(ident, min_size_mb=65, allow_mkv=True)
+        if not videos:
+            return
+        best = pick_best_video_file(videos)
+
+        if is_generic_name or not has_event_signal:
+            c_title, c_year = probe_video_container_title(best["stream_url"], http_session=_HTTP_SESSION)
+            if c_title and len(c_title) >= 3 and not GENERIC_CONCERT_TITLE_RE.match(c_title):
+                if is_junk_concert(ident, c_title) or contains_hentai_or_adult(c_title) or contains_blocked_regional_or_arabic(c_title):
+                    return
+                if not has_event_signal and not CONCERT_EVENT_REQUIRED_RE.search(c_title):
+                    return
+                clean_t = c_title
+                if not parsed_y and c_year:
+                    parsed_y = c_year
+            elif is_generic_name or not has_event_signal:
+                return
+
         if not clean_t or len(clean_t) < 3:
             return
 
@@ -750,11 +778,6 @@ def run_concerts_sync():
             current_tier = best_tier_by_norm.get(norm_c, -1)
             if current_tier > 0 or (current_tier == 0 and est_tier == 0):
                 return
-
-        videos, arch_md = get_archive_item_details(ident, min_size_mb=65, allow_mkv=True)
-        if not videos:
-            return
-        best = pick_best_video_file(videos)
         mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"]) if best["filename"].lower().endswith(".mkv") else None
         if is_foreign_dub_without_english(arch_md, ident, best["filename"], orig_lang="en"):
             return
