@@ -1480,29 +1480,47 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
     print(f"  Dodano {added_counter[0]} novih Disney, Ex-Yu i klasičnih crtića.", flush=True)
 
 
-def pop_queued_series_from_movies(existing_series_rows):
+def pop_queued_series_from_movies(existing_series_rows, extra_movie_rows=None):
     queued_cores = {}
     queued_ids_by_core = {}
     queued_row_ids_by_core = {}
-    for r in existing_series_rows:
-        aid = str(r.get("archive_id") or "")
-        if not aid.startswith("tv_queue:"):
+    combined_rows = list(existing_series_rows or []) + list(extra_movie_rows or [])
+    seen_row_ids = set()
+    for r in combined_rows:
+        rid = r.get("id")
+        if rid in seen_row_ids:
             continue
-        raw_t = str(r.get("title") or "").strip()
-        orig_arch_id = str(r.get("description_hr") or aid.split("tv_queue:", 1)[-1]).strip()
+        seen_row_ids.add(rid)
+        aid = str(r.get("archive_id") or "")
+        if not aid.startswith(("tv_queue:", "series_seed:")):
+            continue
+        raw_t = str(r.get("title") or "").replace("[SERIES-SEED]", "").strip()
+        orig_arch_id = ""
+        if aid.startswith("series_seed:"):
+            orig_arch_id = aid.split("series_seed:", 1)[-1].strip()
+            try:
+                meta_j = json.loads(str(r.get("description_hr") or "{}"))
+                if isinstance(meta_j, dict):
+                    orig_arch_id = str(meta_j.get("ident") or orig_arch_id).strip()
+                    raw_t = str(meta_j.get("title") or raw_t).strip()
+            except Exception:
+                pass
+        else:
+            orig_arch_id = str(r.get("description_hr") or aid.split("tv_queue:", 1)[-1]).strip()
+
         core = extract_series_core_title(raw_t)
         if len(core) >= 2:
             if core not in queued_cores:
                 queued_cores[core] = clean_tv_query_title(raw_t) or raw_t
             if orig_arch_id:
                 queued_ids_by_core.setdefault(core, set()).add(orig_arch_id)
-            queued_row_ids_by_core.setdefault(core, []).append(r["id"])
+            queued_row_ids_by_core.setdefault(core, []).append(rid)
         else:
-            supabase_patch_row("catalog_items", r["id"], {"archive_id": f"tv_queue_done:{r['id']}"})
+            supabase_patch_row("catalog_items", rid, {"archive_id": f"tv_queue_done:{rid}"})
     return queued_cores, queued_ids_by_core, queued_row_ids_by_core
 
 
-def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
+def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, all_movie_rows=None):
     print("3/4 Rudarenje TV i anime kolekcija iz hijerarhijske karte...", flush=True)
     discover_deadline = min(deadline_ts, time.monotonic() + PHASE3_DISCOVER_MAX_SECONDS)
     candidate_shows = {}
@@ -1516,7 +1534,7 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None):
         if int(r.get("tmdb_id") or 0) > 0
     }
 
-    queued_cores, queued_ids_by_core, queued_row_ids_by_core = pop_queued_series_from_movies(existing_series_rows or [])
+    queued_cores, queued_ids_by_core, queued_row_ids_by_core = pop_queued_series_from_movies(existing_series_rows or [], extra_movie_rows=all_movie_rows)
     if queued_cores:
         print(
             f"  Preuzeto {len(queued_cores)} serija iz filmskog reda čekanja (tv_queue): "
@@ -1827,7 +1845,7 @@ def run_series_and_cartoons_sync():
     p2_deadline = min(deadline_ts, time.monotonic() + PHASE2_REFRESH_MAX_SECONDS)
     refresh_incomplete_series(existing_series_rows, p2_deadline)
 
-    sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=existing_series_rows)
+    sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=existing_series_rows, all_movie_rows=all_movie_rows)
     elapsed_mins = (time.monotonic() - start_ts) / 60.0
     print(f"=== [SERIJE I CRTIĆI] Završeno za {elapsed_mins:.1f} min! Ukupno serija u katalogu: {len(seen_tmdb_series)} ===", flush=True)
 
