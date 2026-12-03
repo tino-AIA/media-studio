@@ -161,21 +161,22 @@ RADAR_PROBES = [
         "quota": 160,
     },
     {
-        "name": "Sonda-2: Movie Trilogies & Film Packs (2GB-250GB | downloads desc)",
+        "name": "Sonda-2: Movie Trilogies & Film Packs (2GB-120GB | downloads desc)",
         "q": (
             'mediatype:(movies OR data) '
-            'AND (trilogy OR trilogia OR tetralogy OR quadrilogy OR saga OR boxset OR "complete collection" OR "movie pack") '
-            'AND item_size:[2000000000 TO 260000000000] AND -subject:news AND -subject:gameplay'
+            'AND (trilogy OR trilogia OR tetralogy OR quadrilogy OR saga OR boxset OR "complete collection" OR "movie pack" OR "film collection") '
+            'AND item_size:[2000000000 TO 120000000000] AND -subject:news AND -subject:gameplay AND -subject:television'
         ),
         "sort": "downloads desc",
         "max_pages": 3,
         "quota": 170,
     },
     {
-        "name": "Sonda-3: Mega-Paketi & Kompletne Serije (14GB-450GB | downloads desc)",
+        "name": "Sonda-3: Mega-Paketi Filmova & Serija (14GB-250GB | downloads desc)",
         "q": (
-            "mediatype:(movies OR data) AND item_size:[15000000000 TO 480000000000] "
-            "AND -collection:prelinger AND -subject:news AND -subject:gameplay AND -subject:longplay"
+            "mediatype:(movies OR data) AND item_size:[15000000000 TO 260000000000] "
+            "AND -collection:prelinger AND -collection:anime AND -collection:television "
+            "AND -subject:news AND -subject:gameplay AND -subject:longplay"
         ),
         "sort": "downloads desc",
         "max_pages": 3,
@@ -545,6 +546,7 @@ def run_archive_radar_sniffer():
             mark_rejected(ident, clean_raw_title, extract_year_from_text(f"{ident} {clean_raw_title}"))
             return
 
+        probe_nm = str(doc.get("_probe_name") or "")
         ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
         feature_len_hits = sum(1 for v in videos if 68 <= int(v.get("duration_mins") or 0) <= 210)
         looks_like_movie_pack = (
@@ -552,6 +554,18 @@ def run_archive_radar_sniffer():
             and not SERIES_SEASON_HINT_RE.search(f"{ident} {clean_raw_title}")
             and feature_len_hits >= 3
         )
+        if ("Sonda-2" in probe_nm or "Sonda-3" in probe_nm) and len(videos) > 10 and not looks_like_movie_pack:
+            if ep_hits >= 3 and f"series_seed:{ident}" not in existing_archive_ids:
+                with mem_lock:
+                    existing_archive_ids.add(f"series_seed:{ident}")
+                    queued_series[0] += 1
+                    if upl_clean and "@" in upl_clean:
+                        discovered_uploaders.add(upl_clean)
+                queue_series_seed_item(ident, clean_raw_title, arch_md)
+                print(f"  + [SERIJA-PAKET | {ep_hits} ep.] {clean_raw_title} [{ident}]", flush=True)
+            mark_rejected(ident, clean_raw_title, 0)
+            return
+
         if not looks_like_movie_pack and (ep_hits >= 3 or (ep_hits >= 2 and SERIES_SEASON_HINT_RE.search(f"{ident} {clean_raw_title}"))):
             if f"series_seed:{ident}" not in existing_archive_ids:
                 with mem_lock:
@@ -595,11 +609,11 @@ def run_archive_radar_sniffer():
 
             clean_fn = SITE_PREFIX_RE.sub("", os.path.basename(best["filename"])).strip()
             arch_rt = int(best.get("duration_mins") or 0)
-            if 0 < arch_rt < 48 or arch_rt > 280:
-                continue
-
             blob_check = f"{ident} {clean_raw_title} {clean_fn} {doc.get('subject') or ''}"
             is_adult_probe = "Sonda-5" in str(doc.get("_probe_name") or "") or bool(ADULT_HARD_HINT_RE.search(blob_check))
+            min_rt_allowed = 35 if is_adult_probe else 48
+            if 0 < arch_rt < min_rt_allowed or arch_rt > 280:
+                continue
 
             title_cands, parsed_y, imdb_id = extract_candidates_for_file(
                 ident, doc, best, arch_md, allow_item_fallback=(len(movie_groups) == 1)
@@ -661,7 +675,16 @@ def run_archive_radar_sniffer():
                             continue
 
                 # Put B: Verificirani 18+ film iz pouzdane 18+ kolekcije (npr. adultfilm, adultvhs, pinku-eiga-society) bez TMDB zapisa
-                ok_xxx, xxx_title = is_verified_non_tmdb_xxx(ident, doc, arch_md, title_cands, arch_rt, best)
+                ok_xxx, xxx_title = is_verified_non_tmdb_xxx(ident, doc, arch_md, title_cands, max(arch_rt, 48) if arch_rt >= 35 else arch_rt, best)
+                if not ok_xxx and arch_rt >= 35:
+                    item_colls = arch_md.get("collection") or doc.get("collection") or []
+                    if isinstance(item_colls, str):
+                        item_colls = [item_colls]
+                    coll_low = {str(c).strip().lower() for c in item_colls}
+                    trusted_18_colls = {"adultvhs", "adultfilm", "pinku-eiga-society", "sexploitation", "erotica", "mensmagazines_post70s", "frank-moore-archives"}
+                    raw_cand = (title_cands[0] if title_cands else clean_raw_title).strip()
+                    if (coll_low & trusted_18_colls) and len(raw_cand) >= 4 and not JUNK_NOISE_RE.search(raw_cand):
+                        ok_xxx, xxx_title = True, raw_cand[:120]
                 if ok_xxx and xxx_title:
                     save_aid = ident if len(movie_groups) == 1 else f"{ident},part-{grp_idx + 1}"
                     norm_x = normalize_for_exact_title_compare(xxx_title)
