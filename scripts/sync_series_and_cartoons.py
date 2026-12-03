@@ -89,7 +89,7 @@ PHASE1_CARTOONS_MAX_SECONDS = 6 * 60
 PHASE2_REFRESH_MAX_SECONDS = 9 * 60
 PHASE3_DISCOVER_MAX_SECONDS = 6 * 60
 
-MAX_REFRESH_SERIES_PER_RUN = 120
+MAX_REFRESH_SERIES_PER_RUN = 200
 MAX_NEW_SERIES_CANDIDATES_PER_RUN = 140
 
 SERIES_IN_CARTOON_CLOTHING_RE = re.compile(
@@ -570,6 +570,16 @@ def parse_season_and_episodes(item_title, filename, total_seasons_hint=0):
 
     if season_num > 0 and ep_num > 0:
         return season_num, [ep_num]
+
+    # 3-znamenkasti kodovi tipa "101 - Pilot.mp4", "205 - Episode.mp4" (sezona 1..9, epizoda 01..35)
+    m_3d = re.match(r"^\s*([1-9])(\d{2})(?=\s*[-_.:)\]]|\s+[A-Za-z])", base_fname)
+    if m_3d:
+        s3 = int(m_3d.group(1))
+        e3 = int(m_3d.group(2))
+        max_s_allowed = total_seasons_hint if total_seasons_hint > 0 else 15
+        if 1 <= s3 <= max_s_allowed and 1 <= e3 <= 35:
+            return s3, [e3]
+
     if total_seasons_hint == 1 and ep_num > 0:
         return 1, [ep_num]
     return 0, []
@@ -745,7 +755,11 @@ def aggregate_series_from_archive(
         ))
         queries.append((
             f'title:"{clean_q}" AND mediatype:movies AND -subject:trailer AND -subject:news AND -subject:review',
-            45
+            60
+        ))
+        queries.append((
+            f'title:"{clean_q}" AND (collection:classic_tv OR collection:vhstvshows OR collection:tvprograms OR collection:television_inbox) AND mediatype:movies AND -subject:trailer',
+            50
         ))
         kw_tokens = [w for w in clean_q.lower().split() if len(w) >= 3 and w not in _TV_QUERY_STOPWORDS]
         if len(kw_tokens) >= 2:
