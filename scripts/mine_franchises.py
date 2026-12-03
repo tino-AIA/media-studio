@@ -74,6 +74,12 @@ from sync_franchises import (
     resolve_collection_id_by_name,
     run_franchises_sync,
 )
+from mine_hidden_hd_movies import (
+    extract_candidates_for_file,
+    group_multi_movie_files,
+    lookup_tmdb_by_imdb_id,
+    search_tmdb_by_filename_title,
+)
 from unpack_existing_packages import unpack_existing_packages
 
 mem_lock = threading.RLock()
@@ -188,8 +194,8 @@ def fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts):
     return missing_targets
 
 
-def search_archive_candidates_for_movie(details, imdb_id):
-    """Proširena pretraga na Archive.org-u po IMDb ID-u, naslovu, slug varijantama i Extended/UHD izdanjima."""
+def search_archive_candidates_for_movie(details, imdb_id, franchise_name=""):
+    """Proširena pretraga na Archive.org-u po IMDb ID-u, punom naslovu, podnaslovu i paketima/trilogijama franšize."""
     rel_year = extract_year_from_text(details.get("release_date") or "")
     orig_t = (details.get("orig_title") or "").strip()
     en_t = (details.get("en_title") or "").strip()
@@ -197,7 +203,7 @@ def search_archive_candidates_for_movie(details, imdb_id):
     queries = []
     if imdb_id:
         queries.append(
-            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{imdb_id}" AND format:("MPEG4" OR "Matroska") '
+            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{imdb_id}" '
             f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] AND -subject:trailer'
         )
 
@@ -211,23 +217,43 @@ def search_archive_candidates_for_movie(details, imdb_id):
         no_colon = re.sub(r"\s+", " ", no_colon).strip()
         if len(no_colon) >= 2 and no_colon.lower() not in {x.lower() for x in title_variants}:
             title_variants.append(no_colon)
+        # Podnaslov iza dvotočke (npr. "The Desolation of Smaug")
+        if ":" in cleaned:
+            sub_t = cleaned.split(":", 1)[1].strip()
+            if len(sub_t) >= 6 and sub_t.lower() not in {x.lower() for x in title_variants}:
+                title_variants.append(sub_t)
 
-    for tv in title_variants[:2]:
+    for tv in title_variants[:3]:
         slug_part = re.sub(r"[^a-z0-9]+", "*", tv.lower()).strip("*")
         queries.append(
             f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND (title:"{tv}" OR identifier:*{slug_part}*) '
-            f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+            f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
         if rel_year > 0:
             queries.append(
                 f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{tv}" AND "{rel_year}" '
-                f'AND format:("MPEG4" OR "Matroska") AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
                 f'AND -subject:trailer AND -subject:news'
             )
 
+    # Pretraga trilogija / kolekcija / boxset paketa po korijenu franšize (npr. "The Hobbit Trilogy", "Lord of the Rings")
+    base_franchise = ""
+    if ":" in (en_t or orig_t):
+        base_franchise = (en_t or orig_t).split(":", 1)[0].strip()
+    elif franchise_name:
+        m_en = re.search(r"\(([^)]+)\)", franchise_name)
+        base_franchise = (m_en.group(1) if m_en else franchise_name).strip()
+    if len(base_franchise) >= 4:
+        queries.append(
+            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{base_franchise}" '
+            f'AND (trilogy OR collection OR saga OR boxset OR complete OR extended OR 1080p) '
+            f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
+            f'AND -subject:trailer AND -subject:news AND -subject:"video games"'
+        )
+
     docs_by_ident = {}
-    for q in queries[:5]:
+    for q in queries[:6]:
         data = safe_get(
             "https://archive.org/advancedsearch.php",
             params={
@@ -253,7 +279,7 @@ def search_archive_candidates_for_movie(details, imdb_id):
 def mine_franchises():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [FRANCHISE MINER v3] Ciljano rudarenje nedostajućih dijelova (uključujući 4K/Extended spektakle) ===", flush=True)
+    print("=== [FRANCHISE MINER v4] Ciljano rudarenje nedostajućih dijelova + trilogija/paketa ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     disabled_by_tmdb = {}
@@ -316,7 +342,7 @@ def mine_franchises():
         ext_data = safe_get(f"{TMDB_BASE}/movie/{mid}/external_ids", {"api_key": TMDB_API_KEY})
         imdb_id = str((ext_data or {}).get("imdb_id") or "").strip().lower()
 
-        candidate_docs = search_archive_candidates_for_movie(details, imdb_id)
+        candidate_docs = search_archive_candidates_for_movie(details, imdb_id, franchise_name=franchise_name)
         with mem_lock:
             checked_count[0] += 1
             if checked_count[0] % 25 == 0:
@@ -359,8 +385,45 @@ def mine_franchises():
                 continue
 
             ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
+            if ep_hits >= 2:
+                continue
+
             stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
-            if ep_hits >= 2 or len(stems) > 4:
+            # Ako je item višečlani paket/trilogija (npr. The Hobbit Trilogy), pronađi traženi film po imenu datoteke unutar paketa
+            if len(stems) > 3:
+                expected_norms = [normalize_for_exact_title_compare(t) for t in expected_titles if t]
+                matched_pkg_vids = []
+                for v in videos:
+                    v_sz = float(v.get("size_mb") or 0)
+                    if not (MIN_HD_FILE_SIZE_MB <= v_sz <= max_size_for_movie):
+                        continue
+                    fn_c = SITE_PREFIX_RE.sub("", os.path.basename(v.get("filename") or "")).strip()
+                    p_t, p_y = clean_filename_to_title(fn_c, fallback_to_stem=True)
+                    n_fn = normalize_for_exact_title_compare(p_t)
+                    if n_fn and any(en and (en == n_fn or (len(en) >= 5 and en in n_fn)) for en in expected_norms):
+                        if rel_year <= 0 or p_y <= 0 or abs(p_y - rel_year) <= 1:
+                            matched_pkg_vids.append(v)
+                if not matched_pkg_vids:
+                    continue
+                best = choose_streamable_video(matched_pkg_vids, max_size_for_movie)
+                is_part1 = False
+                if not best:
+                    continue
+                save_ident = f"{ident},tmdb-{mid}"
+                if save_ident in existing_archive_ids:
+                    continue
+                arch_rt = int(best.get("duration_mins") or 0)
+                if tmdb_rt >= 65 and arch_rt > 0 and not (int(tmdb_rt * 0.78) <= arch_rt <= int(tmdb_rt * 1.45)):
+                    continue
+                if not verify_stream_url_playable(best["stream_url"]):
+                    continue
+                q_score = best.get("quality_score") or compute_true_quality_score(
+                    best["filename"], best.get("size_mb", 0), arch_rt, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
+                )
+                is_mp4 = 1 if best["filename"].lower().endswith((".mp4", ".m4v")) else 0
+                rank_key = (is_mp4, q_score, float(best.get("size_mb") or 0))
+                if best_candidate_bundle is None or rank_key > best_candidate_bundle[0]:
+                    best_candidate_bundle = (rank_key, save_ident, best, matched_pkg_vids, q_score, arch_rt)
                 continue
 
             part1_videos = [v for v in videos if PART1_MARKER_RE.search(v.get("filename") or "")]
