@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sys
@@ -5,6 +6,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import unquote
+
+import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -26,6 +29,8 @@ from mine_hidden_hd_movies import (
     search_tmdb_by_filename_title,
 )
 from sync_common import (
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
     TMDB_IMG_BACKDROP,
     TMDB_IMG_POSTER,
     compute_true_quality_score,
@@ -33,12 +38,12 @@ from sync_common import (
     extract_year_from_text,
     fetch_existing_catalog_state,
     get_archive_item_details,
-    probe_video_container_title,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
     has_sequel_number_mismatch,
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
+    probe_video_container_title,
     supabase_deactivate_archive_id,
     supabase_upsert,
     validate_movie_match,
@@ -47,24 +52,87 @@ from sync_common import (
 
 MAX_UNPACK_SECONDS = 50 * 60
 MAX_ITEMS_TO_SCAN = 2500
+CHECKPOINT_ARCHIVE_ID = "checkpoint:package_unpacker_v2"
 
 PACKAGE_HINT_RE = re.compile(
-    r"(?i)(?:,tmdb-|trilog|tetralog|pentalog|quadrilog|antholog|collection|complete|saga|pack|boxset|1[\s._-]*[2-9]|part[\s._-]*1)"
+    r"(?i)(?:,tmdb-|trilog|tetralog|pentalog|quadrilog|antholog|collection|complete|saga|pack|boxset|"
+    r"movies|films|filmovi|zipped|filmography|1[\s._-]*[2-9]|part[\s._-]*1)"
+)
+
+MOVIE_PACK_TITLE_RE = re.compile(
+    r"(?i)\b(?:movies|films|filmovi|trilog\w*|tetralog\w*|quadrilog\w*|pentalog\w*|antholog\w*|"
+    r"filmograph\w*|movie\s*pack|film\s*collection|boxset|zipped)\b"
 )
 
 mem_lock = threading.RLock()
 
 
+def load_unpacker_checkpoint():
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return set()
+    try:
+        headers = {
+            "apikey": SUPABASE_SERVICE_KEY,
+            "Content-Type": "application/json",
+        }
+        if not SUPABASE_SERVICE_KEY.startswith("sb_"):
+            headers["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            headers=headers,
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}",
+                "limit": 1,
+            },
+            timeout=(5, 15),
+        )
+        rows = r.json() if r.status_code == 200 else []
+        if rows and rows[0].get("description_hr"):
+            data = json.loads(rows[0]["description_hr"])
+            if isinstance(data, dict):
+                return set(data.get("scanned_idents") or [])
+    except Exception:
+        pass
+    return set()
+
+
+def save_unpacker_checkpoint(scanned_idents):
+    recent_list = list(scanned_idents)[-45000:]
+    supabase_upsert(
+        "catalog_items",
+        [{
+            "archive_id": CHECKPOINT_ARCHIVE_ID,
+            "tmdb_id": 0,
+            "title": "Package Unpacker Checkpoint",
+            "media_type": "movie",
+            "genres": [],
+            "release_year": 0,
+            "rating": 0.0,
+            "popularity_score": -9999.0,
+            "description_hr": json.dumps({"scanned_idents": recent_list}),
+            "poster_url": "",
+            "backdrop_url": "",
+            "stream_url": "",
+            "is_featured": False,
+            "is_valid": False,
+        }],
+        "archive_id",
+    )
+
+
 def unpack_existing_packages():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_UNPACK_SECONDS
-    print("=== [PACKAGE UNPACKER] Traženje skrivenih nastavaka unutar postojećih Archive.org itema ===", flush=True)
+    print("=== [PACKAGE UNPACKER v2] Dubinsko raspakiravanje paketa s checkpointom i ispravnim raspakiravanjem === ", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, c_tmdb_ids, c_title_years, _ = fetch_existing_catalog_state("concert")
     existing_archive_ids.update(c_arch_ids)
     seen_concert_tmdb_ids = set(c_tmdb_ids)
     seen_concert_title_years = set(c_title_years)
+
+    scanned_checkpoint = load_unpacker_checkpoint()
 
     tmdb_versions = {}
     existing_stream_urls = set()
@@ -77,7 +145,7 @@ def unpack_existing_packages():
             existing_stream_urls.add(s_url)
 
         arch_id = str(r.get("archive_id") or "").strip()
-        if not arch_id or arch_id.startswith(("http", "checkpoint:")):
+        if not arch_id or arch_id.startswith(("http", "checkpoint:", "series_seed:")):
             continue
 
         raw_row_title = str(r.get("title") or "")
@@ -100,33 +168,43 @@ def unpack_existing_packages():
         if not base_ident:
             continue
 
-        is_hint = bool(PACKAGE_HINT_RE.search(f"{arch_id} {s_url}"))
+        is_rejected_pkg = (not is_row_valid) and is_multi_tag
+        is_hint = is_multi_tag or bool(PACKAGE_HINT_RE.search(f"{arch_id} {s_url}"))
         entry = base_items_map.get(base_ident)
         if entry is None:
             base_items_map[base_ident] = {
                 "base_ident": base_ident,
                 "is_hint": is_hint,
-                "sample_title": str(r.get("title") or base_ident),
+                "is_rejected_pkg": is_rejected_pkg,
+                "sample_title": raw_row_title or base_ident,
                 "pop_score": float(r.get("popularity_score") or 0.0),
             }
         else:
             if is_hint:
                 entry["is_hint"] = True
+            if is_rejected_pkg:
+                entry["is_rejected_pkg"] = True
             entry["pop_score"] = max(entry["pop_score"], float(r.get("popularity_score") or 0.0))
 
     for mid in tmdb_versions:
         tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
 
+    unscanned_entries = [x for x in base_items_map.values() if x["base_ident"] not in scanned_checkpoint]
+    if not unscanned_entries:
+        scanned_checkpoint.clear()
+        unscanned_entries = list(base_items_map.values())
+
     candidates = sorted(
-        base_items_map.values(),
-        key=lambda x: (x["is_hint"], x["pop_score"]),
+        unscanned_entries,
+        key=lambda x: (x["is_rejected_pkg"], x["is_hint"], x["pop_score"]),
         reverse=True,
     )[:MAX_ITEMS_TO_SCAN]
 
+    rej_pkg_cnt = sum(1 for c in candidates if c["is_rejected_pkg"])
     hint_cnt = sum(1 for c in candidates if c["is_hint"])
     print(
-        f"  Ukupno jedinstvenih Archive.org itema u bazi: {len(base_items_map)} | "
-        f"Odabrano za provjeru: {len(candidates)} (prioritetni paketi: {hint_cnt}).",
+        f"  Ukupno paketa/itema u bazi: {len(base_items_map)} | Već skenirano (checkpoint): {len(scanned_checkpoint)} | "
+        f"Odabrano sada: {len(candidates)} (neotpakirani mega-paketi: {rej_pkg_cnt}, ostali paketi: {hint_cnt}).",
         flush=True,
     )
 
@@ -147,7 +225,7 @@ def unpack_existing_packages():
         if BLOCKED_LGBT_RE.search(f"{base_ident} {best['filename']} {sample_title}"):
             return False
 
-        imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
+        title_candidates, parsed_y, imdb_id = extract_candidates_for_file(
             base_ident, {}, best, arch_md, allow_item_fallback=False
         )
         used_container_probe = False
@@ -210,8 +288,8 @@ def unpack_existing_packages():
         if BLOCKED_LGBT_RE.search(full_check_blob):
             return False
 
-        concert_mtype, concert_genres = classify_concert_route(details, arch_md, base_ident, best["filename"], sample_title)
-        target_media_type = concert_mtype or "movie"
+        concert_genres = classify_concert_route(details, arch_md, base_ident, best["filename"], sample_title)
+        target_media_type = "concert" if concert_genres is not None else "movie"
 
         if not is_allowed_east_asian_movie(details, target_media_type):
             return False
@@ -240,14 +318,17 @@ def unpack_existing_packages():
         elif 0 < arch_rt < 45:
             return False
 
-        expected_titles = list({details["orig_title"], details["hr_title"], details.get("en_title", "")} | set(title_candidates))
+        expected_titles = list({details["orig_title"], details["hr_title"], details.get("en_title", "")} | set(title_candidates) - {""})
         effective_fn = title_candidates[0] if (used_container_probe and title_candidates) else best["filename"]
         if not imdb_id:
             if has_sequel_number_mismatch(expected_titles, effective_fn, ""):
                 return False
+            # Za višečlane pakete (npr. city-of-industry-and-the-corruptor ili movies-zipped) validiramo naslov pojedinačne datoteke
+            file_md = dict(arch_md or {})
+            file_md["title"] = effective_fn
             ok, _ = validate_movie_match(
                 base_ident,
-                {},
+                file_md,
                 arch_rt,
                 details,
                 expected_titles,
@@ -403,23 +484,30 @@ def unpack_existing_packages():
         sample_title = entry["sample_title"]
 
         videos, arch_md = get_archive_item_details(base_ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
+        with mem_lock:
+            scanned_checkpoint.add(base_ident)
         if not videos or len(videos) < 2:
             return
 
         ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
-        if ep_hits >= 2:
+        feature_len_hits = sum(1 for v in videos if 68 <= int(v.get("duration_mins") or 0) <= 210)
+        looks_like_movie_pack = bool(MOVIE_PACK_TITLE_RE.search(f"{base_ident} {sample_title}")) and feature_len_hits >= 2
+        if ep_hits >= 3 and not looks_like_movie_pack:
             return
 
-        grouped_movies = group_multi_movie_files(videos)
+        grouped_movies = group_multi_movie_files(videos)[:100]
         if len(grouped_movies) < 2:
             return
 
         with mem_lock:
             multi_items_found[0] += 1
 
-        for best_vid, sibling_grp in grouped_movies:
+        for sibling_grp in grouped_movies:
             if time.monotonic() > deadline_ts:
                 break
+            if not sibling_grp:
+                continue
+            best_vid = sibling_grp[0]
             process_unpacked_video(base_ident, arch_md, sample_title, best_vid, sibling_grp)
 
     pool = ThreadPoolExecutor(max_workers=16)
@@ -440,6 +528,7 @@ def unpack_existing_packages():
                     f.cancel()
 
             if (start_i // 32 + 1) % 5 == 0:
+                save_unpacker_checkpoint(scanned_checkpoint)
                 print(
                     f"  ... Provjereno {min(start_i + 32, len(candidates))}/{len(candidates)} itema "
                     f"(paketa s više filmova: {multi_items_found[0]}, novih filmova: {added_movies[0]}, "
@@ -449,9 +538,10 @@ def unpack_existing_packages():
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
+    save_unpacker_checkpoint(scanned_checkpoint)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [PACKAGE UNPACKER] Završeno za {elapsed:.1f} min! "
+        f"=== [PACKAGE UNPACKER v2] Završeno za {elapsed:.1f} min! "
         f"Pronađeno multi-movie paketa: {multi_items_found[0]} | "
         f"Izvučeno novih filmova: {added_movies[0]}, nadograđeno verzija: {upgraded_movies[0]}, "
         f"koncerata: {added_concerts[0]} | Ukupno filmova u bazi: {len(seen_tmdb_ids)}. ===",
