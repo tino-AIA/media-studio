@@ -212,9 +212,10 @@ JUNK_NOISE_RE = re.compile(
     r"tour\s+de\s+france|giro\s+d['\s]?italia|making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
 )
 GENERIC_STEM_RE = re.compile(
-    r"(?i)^(?:img|vid|mov|dsc|dcim|title|dvd[\s._-]*video|video|screen[\s._-]*recording|"
+    r"(?i)^(?:(?:img|vid|mov|dsc|dcim|title|dvd|disc|disk|cd|part|pt|file|track|chapter|vts|segment|feature|main|rip|stream|video|movie|film|output|final|encode)[\s._-]*\d*|"
+    r"vts[\s._-]*\d+[\s._-]*\d*|dvd[\s._-]*video|screen[\s._-]*recording.*|"
     r"snapsave|rumble|original|m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|"
-    r"[0-9a-f]{12,}|[a-z0-9]{10,}|movie|film|output|final|encode)$"
+    r"[0-9a-f]{12,}|[a-z0-9]{10,})$"
 )
 
 EXPLICIT_DUB_RE = re.compile(
@@ -1006,7 +1007,10 @@ def mine_hidden_hd_movies():
         if not imdb_id and not title_candidates:
             c_title, c_year = probe_video_container_title(best.get("stream_url") or "", _HTTP_SESSION)
             if c_title:
-                title_candidates = [c_title]
+                if re.match(r"^tt\d{7,8}$", c_title, re.I):
+                    imdb_id = c_title.lower()
+                else:
+                    title_candidates = [c_title]
                 if not parsed_y and c_year:
                     parsed_y = c_year
                 used_container_probe = True
