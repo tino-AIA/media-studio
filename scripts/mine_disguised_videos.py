@@ -312,6 +312,7 @@ def probe_archive_upload_year_counts():
         f'mediatype:(texts OR software OR opensource OR web OR data) '
         f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
         f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 25000000000] '
+        f'AND (1080p OR 720p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip OR WEB-DL OR WEBRip OR x264 OR x265 OR HEVC OR REMUX OR DVD OR movie OR film) '
         f'AND NOT access-restricted-item:true '
         f'AND -identifier:openpublica* AND -identifier:legistar* AND -identifier:granicus* AND -identifier:swagit* '
         f'AND -subject:government AND -subject:council AND -subject:news'
@@ -675,6 +676,7 @@ def mine_disguised_videos():
         f'mediatype:(texts OR software OR opensource OR web OR data) '
         f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
         f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 25000000000] '
+        f'AND (1080p OR 720p OR 2160p OR 4k OR BluRay OR BDRip OR BRRip OR WEB-DL OR WEBRip OR x264 OR x265 OR HEVC OR REMUX OR DVD OR movie OR film OR tt0* OR tt1* OR tt2* OR tt3* OR tt4* OR tt5* OR tt6* OR tt7* OR tt8* OR tt9*) '
         f'AND NOT access-restricted-item:true '
         f'AND -identifier:openpublica* AND -identifier:legistar* AND -identifier:granicus* AND -identifier:swagit* '
         f'AND -subject:government AND -subject:council AND -subject:news'
@@ -709,7 +711,7 @@ def mine_disguised_videos():
                 params={
                     "q": q,
                     "fl[]": ["identifier", "title", "mediatype", "downloads", "uploader"],
-                    "sort[]": "downloads desc",
+                    "sort[]": "publicdate desc" if m_label >= "2023-01" else "downloads desc",
                     "rows": 100,
                     "page": pg,
                     "output": "json",
