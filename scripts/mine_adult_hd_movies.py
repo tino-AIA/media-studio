@@ -264,11 +264,13 @@ ALLOWED_COLLECTION_FILTER = (
 )
 
 ADULT_SIGNAL_FILTER = (
-    '(collection:adultvhs OR XXX OR Porn OR Porno OR Erotica OR Erotic OR "Adult Film" OR "Adult Movie" OR "Adult Video" '
+    '(collection:adultvhs OR XXX OR Porn OR Porno OR Erotica OR Erotic OR Softcore OR "Soft Core" '
+    'OR "Adult Film" OR "Adult Movie" OR "Adult Video" OR "Erotic Thriller" OR "Playboy TV" OR "Penthouse" OR "Playboy" '
     'OR "Alpha France" OR "Marc Dorcel" OR Dorcel OR "Mario Salieri" OR "Joe D\'Amato" OR "Lasse Braun" '
     'OR "Gerard Kikoine" OR "Francis Leroi" OR Colmax OR Burdigala OR "Film X" OR "Vintage French" OR "Vintage Italian" '
-    'OR "Classic XXX" OR Emmanuelle '
-    'OR "Vivid Entertainment" OR "Private Media" OR Brazzers OR Penthouse OR Playboy '
+    'OR "Classic XXX" OR Emmanuelle OR Emanuelle OR Vivamax OR "Andrew Blake" OR "Zalman King" OR "Tinto Brass" '
+    'OR "Russ Meyer" OR "Doris Wishman" OR "Radley Metzger" OR "Jean Rollin" OR "Jess Franco" OR "Gregory Dark" '
+    'OR "Vivid Entertainment" OR "Private Media" OR Brazzers '
     'OR "Wicked Pictures" OR "Digital Playground" OR "Naughty America" OR "Reality Kings" '
     'OR "Evil Angel" OR Hustler OR "Bluebird Films" OR "New Sensations" OR "Vixen" OR "Tushy" '
     'OR "Blacked" OR "Deeper" OR "Jules Jordan" OR "Elegant Angel" OR "Zero Tolerance" '
@@ -327,7 +329,6 @@ def direct_json_get(url, params=None, timeout=(2.5, 4)):
     return None
 
 
-
 DEEP_ADULT_DISCOVERY_SLICES = [
     (
         "disguised_non_movies_xxx",
@@ -349,15 +350,19 @@ DEEP_ADULT_DISCOVERY_SLICES = [
     ),
     (
         "vintage_stars_and_directors",
-        f'mediatype:(movies OR data OR texts OR software) '
+        f'mediatype:(movies OR data OR texts OR software OR opensource OR web) '
         f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
         f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO 15000000000] '
         f'AND ("Brigitte Lahaie" OR "Marilyn Chambers" OR "Teresa Orlowski" OR "Moana Pozzi" '
         f'OR "Cicciolina" OR "Ginger Lynn" OR "Traci Lords" OR "Seka" OR "Tinto Brass" '
         f'OR "Just Jaeckin" OR "Radley Metzger" OR "Jess Franco" OR "Zalman King" '
-        f'OR "Jean Rollin" OR "Vivamax" OR "Taboo 1980" OR "Taboo II" OR "Taboo III" OR "Kay Parker" OR "Swedish Erotica" OR "Alpha France") '
+        f'OR "Jean Rollin" OR "Vivamax" OR "Taboo 1980" OR "Taboo II" OR "Taboo III" '
+        f'OR "Kay Parker" OR "Swedish Erotica" OR "Alpha France" OR "Andrew Blake" '
+        f'OR "Russ Meyer" OR "Doris Wishman" OR "Sylvia Kristel" OR "Laura Gemser" '
+        f'OR "Serena Grandi" OR "Edwige Fenech" OR "Shannon Tweed" OR "Julie Strain" '
+        f'OR "Nina Hartley" OR "Christy Canyon" OR "Amber Lynn" OR "John Leslie" OR "Paul Thomas") '
         f'AND -identifier:openpublica* AND -subject:news AND -subject:wrestling '
-        f'AND -subject:gay AND -subject:"gay porn"',
+        f'AND -subject:gay AND -subject:"gay porn" AND -subject:"gay men" AND -subject:twink',
     ),
 ]
 
@@ -608,7 +613,7 @@ def extract_title_candidates_for_cluster(ident, doc, cluster_videos, arch_md, is
 
 
 def is_verified_non_tmdb_xxx(ident, doc, arch_md, title_candidates, arch_rt, best_file):
-    """Put B: Stroga provjera pravih cjelovečernjih XXX/erotskih filmova bez TMDB-a (isključuje molitve, kečere i predavanja)."""
+    """Put B: Stroga provjera pravih cjelovečernjih XXX/erotskih filmova bez TMDB-a."""
     if arch_rt < 48 or arch_rt > 180:
         return False, ""
 
@@ -646,7 +651,6 @@ def is_verified_non_tmdb_xxx(ident, doc, arch_md, title_candidates, arch_rt, bes
     if not in_adult_collection and not has_item_signal:
         return False, ""
     if not in_adult_collection and not has_file_or_title_signal:
-        # Ako signal dolazi samo iz roditeljskog paketa (npr. multi-file item), zahtijevaj barem 55 min i čist filmski naslov
         if arch_rt < 55:
             return False, ""
 
@@ -710,7 +714,7 @@ def mine_adult_hd_movies():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     print(
-        "=== [ADULT 18+ MINER v6.1] Dubinski lov (disguised data/texts/software + neindeksirani movies + zvijezde/redatelji) ===",
+        "=== [ADULT 18+ MINER v6.2] Dubinski lov (disguised data/texts/software + neindeksirani movies + zvijezde/redatelji) ===",
         flush=True,
     )
 
@@ -752,6 +756,7 @@ def mine_adult_hd_movies():
         before_s = len(candidate_docs)
         s_total = 0
         next_spg = spg
+        sort_mode = "publicdate desc" if spg == 1 else "downloads desc"
         for pg in range(spg, epg + 1):
             if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
                 break
@@ -760,7 +765,7 @@ def mine_adult_hd_movies():
                 params={
                     "q": sq,
                     "fl[]": ["identifier", "title", "year", "downloads", "description", "subject", "uploader"],
-                    "sort[]": "downloads desc",
+                    "sort[]": sort_mode,
                     "rows": 100,
                     "page": pg,
                     "output": "json",
@@ -797,13 +802,23 @@ def mine_adult_hd_movies():
             flush=True,
         )
 
-    print("1b/3 Osvježavanje najnovijih i preostalih mjesečnih prozora (2006–2026)...", flush=True)
-    for m_label, d_from, d_to in pending_months[:24]:
+    def adult_month_priority(w):
+        ym = w[0]
+        yr = int(ym[:4])
+        if yr >= 2023:
+            return (3, ym)
+        if 2017 <= yr <= 2020:
+            return (2, ym)
+        return (1, ym)
+
+    prioritized_months = sorted(pending_months, key=adult_month_priority, reverse=True)
+    print("1b/3 Pametno skakanje kroz najbogatije mjesece u svim kategorijama (movies/data/texts/software)...", flush=True)
+    for m_label, d_from, d_to in prioritized_months[:24]:
         if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
             break
         q = (
-            f'mediatype:movies AND {ALLOWED_COLLECTION_FILTER} '
-            f'AND format:("MPEG4" OR "Matroska") '
+            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) '
+            f'AND format:("MPEG4" OR "Matroska" OR "h.264") '
             f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND publicdate:[{d_from} TO {d_to}] '
             f'AND {ADULT_SIGNAL_FILTER} '
@@ -1098,7 +1113,7 @@ def mine_adult_hd_movies():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ADULT 18+ MINER v6.1] Završeno za {elapsed:.1f} min! "
+        f"=== [ADULT 18+ MINER v6.2] Završeno za {elapsed:.1f} min! "
         f"Dodano {added_count[0]} potvrđenih naslova ('18+ Soft' & '18+ Hard') | Mjeseci: {len(completed_months)}/{len(all_months)}. ===",
         flush=True,
     )
