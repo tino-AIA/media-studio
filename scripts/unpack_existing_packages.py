@@ -72,13 +72,17 @@ def unpack_existing_packages():
 
     for r in all_movie_rows:
         s_url = str(r.get("stream_url") or "")
-        if s_url:
+        is_row_valid = bool(r.get("is_valid", True))
+        if s_url and is_row_valid:
             existing_stream_urls.add(s_url)
-        if not r.get("is_valid", True):
-            continue
 
         arch_id = str(r.get("archive_id") or "").strip()
         if not arch_id or arch_id.startswith(("http", "checkpoint:")):
+            continue
+
+        raw_row_title = str(r.get("title") or "")
+        is_multi_tag = "[MULTI-PKG" in raw_row_title or bool(PACKAGE_HINT_RE.search(f"{arch_id} {raw_row_title}"))
+        if not is_row_valid and not is_multi_tag:
             continue
 
         mid = int(r.get("tmdb_id") or 0)
@@ -150,7 +154,10 @@ def unpack_existing_packages():
         if not imdb_id and not title_candidates:
             c_title, c_year = probe_video_container_title(best.get("stream_url") or "")
             if c_title:
-                title_candidates = [c_title]
+                if re.match(r"^tt\d{7,8}$", c_title, re.I):
+                    imdb_id = c_title.lower()
+                else:
+                    title_candidates = [c_title]
                 if not parsed_y and c_year:
                     parsed_y = c_year
                 used_container_probe = True
@@ -234,8 +241,9 @@ def unpack_existing_packages():
             return False
 
         expected_titles = list({details["orig_title"], details["hr_title"], details.get("en_title", "")} | set(title_candidates))
+        effective_fn = title_candidates[0] if (used_container_probe and title_candidates) else best["filename"]
         if not imdb_id:
-            if has_sequel_number_mismatch(expected_titles, best["filename"], ""):
+            if has_sequel_number_mismatch(expected_titles, effective_fn, ""):
                 return False
             ok, _ = validate_movie_match(
                 base_ident,
@@ -245,7 +253,7 @@ def unpack_existing_packages():
                 expected_titles,
                 rel_year,
                 require_credits=has_multiple_tmdb_versions(details["orig_title"]),
-                chosen_filename=best["filename"],
+                chosen_filename=effective_fn,
                 chosen_size_mb=best["size_mb"],
             )
             if not ok:
