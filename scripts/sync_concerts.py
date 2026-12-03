@@ -68,8 +68,18 @@ MAX_CONCERT_CANDIDATES_PER_RUN = 600
 CONCERT_JUNK_RE = re.compile(
     r"(?i)(?:\b(?:trailer|teaser|sample|interview|review|reaction|karaoke|cover\s+band|"
     r"tribute\s+band|lesson|tutorial|unboxing|promo|commercial|podcast|audio\s+only|"
-    r"electric\s+sheep|vj\s+loop|burlesque)\b|"
+    r"electric\s+sheep|vj\s+loop|burlesque|slasher|horror\s+film|comedy\s+film|"
+    r"science\s+fiction\s+film|animated\s+film|feature\s+film|grizzly\s+ii|wayne'?s\s+world|"
+    r"babysitter:?\s+killer\s+queen|maximum\s+shame|bombs\s+over\s+monte\s+carlo|"
+    r"spider\s+murphy\s+gang|trolls\s+world\s+tour|trolovi:?\s+svjetska\s+turneja)\b|"
     r"making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
+)
+
+CONCERT_EVENT_REQUIRED_RE = re.compile(
+    r"(?i)(?:\b(?:live|concert|koncert|tour|turneja|unplugged|festival|wembley|budokan|"
+    r"woodstock|glastonbury|montreux|rock\s+in\s+rio|live\s+aid|madison\s+square\s+garden|"
+    r"royal\s+albert\s+hall|red\s+rocks|opera|symphony|philharmonic|orchestra|recital|"
+    r"classic\s+albums|mtv|vh1|in\s+concert|world\s+tour|arena|stadium)\b)"
 )
 
 CONCERT_ROCK_METAL_ARTISTS = [
@@ -703,9 +713,6 @@ def run_concerts_sync():
         if isinstance(raw_title, list):
             raw_title = raw_title[0]
 
-        if is_junk_concert(ident, raw_title):
-            return
-
         desc = doc.get("description") or ""
         if isinstance(desc, list):
             desc = " ".join(str(x) for x in desc)
@@ -713,6 +720,12 @@ def run_concerts_sync():
         subj = doc.get("subject") or ""
         if isinstance(subj, list):
             subj = " ".join(str(x) for x in subj)
+
+        if is_junk_concert(ident, f"{raw_title} {desc[:250]}"):
+            return
+
+        if not CONCERT_EVENT_REQUIRED_RE.search(f"{ident} {raw_title} {subj}"):
+            return
 
         if contains_hentai_or_adult(ident, raw_title, desc) or \
            contains_blocked_regional_or_arabic(ident, raw_title, desc):
