@@ -1,0 +1,891 @@
+import json
+import os
+import random
+import re
+import socket
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import unquote
+
+import requests
+import requests.api
+
+socket.setdefaulttimeout(15)
+
+_ORIG_SESSION_REQUEST = requests.Session.request
+_ORIG_API_REQUEST = requests.api.request
+
+
+def _enforced_timeout_request(self, method, url, *args, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4.5)
+    return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+
+
+def _enforced_api_request(method, url, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
+    t = kwargs.get("timeout")
+    if t is None or (isinstance(t, (int, float)) and t > 5):
+        kwargs["timeout"] = (2.5, 4.5)
+    return _ORIG_API_REQUEST(method, url, **kwargs)
+
+
+requests.Session.request = _enforced_timeout_request
+requests.api.request = _enforced_api_request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import sync_common as sc
+from sync_common import (
+    PRO_WRESTLING_AND_PPV_RE,
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
+    TMDB_API_KEY,
+    TMDB_BASE,
+    TMDB_IMG_BACKDROP,
+    TMDB_IMG_POSTER,
+    clean_filename_to_title,
+    compute_hollywood_popularity_score,
+    compute_true_quality_score,
+    contains_blocked_regional_or_arabic,
+    contains_hentai_or_adult,
+    determine_primary_genres,
+    extract_year_from_text,
+    fetch_existing_catalog_state,
+    get_archive_item_details,
+    get_tmdb_movie_details,
+    has_multiple_tmdb_versions,
+    has_sequel_number_mismatch,
+    is_allowed_mainstream_production,
+    is_future_release,
+    normalize_for_exact_title_compare,
+    pick_best_mp4_alternative,
+    pick_best_video_file,
+    probe_video_container_title,
+    sanitize_tmdb_rating,
+    supabase_deactivate_archive_id,
+    supabase_upsert,
+    validate_movie_match,
+    verify_stream_url_playable,
+)
+from mine_hidden_hd_movies import (
+    ABSOLUTE_MIN_CLASSIC_YEAR,
+    BLOCKED_LGBT_RE,
+    DOCTOR_WHO_RE,
+    EPISODE_MARKER_RE,
+    JUNK_NOISE_RE,
+    MAX_FILES_PER_MULTI_ITEM,
+    MAX_MOVIE_YEAR,
+    MAX_VERSIONS_PER_MOVIE,
+    MIN_MOVIE_YEAR,
+    MULTI_PACKAGE_HINT_RE,
+    NARRATIVE_GENRE_IDS,
+    SITE_PREFIX_RE,
+    choose_streamable_video_file,
+    classify_concert_route,
+    extract_candidates_for_file,
+    group_multi_movie_files,
+    has_non_original_dub_audio,
+    is_allowed_east_asian_movie,
+    is_pre_1970_cinema_classic_or_blockbuster,
+    lookup_tmdb_by_imdb_id,
+    search_tmdb_by_filename_title,
+    sync_discovered_uploaders_to_supabase,
+)
+from mine_adult_hd_movies import (
+    ADULT_HARD_HINT_RE,
+    HARD_ADULT_GENRE_RE,
+    is_verified_non_tmdb_xxx,
+    lookup_tmdb_adult_by_imdb,
+    resolve_adult_genres,
+    search_tmdb_adult_movie,
+)
+
+mem_lock = threading.RLock()
+
+
+def _create_fresh_http_session():
+    sess = requests.Session()
+    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=0)
+    sess.mount("https://", adp)
+    sess.mount("http://", adp)
+    if hasattr(sc, "session"):
+        sc.session = sess
+    return sess
+
+
+_HTTP_SESSION = _create_fresh_http_session()
+
+CHECKPOINT_ARCHIVE_ID = "checkpoint:archive_radar_sniffer_v1"
+MAX_RADAR_DURATION_SECONDS = 38 * 60
+TARGET_CANDIDATES_PER_RUN = 950
+MIN_SNIFFER_FILE_SIZE_MB = 300
+MAX_SNIFFER_FILE_SIZE_MB = 25000
+
+# Poznate kolekcije koje standardni miner već pokriva (koristimo za detekciju NOVIH nepoznatih kolekcija)
+KNOWN_CORE_COLLECTIONS = {
+    "opensource_movies",
+    "additional_collections_video",
+    "moviesandfilms",
+    "feature_films",
+    "feature_films_unsorted",
+    "dvdtray",
+    "dvdtray_inbox",
+    "vhsvault",
+    "movies",
+    "fav-*",
+}
+
+# Definicija slijepih pjega na Archive.org-u: pretraga PO VELIČINI I PROMETU bez ikakvih tehničkih ključnih riječi!
+RADAR_PROBES = [
+    {
+        "name": "Sonda-1: Mid-Size Blindspot (320MB-650MB | movies | week desc)",
+        "q": (
+            "mediatype:movies AND item_size:[335000000 TO 680000000] "
+            "AND -collection:opensource_movies AND -collection:moviesandfilms "
+            "AND -subject:trailer AND -subject:news AND -subject:television AND -subject:podcast"
+        ),
+        "sort": "week desc",
+        "max_pages": 4,
+    },
+    {
+        "name": "Sonda-2: Mega-Paketi & Trilogije (14GB-450GB | movies/data | downloads desc)",
+        "q": (
+            "mediatype:(movies OR data) AND item_size:[15000000000 TO 480000000000] "
+            "AND -subject:news AND -subject:gameplay AND -subject:longplay AND -subject:walkthrough"
+        ),
+        "sort": "downloads desc",
+        "max_pages": 4,
+    },
+    {
+        "name": "Sonda-3: No-ItemSize Index Blindspot (movies | week desc bez item_size filtra)",
+        "q": (
+            "mediatype:movies AND -collection:opensource_movies AND -collection:additional_collections_video "
+            "AND -subject:trailer AND -subject:news AND -subject:television AND -subject:podcast AND -subject:vlog"
+        ),
+        "sort": "week desc",
+        "max_pages": 4,
+    },
+    {
+        "name": "Sonda-4: Audio/Data Video Vaults (mediatype:audio/data s velikim datotekama | month desc)",
+        "q": (
+            "mediatype:(audio OR data) AND item_size:[450000000 TO 120000000000] "
+            "AND -subject:audiobook AND -subject:podcast AND -subject:radio AND -subject:news"
+        ),
+        "sort": "month desc",
+        "max_pages": 3,
+    },
+    {
+        "name": "Sonda-5: Grindhouse / Adult / Sexploitation Kolekcije (1968-2015 | downloads desc)",
+        "q": (
+            "(collection:adultvhs OR collection:mensmagazines_post70s OR collection:erotica "
+            "OR collection:sexploitation OR collection:grindhouse OR collection:drivein_movies "
+            "OR subject:erotic OR subject:sexploitation OR subject:softcore OR subject:adult) "
+            "AND item_size:[330000000 TO 50000000000]"
+        ),
+        "sort": "downloads desc",
+        "max_pages": 4,
+    },
+    {
+        "name": "Sonda-6: Tematske Filmske Kolekcije (cinemagreats/scifi/horror/classic | week desc)",
+        "q": (
+            "(collection:cinemagreats OR collection:scifi_movies OR collection:horror_movies "
+            "OR collection:classic_cinema OR collection:european_cinema OR collection:action_movies "
+            "OR collection:comedy_films OR collection:mystery_suspense) "
+            "AND item_size:[350000000 TO 80000000000]"
+        ),
+        "sort": "week desc",
+        "max_pages": 4,
+    },
+]
+
+SERIES_SEASON_HINT_RE = re.compile(
+    r"(?i)(?:s0?\d{1,2}e\d{1,3}|season[\s._-]*\d+|complete[\s._-]*series|"
+    r"\d{1,2}x(?!264|265|480|540|576|720|1080)\d{2,3}|epizod\w*|episodes?)"
+)
+
+
+def _supabase_headers(prefer=""):
+    headers = {
+        "apikey": SUPABASE_SERVICE_KEY,
+        "Content-Type": "application/json",
+    }
+    if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
+
+
+def direct_json_get(url, params=None, timeout=(2.5, 4.5)):
+    try:
+        r = _HTTP_SESSION.get(url, params=params, timeout=timeout)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+
+def load_radar_checkpoint():
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return {"probe_pages": {}}
+    try:
+        r = _HTTP_SESSION.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            headers=_supabase_headers(),
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}",
+                "limit": 1,
+            },
+            timeout=(5, 15),
+        )
+        rows = r.json() if r.status_code == 200 else []
+        if rows and rows[0].get("description_hr"):
+            data = json.loads(rows[0]["description_hr"])
+            if isinstance(data, dict):
+                data.setdefault("probe_pages", {})
+                return data
+    except Exception:
+        pass
+    return {"probe_pages": {}}
+
+
+def save_radar_checkpoint(state):
+    supabase_upsert(
+        "catalog_items",
+        [{
+            "archive_id": CHECKPOINT_ARCHIVE_ID,
+            "tmdb_id": 0,
+            "title": "Archive Radar Sniffer Checkpoint",
+            "media_type": "movie",
+            "genres": [],
+            "release_year": 0,
+            "rating": 0.0,
+            "popularity_score": -9999.0,
+            "description_hr": json.dumps(state),
+            "poster_url": "",
+            "backdrop_url": "",
+            "stream_url": "",
+            "is_featured": False,
+            "is_valid": False,
+        }],
+        "archive_id",
+    )
+
+
+def queue_series_seed_item(ident, raw_title, arch_md):
+    """Sprema otkriveni paket serije u red čekanja kako bi ga sync_series_and_cartoons odmah uvezao."""
+    seed_id = f"series_seed:{ident}"
+    clean_t = str(raw_title or ident).strip()[:180]
+    supabase_upsert(
+        "catalog_items",
+        [{
+            "archive_id": seed_id,
+            "tmdb_id": 0,
+            "title": f"[SERIES-SEED] {clean_t}",
+            "media_type": "movie",
+            "genres": ["Serije"],
+            "release_year": extract_year_from_text(clean_t) or 0,
+            "rating": 0.0,
+            "popularity_score": -5000.0,
+            "description_hr": json.dumps({"ident": ident, "title": clean_t}),
+            "poster_url": "",
+            "backdrop_url": "",
+            "stream_url": "",
+            "is_featured": False,
+            "is_valid": False,
+        }],
+        "archive_id",
+    )
+
+
+def run_archive_radar_sniffer():
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_RADAR_DURATION_SECONDS
+    print("=== [ARCHIVE RADAR SNIFFER v1] Dubinsko sondiranje slijepih pjega po veličini, prometu i paketima ===", flush=True)
+
+    existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
+    c_arch_ids, seen_concert_tmdb_ids, seen_concert_title_years, _ = fetch_existing_catalog_state("concert")
+    existing_archive_ids.update(c_arch_ids)
+
+    tmdb_versions = {}
+    existing_stream_urls = set()
+    for r in all_movie_rows:
+        if not r.get("is_valid", True):
+            continue
+        s_url = str(r.get("stream_url") or "")
+        if s_url:
+            existing_stream_urls.add(s_url)
+        mid = int(r.get("tmdb_id") or 0)
+        arch_id = str(r.get("archive_id") or "")
+        if mid > 0 and arch_id:
+            fn_guess = unquote(s_url.split("/")[-1]) if "/" in s_url else arch_id
+            q_est = compute_true_quality_score(fn_guess)
+            pop_val = float(r.get("popularity_score") or 0.0)
+            tmdb_versions.setdefault(mid, []).append({
+                "archive_id": arch_id,
+                "quality_score": q_est,
+                "pop_score": pop_val,
+            })
+
+    for mid in tmdb_versions:
+        tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
+
+    state = load_radar_checkpoint()
+    probe_pages = state.get("probe_pages") or {}
+
+    print(
+        f"  Trenutno u bazi: {len(seen_tmdb_ids)} filmova ({sum(len(v) for v in tmdb_versions.values())} verzija), "
+        f"{len(seen_concert_tmdb_ids)} koncerata.",
+        flush=True,
+    )
+    print("1/2 Sondiranje 6 slijepih pjega na Archive.org-u (veličina, promet, mega-paketi, kolekcije)...", flush=True)
+
+    candidate_docs = []
+    seen_batch_idents = set()
+    discovered_collections_hits = {}
+    probe_stats = []
+
+    for idx, probe in enumerate(RADAR_PROBES):
+        if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
+            break
+        p_key = f"probe_{idx}"
+        cur_pg = int(probe_pages.get(p_key) or 1)
+        if cur_pg > 60:
+            cur_pg = 1
+
+        probe_added = 0
+        total_found = 0
+        pages_scanned = 0
+
+        for pg in range(cur_pg, cur_pg + probe["max_pages"]):
+            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
+                break
+            data = direct_json_get(
+                "https://archive.org/advancedsearch.php",
+                params={
+                    "q": probe["q"],
+                    "fl[]": ["identifier", "title", "year", "downloads", "subject", "uploader", "collection", "mediatype", "item_size"],
+                    "sort[]": probe["sort"],
+                    "rows": 100,
+                    "page": pg,
+                    "output": "json",
+                },
+            )
+            resp = (data or {}).get("response") or {}
+            total_found = int(resp.get("numFound") or total_found)
+            docs = resp.get("docs") or []
+            pages_scanned += 1
+            cur_pg = pg + 1
+
+            if not docs:
+                cur_pg = 1
+                break
+
+            for doc in docs:
+                ident = str(doc.get("identifier") or "").strip()
+                if not ident or ident in seen_batch_idents:
+                    continue
+                if ident.lower().startswith(("youtube-", "yt-")):
+                    continue
+
+                # Zabilježi kolekcije iz kojih dolaze kandidati (za mapiranje novih rudnika)
+                cols = doc.get("collection") or []
+                if isinstance(cols, str):
+                    cols = [cols]
+                for c in cols:
+                    c_low = str(c).strip().lower()
+                    if c_low and not c_low.startswith("fav-") and c_low not in KNOWN_CORE_COLLECTIONS:
+                        discovered_collections_hits[c_low] = discovered_collections_hits.get(c_low, 0) + 1
+
+                raw_t = doc.get("title") or ident
+                if isinstance(raw_t, list):
+                    raw_t = raw_t[0]
+                is_pkg = bool(MULTI_PACKAGE_HINT_RE.search(f"{ident} {raw_t}")) or float(doc.get("item_size") or 0) > 12_000_000_000
+
+                if ident in existing_archive_ids and not is_pkg:
+                    continue
+
+                seen_batch_idents.add(ident)
+                doc["_probe_name"] = probe["name"]
+                candidate_docs.append(doc)
+                probe_added += 1
+
+        probe_pages[p_key] = cur_pg
+        probe_stats.append((probe["name"], total_found, pages_scanned, probe_added))
+        print(
+            f"  · {probe['name']}: indeksirano {total_found} stavki -> +{probe_added} novih kandidata (ukupno u redu: {len(candidate_docs)}).",
+            flush=True,
+        )
+
+    state["probe_pages"] = probe_pages
+    save_radar_checkpoint(state)
+
+    if discovered_collections_hits:
+        top_new_cols = sorted(discovered_collections_hits.items(), key=lambda x: x[1], reverse=True)[:15]
+        cols_str = ", ".join(f"{c} ({n})" for c, n in top_new_cols)
+        print(f"  [RADAR MAPA] Top otkrivene vanjske kolekcije u ovom prolazu: {cols_str}", flush=True)
+
+    print(f"2/2 Dubinska inspekcija {len(candidate_docs)} ulovljenih kandidata (filmovi, mega-paketi, 18+, serije)...", flush=True)
+
+    added_movies = [0]
+    upgraded_movies = [0]
+    added_adult = [0]
+    added_concerts = [0]
+    queued_series = [0]
+    processed_count = [0]
+    discovered_uploaders = set()
+
+    rejected_buffer = []
+
+    def flush_rejected(force=False):
+        with mem_lock:
+            if not rejected_buffer:
+                return
+            if not force and len(rejected_buffer) < 40:
+                return
+            batch = list(rejected_buffer)
+            rejected_buffer.clear()
+        supabase_upsert("catalog_items", batch, "archive_id")
+
+    def mark_rejected(ident, title="", year=0):
+        if not ident or ident in existing_archive_ids:
+            return
+        with mem_lock:
+            if ident in existing_archive_ids:
+                return
+            existing_archive_ids.add(ident)
+            rejected_buffer.append({
+                "archive_id": ident,
+                "tmdb_id": 0,
+                "title": (str(title or ident)[:120]).strip(),
+                "media_type": "movie",
+                "genres": [],
+                "release_year": int(year or 0),
+                "rating": 0.0,
+                "popularity_score": -1000.0,
+                "description_hr": "",
+                "poster_url": "",
+                "backdrop_url": "",
+                "stream_url": "",
+                "is_featured": False,
+                "is_valid": False,
+            })
+        flush_rejected(force=False)
+
+    def inspect_radar_item(doc):
+        if time.monotonic() > deadline_ts:
+            return
+        ident = str(doc.get("identifier") or "").strip()
+        if not ident:
+            return
+
+        raw_title = doc.get("title") or ident
+        if isinstance(raw_title, list):
+            raw_title = raw_title[0]
+        clean_raw_title = SITE_PREFIX_RE.sub("", str(raw_title)).strip()
+
+        upl = doc.get("uploader") or ""
+        if isinstance(upl, list):
+            upl = upl[0]
+        upl_clean = str(upl).strip().lower()
+
+        videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_SNIFFER_FILE_SIZE_MB, allow_mkv=True)
+        with mem_lock:
+            processed_count[0] += 1
+            if processed_count[0] % 80 == 0:
+                print(
+                    f"  ... Obrađeno {processed_count[0]}/{len(candidate_docs)} kandidata "
+                    f"(filmovi: +{added_movies[0]}/↻{upgraded_movies[0]}, 18+: +{added_adult[0]}, serije-seed: +{queued_series[0]})...",
+                    flush=True,
+                )
+
+        if not videos:
+            mark_rejected(ident, clean_raw_title, extract_year_from_text(f"{ident} {clean_raw_title}"))
+            return
+
+        # Provjeri radi li se o paketu serije (više epizoda S01E01 / Season 1...)
+        ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
+        if ep_hits >= 3 or (ep_hits >= 2 and SERIES_SEASON_HINT_RE.search(f"{ident} {clean_raw_title}")):
+            if f"series_seed:{ident}" not in existing_archive_ids:
+                with mem_lock:
+                    existing_archive_ids.add(f"series_seed:{ident}")
+                    queued_series[0] += 1
+                queue_series_seed_item(ident, clean_raw_title, arch_md)
+                print(f"  + [SERIJA-PAKET | {ep_hits} ep.] {clean_raw_title} [{ident}]", flush=True)
+            mark_rejected(ident, clean_raw_title, 0)
+            return
+
+        # Grupiraj datoteke (podržava i pojedinačne filmove i mega-pakete od 2 do 40 filmova!)
+        stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
+        is_multi_pkg = len(stems) > 1 and (len(stems) >= 2)
+        if is_multi_pkg:
+            movie_groups = group_multi_movie_files(videos)[:40]
+        else:
+            best_single = choose_streamable_video_file(videos)
+            movie_groups = [[best_single]] if best_single else []
+
+        if not movie_groups:
+            mark_rejected(ident, clean_raw_title, 0)
+            return
+
+        item_had_valid_hit = False
+
+        for grp_idx, grp_videos in enumerate(movie_groups):
+            if time.monotonic() > deadline_ts:
+                break
+            best = choose_streamable_video_file(grp_videos)
+            if not best:
+                continue
+            sz_mb = float(best.get("size_mb") or 0)
+            if not (MIN_SNIFFER_FILE_SIZE_MB <= sz_mb <= MAX_SNIFFER_FILE_SIZE_MB):
+                continue
+            if JUNK_NOISE_RE.search(best.get("filename") or ""):
+                continue
+            if best["stream_url"] in existing_stream_urls:
+                item_had_valid_hit = True
+                continue
+
+            clean_fn = SITE_PREFIX_RE.sub("", os.path.basename(best["filename"])).strip()
+            arch_rt = int(best.get("duration_mins") or 0)
+            if 0 < arch_rt < 52 or arch_rt > 280:
+                continue
+
+            # 1) Provjeri je li 18+ naslov (ako dolazi iz 18+ sonde ili ima 18+ signale)
+            blob_check = f"{ident} {clean_raw_title} {clean_fn} {doc.get('subject') or ''}"
+            is_adult_probe = "Sonda-5" in str(doc.get("_probe_name") or "") or bool(ADULT_HARD_HINT_RE.search(blob_check))
+
+            # Ekstrahiraj kandidate naslova iz datoteke / itema
+            title_cands, parsed_y, imdb_id = extract_candidates_for_file(
+                ident, doc, best, arch_md, allow_item_fallback=(len(movie_groups) == 1)
+            )
+            if not parsed_y:
+                parsed_y = extract_year_from_text(f"{clean_fn} {clean_raw_title} {ident}")
+
+            if is_adult_probe and not BLOCKED_LGBT_RE.search(blob_check):
+                adult_det = lookup_tmdb_adult_by_imdb(imdb_id) if imdb_id else None
+                if not adult_det and title_cands:
+                    adult_det = search_tmdb_adult_movie(title_cands, parsed_y)
+                if adult_det and adult_det.get("poster_path") and not is_future_release(adult_det.get("release_date") or ""):
+                    a_mid = int(adult_det["id"])
+                    a_rel_year = extract_year_from_text(adult_det.get("release_date") or "") or parsed_y
+                    if 1965 <= a_rel_year <= MAX_MOVIE_YEAR and verify_stream_url_playable(best["stream_url"]):
+                        save_aid = ident if len(movie_groups) == 1 else f"{ident},tmdb-{a_mid}"
+                        if save_aid not in existing_archive_ids and a_mid not in seen_tmdb_ids:
+                            a_genres = resolve_adult_genres(adult_det, ident, arch_md, adult_det["hr_title"])
+                            q_score = best.get("quality_score") or compute_true_quality_score(
+                                best["filename"], sz_mb, arch_rt, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
+                            )
+                            pop_score = compute_hollywood_popularity_score(adult_det, a_rel_year, q_score)
+                            with mem_lock:
+                                existing_archive_ids.add(save_aid)
+                                seen_tmdb_ids.add(a_mid)
+                                existing_stream_urls.add(best["stream_url"])
+                                added_adult[0] += 1
+                            supabase_upsert(
+                                "catalog_items",
+                                [{
+                                    "archive_id": save_aid,
+                                    "tmdb_id": a_mid,
+                                    "title": adult_det["hr_title"],
+                                    "media_type": "movie",
+                                    "genres": a_genres,
+                                    "release_year": a_rel_year,
+                                    "rating": round(float(adult_det.get("vote_average") or 6.0), 1),
+                                    "popularity_score": pop_score,
+                                    "description_hr": adult_det.get("overview_hr") or "",
+                                    "poster_url": f"{TMDB_IMG_POSTER}{adult_det['poster_path']}",
+                                    "backdrop_url": f"{TMDB_IMG_BACKDROP}{adult_det['backdrop_path']}" if adult_det.get("backdrop_path") else "",
+                                    "stream_url": best["stream_url"],
+                                    "is_featured": False,
+                                    "is_valid": True,
+                                    "tmdb_runtime": int(adult_det.get("runtime") or 0),
+                                    "archive_runtime": arch_rt,
+                                }],
+                                "archive_id",
+                            )
+                            item_had_valid_hit = True
+                            if upl_clean and "@" in upl_clean:
+                                discovered_uploaders.add(upl_clean)
+                            print(
+                                f"  + [18+ RADAR | {int(sz_mb)}MB | {', '.join(a_genres)}] "
+                                f"{adult_det['hr_title']} ({a_rel_year}) [{clean_fn}]",
+                                flush=True,
+                            )
+                            continue
+
+            # 2) Standardni igrani film ili koncert preko TMDB-a
+            details = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
+            match_src = "IMDb" if details else "FILENAME/TMDB"
+            if not details and title_cands:
+                details = search_tmdb_by_filename_title(title_cands, parsed_y)
+            if not details:
+                container_t, container_y = probe_video_container_title(best["stream_url"])
+                if container_t:
+                    details = search_tmdb_by_filename_title([container_t], container_y or parsed_y)
+                    if details:
+                        match_src = "CONTAINER/TMDB"
+
+            if not details or not details.get("poster_path"):
+                continue
+
+            mid = int(details["id"])
+            if is_future_release(details.get("release_date") or ""):
+                continue
+
+            rel_year = extract_year_from_text(details.get("release_date") or "") or parsed_y
+            if rel_year < ABSOLUTE_MIN_CLASSIC_YEAR or rel_year > MAX_MOVIE_YEAR:
+                continue
+            if rel_year < MIN_MOVIE_YEAR and not is_pre_1970_cinema_classic_or_blockbuster(details):
+                continue
+
+            if not is_allowed_mainstream_production(details):
+                continue
+            if not is_allowed_east_asian_movie(details, "movie"):
+                continue
+
+            full_text_blob = f"{ident} {clean_raw_title} {clean_fn} {details.get('orig_title') or ''} {details.get('hr_title') or ''}"
+            if PRO_WRESTLING_AND_PPV_RE.search(full_text_blob):
+                continue
+            if BLOCKED_LGBT_RE.search(full_text_blob) or DOCTOR_WHO_RE.search(full_text_blob):
+                continue
+            if contains_blocked_regional_or_arabic(full_text_blob):
+                continue
+            if contains_hentai_or_adult(full_text_blob):
+                continue
+
+            expected_titles = list({
+                details.get("orig_title") or "",
+                details.get("hr_title") or "",
+                details.get("en_title") or "",
+            } - {""})
+
+            if has_sequel_number_mismatch(expected_titles, clean_fn):
+                continue
+
+            tmdb_rt = int(details.get("runtime") or 0)
+            if tmdb_rt >= 60 and arch_rt > 0:
+                if not (int(tmdb_rt * 0.76) <= arch_rt <= int(tmdb_rt * 1.45)):
+                    continue
+
+            ok, _ = validate_movie_match(
+                ident,
+                arch_md,
+                arch_rt,
+                details,
+                expected_titles,
+                rel_year,
+                require_credits=False,
+                chosen_filename=clean_fn,
+                chosen_size_mb=sz_mb,
+            )
+            if not ok:
+                continue
+
+            if has_non_original_dub_audio(arch_md, ident, clean_fn, clean_raw_title, details.get("original_language", "")):
+                continue
+
+            # Koncert ruta vs Igrani film ruta
+            concert_genres = classify_concert_route(details, arch_md, ident, clean_fn, clean_raw_title)
+            if concert_genres is not None:
+                save_cid = ident if len(movie_groups) == 1 else f"{ident},tmdb-{mid}"
+                if save_cid in existing_archive_ids or mid in seen_concert_tmdb_ids:
+                    item_had_valid_hit = True
+                    continue
+                if not verify_stream_url_playable(best["stream_url"]):
+                    continue
+                q_score = best.get("quality_score") or compute_true_quality_score(
+                    best["filename"], sz_mb, arch_rt, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
+                )
+                pop_score = compute_hollywood_popularity_score(details, rel_year, q_score)
+                with mem_lock:
+                    existing_archive_ids.add(save_cid)
+                    seen_concert_tmdb_ids.add(mid)
+                    existing_stream_urls.add(best["stream_url"])
+                    added_concerts[0] += 1
+                supabase_upsert(
+                    "catalog_items",
+                    [{
+                        "archive_id": save_cid,
+                        "tmdb_id": mid,
+                        "title": details["hr_title"],
+                        "media_type": "concert",
+                        "genres": concert_genres,
+                        "release_year": rel_year,
+                        "rating": round(sanitize_tmdb_rating(details.get("vote_average")), 1),
+                        "popularity_score": pop_score,
+                        "description_hr": details.get("overview_hr") or "",
+                        "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+                        "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details.get("backdrop_path") else "",
+                        "stream_url": best["stream_url"],
+                        "is_featured": False,
+                        "is_valid": True,
+                        "tmdb_runtime": tmdb_rt,
+                        "archive_runtime": arch_rt,
+                    }],
+                    "archive_id",
+                )
+                item_had_valid_hit = True
+                if upl_clean and "@" in upl_clean:
+                    discovered_uploaders.add(upl_clean)
+                print(f"  + [RADAR-KONCERT | {int(sz_mb)}MB] {details['hr_title']} ({rel_year}) [{clean_fn}]", flush=True)
+                continue
+
+            g_ids = set(details.get("genre_ids") or [])
+            if not (g_ids & NARRATIVE_GENRE_IDS):
+                continue
+
+            q_score = best.get("quality_score") or compute_true_quality_score(
+                best["filename"], sz_mb, arch_rt, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
+            )
+            save_aid = ident if len(movie_groups) == 1 else f"{ident},tmdb-{mid}"
+            if save_aid in existing_archive_ids:
+                item_had_valid_hit = True
+                continue
+
+            existing_vers = tmdb_versions.get(mid, [])
+            is_upgrade = False
+            replace_aid = None
+
+            if len(existing_vers) >= MAX_VERSIONS_PER_MOVIE:
+                worst_v = existing_vers[-1]
+                if q_score >= worst_v["quality_score"] + 15:
+                    is_upgrade = True
+                    replace_aid = worst_v["archive_id"]
+                else:
+                    continue
+
+            if not verify_stream_url_playable(best["stream_url"]):
+                continue
+
+            genres = determine_primary_genres(
+                details["genre_ids"],
+                details["companies"],
+                details["orig_title"],
+                details["hr_title"],
+                details["overview_hr"],
+                None,
+            )[:3]
+            pop_score = compute_hollywood_popularity_score(details, rel_year, q_score)
+            is_mp4_only = best["filename"].lower().endswith((".mp4", ".m4v"))
+
+            rows = [{
+                "archive_id": save_aid,
+                "tmdb_id": mid,
+                "title": details["hr_title"],
+                "media_type": "movie",
+                "genres": genres,
+                "release_year": rel_year,
+                "rating": round(sanitize_tmdb_rating(details.get("vote_average")), 1),
+                "popularity_score": pop_score,
+                "description_hr": details["overview_hr"],
+                "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+                "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+                "stream_url": best["stream_url"],
+                "is_featured": float(details.get("vote_average") or 0) >= 7.8,
+                "is_valid": True,
+                "tmdb_runtime": tmdb_rt,
+                "archive_runtime": arch_rt,
+            }]
+
+            if not is_mp4_only:
+                mp4_alt = pick_best_mp4_alternative(grp_videos, exclude_url=best["stream_url"])
+                if mp4_alt and mp4_alt.get("stream_url") and f"{save_aid},mp4" not in existing_archive_ids:
+                    alt_q = mp4_alt.get("quality_score") or max(10, q_score - 5)
+                    alt_pop = compute_hollywood_popularity_score(details, rel_year, alt_q)
+                    rows.append({
+                        "archive_id": f"{save_aid},mp4",
+                        "tmdb_id": mid,
+                        "title": details["hr_title"],
+                        "media_type": "movie",
+                        "genres": genres,
+                        "release_year": rel_year,
+                        "rating": round(sanitize_tmdb_rating(details.get("vote_average")), 1),
+                        "popularity_score": alt_pop,
+                        "description_hr": details["overview_hr"],
+                        "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+                        "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+                        "stream_url": mp4_alt["stream_url"],
+                        "is_featured": False,
+                        "is_valid": True,
+                        "tmdb_runtime": tmdb_rt,
+                        "archive_runtime": mp4_alt.get("duration_mins") or arch_rt,
+                    })
+
+            if is_upgrade and replace_aid:
+                supabase_deactivate_archive_id(replace_aid)
+
+            supabase_upsert("catalog_items", rows, "archive_id")
+
+            with mem_lock:
+                existing_archive_ids.add(save_aid)
+                if not is_mp4_only:
+                    existing_archive_ids.add(f"{save_aid},mp4")
+                seen_tmdb_ids.add(mid)
+                existing_stream_urls.add(best["stream_url"])
+                if is_upgrade and replace_aid:
+                    tmdb_versions[mid] = [v for v in tmdb_versions.get(mid, []) if v["archive_id"] != replace_aid]
+                    upgraded_movies[0] += 1
+                else:
+                    added_movies[0] += 1
+                tmdb_versions.setdefault(mid, []).append({
+                    "archive_id": save_aid,
+                    "quality_score": q_score,
+                    "pop_score": pop_score,
+                })
+                tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
+
+            item_had_valid_hit = True
+            if upl_clean and "@" in upl_clean:
+                discovered_uploaders.add(upl_clean)
+
+            res_lbl = f"{best['height']}p" if best.get("height") else "SD/HD"
+            tag = "RADAR-ZAMJENA" if is_upgrade else ("RADAR-PKG" if len(movie_groups) > 1 else "RADAR")
+            print(
+                f"  + [{tag} {int(sz_mb)}MB | {res_lbl} | Q:{q_score} | {match_src}] "
+                f"{details['hr_title']} ({rel_year}) [{clean_fn}] -> {', '.join(genres)}",
+                flush=True,
+            )
+
+        if not item_had_valid_hit and len(movie_groups) <= 1:
+            mark_rejected(ident, clean_raw_title, extract_year_from_text(f"{ident} {clean_raw_title}"))
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        futures = [pool.submit(inspect_radar_item, doc) for doc in candidate_docs]
+        for fut in as_completed(futures):
+            try:
+                fut.result()
+            except Exception:
+                pass
+
+    flush_rejected(force=True)
+
+    synced_upl = 0
+    if discovered_uploaders:
+        synced_upl = sync_discovered_uploaders_to_supabase(discovered_uploaders)
+        print(f"  ✓ Spremljeno/sinkronizirano {synced_upl} novootkrivenih uploadera u Supabase tablicu 'trusted_uploaders'.", flush=True)
+
+    elapsed = (time.monotonic() - start_ts) / 60.0
+    print(
+        f"=== [ARCHIVE RADAR SNIFFER v1] Završeno za {elapsed:.1f} min! "
+        f"Filmovi: +{added_movies[0]} novih / ↻{upgraded_movies[0]} nadograđenih | "
+        f"18+: +{added_adult[0]} | Koncerti: +{added_concerts[0]} | Serije-paketi u redu: +{queued_series[0]}. ===",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    run_archive_radar_sniffer()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
