@@ -19,6 +19,7 @@ from sync_common import (
     get_tmdb_movie_details,
     is_allowed_mainstream_production,
     pick_best_mp4_alternative,
+    supabase_patch_row,
     supabase_upsert,
     validate_movie_match,
     verify_stream_url_playable,
@@ -33,12 +34,12 @@ from mine_hidden_hd_movies import (
 )
 
 
-def get_orphaned_tmdb_ids():
-    """Vraća sve tmdb_id filmove koji imaju is_valid=FALSE, a nemaju nijedan is_valid=TRUE redak."""
+def get_orphaned_movie_rows():
+    """Vraća sve deaktivirane redove (is_valid=FALSE) za filmove koji nemaju nijedan is_valid=TRUE redak."""
     r = requests.get(
         f"{SUPABASE_URL}/rest/v1/catalog_items",
         params={
-            "select": "tmdb_id,is_valid",
+            "select": "id,archive_id,tmdb_id,title,stream_url,popularity_score,is_valid",
             "media_type": "eq.movie",
             "tmdb_id": "gt.0",
             "limit": 50000,
@@ -51,13 +52,18 @@ def get_orphaned_tmdb_ids():
     )
     rows = r.json() or []
     valid_ids = {int(x["tmdb_id"]) for x in rows if x.get("is_valid") is True}
-    invalid_ids = {int(x["tmdb_id"]) for x in rows if x.get("is_valid") is False}
-    return sorted(invalid_ids - valid_ids)
+    orphaned_by_mid = {}
+    for x in rows:
+        mid = int(x.get("tmdb_id") or 0)
+        if mid > 0 and mid not in valid_ids and x.get("is_valid") is False:
+            orphaned_by_mid.setdefault(mid, []).append(x)
+    return orphaned_by_mid
 
 
 def repair_disabled_movies():
     existing_archive_ids, _, _, _ = fetch_existing_catalog_state("movie")
-    missing_tmdb_ids = get_orphaned_tmdb_ids()
+    orphaned_by_mid = get_orphaned_movie_rows()
+    missing_tmdb_ids = sorted(orphaned_by_mid.keys())
     print(f"=== [REPAIR MINER] Pronađeno {len(missing_tmdb_ids)} deaktiviranih filmova bez aktivne kopije ===", flush=True)
 
     restored = 0
@@ -77,6 +83,47 @@ def repair_disabled_movies():
         imdb_id = details.get("imdb_id") or ""
         orig_lang = details.get("original_language") or ""
 
+        # Korak 1: Brza reaktivacija ako postojeći zapis u bazi već ima ispravan stream_url i nije dub
+        reactivated_existing = False
+        for old_row in orphaned_by_mid.get(mid, []):
+            old_url = str(old_row.get("stream_url") or "").strip()
+            old_aid = str(old_row.get("archive_id") or "").strip()
+            if not old_url.startswith("http") or not old_aid:
+                continue
+            if has_non_original_dub_audio({}, old_aid, old_url, old_row.get("title") or "", orig_lang):
+                continue
+            if verify_stream_url_playable(old_url):
+                genres = determine_primary_genres(
+                    details["genre_ids"], details["companies"], orig_title, hr_title, details["overview_hr"], None
+                )[:3]
+                pop_score = compute_hollywood_popularity_score(details, rel_year, 50)
+                supabase_patch_row(
+                    "catalog_items",
+                    old_row["id"],
+                    {
+                        "title": hr_title,
+                        "genres": genres,
+                        "release_year": rel_year,
+                        "rating": round(float(details.get("vote_average") or 0.0), 1),
+                        "popularity_score": pop_score,
+                        "description_hr": details["overview_hr"],
+                        "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
+                        "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details.get("backdrop_path") else "",
+                        "is_valid": True,
+                    },
+                )
+                restored += 1
+                reactivated_existing = True
+                print(
+                    f"  ↻ [{idx}/{len(missing_tmdb_ids)}] Reaktiviran postojeći zapis: {hr_title} ({rel_year}) [{old_aid}]",
+                    flush=True,
+                )
+                break
+
+        if reactivated_existing:
+            continue
+
+        # Korak 2: Potraga za čistom zamjenom na Archive.org-u ako je stari stream bio neispravan ili dub
         queries = []
         if imdb_id:
             queries.append(f'mediatype:movies AND "{imdb_id}" AND format:("MPEG4" OR "Matroska")')
