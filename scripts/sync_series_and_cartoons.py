@@ -1794,6 +1794,16 @@ def run_series_and_cartoons_sync():
     print("=== [SERIJE I CRTIĆI] Pokretanje hijerarhijske sinkronizacije serija, Ex-Yu i klasičnih crtića ===", flush=True)
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     _, seen_tmdb_series, _, existing_series_rows = fetch_existing_catalog_state("series")
+    empty_disabled = 0
+    for sr in existing_series_rows:
+        if sr.get("is_valid", True) and not str(sr.get("archive_id") or "").startswith("tv_queue"):
+            eps_list = sr.get("episodes") or []
+            if not isinstance(eps_list, list) or len(eps_list) == 0:
+                supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
+                sr["is_valid"] = False
+                empty_disabled += 1
+    if empty_disabled > 0:
+        print(f"  [OSIGURAČ] Automatski skriveno {empty_disabled} aktivnih serija bez epizoda.", flush=True)
     print(f"  U bazi već postoji {len(seen_tmdb_series)} potvrđenih serija.", flush=True)
 
     p1_deadline = min(deadline_ts, time.monotonic() + PHASE1_CARTOONS_MAX_SECONDS)
