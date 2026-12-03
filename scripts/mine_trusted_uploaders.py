@@ -69,6 +69,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    probe_video_container_title as _sc_probe_video_container_title,
     sanitize_tmdb_rating,
     supabase_deactivate_archive_id,
     supabase_upsert,
@@ -165,9 +166,10 @@ JUNK_NOISE_RE = re.compile(
     r"tour\s+de\s+france|giro\s+d['\s]?italia|making[\s._-]+of|behind[\s._-]+the[\s._-]+scenes)"
 )
 GENERIC_STEM_RE = re.compile(
-    r"(?i)^(?:img|vid|mov|dsc|dcim|title|dvd[\s._-]*video|video|screen[\s._-]*recording|"
+    r"(?i)^(?:(?:img|vid|mov|dsc|dcim|title|dvd|disc|disk|cd|part|pt|file|track|chapter|vts|segment|feature|main|rip|stream|video|movie|film|output|final|encode)[\s._-]*\d*|"
+    r"vts[\s._-]*\d+[\s._-]*\d*|dvd[\s._-]*video|screen[\s._-]*recording.*|"
     r"snapsave|rumble|original|m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|"
-    r"[0-9a-f]{12,}|[a-z0-9]{10,}|movie|film|output|final|encode)$"
+    r"[0-9a-f]{12,}|[a-z0-9]{10,})$"
 )
 
 EXPLICIT_DUB_RE = re.compile(
@@ -512,85 +514,11 @@ def search_tmdb_by_filename_title(title_candidates, parsed_y):
 
 
 
-CONTAINER_JUNK_TITLE_RE = re.compile(
-    r"(?i)^(?:video|movie|film|output|final|encode|title|track\s*\d+|"
-    r"handbrake.*|ffmpeg.*|lavf\d+.*|mkvmerge.*|gpac.*|iso\s*media.*|mp4.*|matroska.*|"
-    r"untitled.*|unknown.*|default.*|eng|english|und|n/a|none|test|sample|temp|tmp|clip\d*|vid_?\d*|img_?\d*|mov_?\d*)$"
-)
-
-
 def probe_video_container_title(stream_url):
-    """Čita prvih 96 KB i zadnjih 96 KB MP4/MKV zaglavlja preko HTTP Range upita i izvlači ugrađeni naslov iz kontejnera."""
-    if not stream_url or not str(stream_url).startswith("http"):
+    c_title, c_year = _sc_probe_video_container_title(stream_url, _HTTP_SESSION)
+    if c_title and GENERIC_STEM_RE.match(c_title):
         return "", 0
-    low_url = str(stream_url).lower()
-    if not any(ext in low_url for ext in (".mp4", ".m4v", ".mkv", ".mov")):
-        return "", 0
-
-    chunks = []
-    for rng in ("bytes=0-98303", "bytes=-98304"):
-        try:
-            r = _HTTP_SESSION.get(
-                stream_url,
-                headers={
-                    "Range": rng,
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                },
-                allow_redirects=True,
-                timeout=(2.5, 4),
-            )
-            if r.status_code in (200, 206):
-                ctype = (r.headers.get("Content-Type") or "").lower()
-                if "text/html" not in ctype and r.content:
-                    chunks.append(r.content)
-                    if r.status_code == 200:
-                        break
-        except Exception:
-            pass
-
-    if not chunks:
-        return "", 0
-
-    raw_bytes = b"\n".join(chunks)
-    raw_candidates = []
-
-    # 1. MP4/M4V/MOV moov/udta/meta ©nam atom: \xa9nam + size/data header
-    for m in re.finditer(b"\xa9nam", raw_bytes):
-        pos = m.end()
-        window = raw_bytes[pos:pos + 220]
-        dm = re.search(b"data\x00\x00\x00\x01\x00\x00\x00\x00([^\x00-\x1f]{3,140})", window)
-        if dm:
-            try:
-                raw_candidates.append(dm.group(1).decode("utf-8", errors="ignore").strip())
-            except Exception:
-                pass
-
-    # 2. MKV / Matroska Info Segment Title element: 0x7BA9 + VINT size + UTF-8 string
-    for m in re.finditer(b"\x7b\xa9", raw_bytes):
-        pos = m.end()
-        if pos < len(raw_bytes):
-            vint = raw_bytes[pos]
-            if 0x83 <= vint <= 0xFE:
-                slen = vint & 0x7F
-                val_bytes = raw_bytes[pos + 1:pos + 1 + slen]
-                if len(val_bytes) == slen and all(32 <= b < 127 or b >= 0xC2 for b in val_bytes):
-                    try:
-                        raw_candidates.append(val_bytes.decode("utf-8", errors="ignore").strip())
-                    except Exception:
-                        pass
-
-    for cand in raw_candidates:
-        cand_clean = re.sub(r"[\x00-\x1f]+", " ", cand).strip()
-        if not cand_clean or len(cand_clean) < 3 or len(cand_clean) > 120:
-            continue
-        if CONTAINER_JUNK_TITLE_RE.match(cand_clean):
-            continue
-        cleaned, yr = clean_filename_to_title(cand_clean, fallback_to_stem=False)
-        if cleaned and len(cleaned) >= 3 and not GENERIC_STEM_RE.match(cleaned) and not CONTAINER_JUNK_TITLE_RE.match(cleaned):
-            return cleaned, yr
-
-    return "", 0
-
+    return c_title, c_year
 
 def extract_candidates_for_file(ident, doc, video_obj, arch_md, allow_item_fallback=True):
     fn = unquote(str(video_obj.get("filename") or ""))
@@ -850,7 +778,10 @@ def mine_trusted_uploaders():
         if not imdb_id and not title_candidates:
             c_title, c_year = probe_video_container_title(best.get("stream_url") or "")
             if c_title:
-                title_candidates = [c_title]
+                if re.match(r"^tt\d{7,8}$", c_title, re.I):
+                    imdb_id = c_title.lower()
+                else:
+                    title_candidates = [c_title]
                 if not parsed_y and c_year:
                     parsed_y = c_year
                 used_container_probe = True
