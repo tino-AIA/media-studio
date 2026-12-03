@@ -453,8 +453,8 @@ fun SeriesScreen(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 64.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(start = 24.dp, top = 4.dp, end = 24.dp, bottom = 48.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
@@ -463,29 +463,29 @@ fun SeriesScreen(
             ) {
                 item(key = "series_header") {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
                             text = headerTitleWithYear,
                             color = Color.White,
-                            fontSize = 26.sp,
+                            fontSize = 21.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 14.dp)
+                                .padding(bottom = 8.dp)
                         )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(20.dp)
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             val posterRequest = remember(posterUrl) {
                                 ImageRequest.Builder(context)
                                     .data(posterUrl)
-                                    .size(340, 490)
+                                    .size(240, 350)
                                     .scale(Scale.FILL)
                                     .bitmapConfig(Bitmap.Config.RGB_565)
                                     .allowHardware(true)
@@ -495,17 +495,17 @@ fun SeriesScreen(
                                 painter = rememberAsyncImagePainter(posterRequest),
                                 contentDescription = series.title,
                                 modifier = Modifier
-                                    .width(175.dp)
-                                    .height(255.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .border(2.dp, Color.Gray, RoundedCornerShape(14.dp)),
+                                    .width(146.dp)
+                                    .height(214.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .border(1.5.dp, Color.Gray, RoundedCornerShape(11.dp)),
                                 contentScale = ContentScale.Crop
                             )
 
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 255.dp, max = 330.dp)
+                                    .height(214.dp)
                                     .focusRequester(infoCardFocusRequester)
                                     .focusProperties {
                                         left = FocusRequester.Cancel
@@ -518,7 +518,7 @@ fun SeriesScreen(
                                         shape = RoundedCornerShape(12.dp)
                                     )
                                     .border(
-                                        width = if (isInfoFocused) 3.dp else 1.dp,
+                                        width = if (isInfoFocused) 2.5.dp else 1.dp,
                                         color = if (isInfoFocused) Color.White else Color(0xFF2B2B2B),
                                         shape = RoundedCornerShape(12.dp)
                                     )
@@ -529,7 +529,7 @@ fun SeriesScreen(
                                                     if (infoScrollState.value < infoScrollState.maxValue) {
                                                         coroutineScope.launch {
                                                             infoScrollState.animateScrollTo(
-                                                                (infoScrollState.value + 140).coerceAtMost(infoScrollState.maxValue)
+                                                                (infoScrollState.value + 120).coerceAtMost(infoScrollState.maxValue)
                                                             )
                                                         }
                                                         true
@@ -541,7 +541,7 @@ fun SeriesScreen(
                                                     if (infoScrollState.value > 0) {
                                                         coroutineScope.launch {
                                                             infoScrollState.animateScrollTo(
-                                                                (infoScrollState.value - 140).coerceAtLeast(0)
+                                                                (infoScrollState.value - 120).coerceAtLeast(0)
                                                             )
                                                         }
                                                         true
@@ -557,8 +557,8 @@ fun SeriesScreen(
                                     }
                                     .focusable(interactionSource = infoInteractionSource)
                                     .verticalScroll(infoScrollState)
-                                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 SeriesDetailLine("Žanr", seriesGenreHr)
                                 SeriesDetailLine("Godina proizvodnje", resolvedYear)
@@ -567,31 +567,31 @@ fun SeriesScreen(
                                 SeriesDetailLine("Nagrade", seriesAwardsHr)
 
                                 if (seriesDescription.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(2.dp))
                                     Divider(color = Color(0xFF262626))
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = "Kratki sadržaj",
                                         color = Color(0xFFFF5252),
-                                        fontSize = 14.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
                                         text = seriesDescription,
                                         color = Color(0xFFDDDDDD),
-                                        fontSize = 14.sp,
-                                        lineHeight = 21.sp
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
                                     )
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.8f)
-                                .height(48.dp)
+                                .height(42.dp)
                                 .focusRequester(favButtonFocusRequester)
                                 .focusProperties {
                                     left = FocusRequester.Cancel
