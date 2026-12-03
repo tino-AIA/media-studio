@@ -18,21 +18,21 @@ _ORIG_API_REQUEST = requests.api.request
 
 def _enforced_timeout_request(self, method, url, *args, **kwargs):
     if "supabase.co" in str(url):
-        kwargs["timeout"] = (5, 25)
+        kwargs["timeout"] = (6, 25)
         return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 5):
-        kwargs["timeout"] = (2.5, 4)
+    if t is None or (isinstance(t, (int, float)) and t < 6):
+        kwargs["timeout"] = (5, 12)
     return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
 
 
 def _enforced_api_request(method, url, **kwargs):
     if "supabase.co" in str(url):
-        kwargs["timeout"] = (5, 25)
+        kwargs["timeout"] = (6, 25)
         return _ORIG_API_REQUEST(method, url, **kwargs)
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 5):
-        kwargs["timeout"] = (2.5, 4)
+    if t is None or (isinstance(t, (int, float)) and t < 6):
+        kwargs["timeout"] = (5, 12)
     return _ORIG_API_REQUEST(method, url, **kwargs)
 
 
@@ -60,7 +60,9 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    probe_video_container_title,
     safe_get,
+    supabase_patch_row,
     supabase_upsert,
     validate_movie_match,
     verify_stream_url_playable,
@@ -76,10 +78,10 @@ from sync_franchises import (
 mem_lock = threading.RLock()
 
 MAX_MINE_DURATION_SECONDS = 30 * 60
-MIN_HD_FILE_SIZE_MB = 380
+MIN_HD_FILE_SIZE_MB = 260
 DEFAULT_MAX_FILE_SIZE_MB = 12000
 EPIC_MAX_FILE_SIZE_MB = 38000
-MIN_ITEM_SIZE_BYTES = 400_000_000
+MIN_ITEM_SIZE_BYTES = 270_000_000
 
 PART2_ONLY_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*([2-9])\b")
 PART1_MARKER_RE = re.compile(r"(?i)(?:^|[\s._(\[-])(?:part|pt|disc|disk|cd|side)[\s._-]*1\b")
@@ -172,7 +174,7 @@ def fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts):
                 mids.append(em)
         return cname, resolved_cid, [m for m in mids if m > 0]
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for cname, resolved_cid, mids in pool.map(load_collection_parts, CURATED_HOLLYWOOD_FRANCHISES):
             if resolved_cid <= 0 or resolved_cid in seen_resolved_cids:
                 continue
@@ -252,21 +254,50 @@ def mine_franchises():
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     print("=== [FRANCHISE MINER v3] Ciljano rudarenje nedostajućih dijelova (uključujući 4K/Extended spektakle) ===", flush=True)
 
-    existing_archive_ids, seen_tmdb_ids, seen_title_years, _ = fetch_existing_catalog_state("movie")
+    existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
+    disabled_by_tmdb = {}
+    for r in all_movie_rows:
+        if not r.get("is_valid", True):
+            r_mid = int(r.get("tmdb_id") or 0)
+            r_url = str(r.get("stream_url") or "")
+            if r_mid > 0 and r_url.startswith("http") and r_mid not in seen_tmdb_ids:
+                is_mp4 = 1 if r_url.lower().split("?")[0].endswith((".mp4", ".m4v")) else 0
+                prev = disabled_by_tmdb.get(r_mid)
+                if prev is None or is_mp4 > prev[0]:
+                    disabled_by_tmdb[r_mid] = (is_mp4, r)
+    disabled_by_tmdb = {k: v[1] for k, v in disabled_by_tmdb.items()}
+
     missing_targets = fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts - 300)
 
     print(
-        f"  Aktivnih filmova u bazi: {len(seen_tmdb_ids)} | "
+        f"  Aktivnih filmova u bazi: {len(seen_tmdb_ids)} (ugašenih u pričuvi: {len(disabled_by_tmdb)}) | "
         f"Pronađeno {len(missing_targets)} nedostajućih nastavaka za pretragu.",
         flush=True,
     )
 
     added_count = [0]
+    reactivated_count = [0]
     checked_count = [0]
 
     def mine_single_sequel(idx_target):
         idx, (franchise_name, mid) = idx_target
         if time.monotonic() > deadline_ts:
+            return
+
+        # Prvo provjeri postoji li film već u bazi kao ugašen (is_valid=False) s ispravnim streamom
+        disabled_row = disabled_by_tmdb.get(mid)
+        if disabled_row and verify_stream_url_playable(disabled_row["stream_url"]):
+            with mem_lock:
+                if mid in seen_tmdb_ids:
+                    return
+                seen_tmdb_ids.add(mid)
+                reactivated_count[0] += 1
+            supabase_patch_row("catalog_items", disabled_row["id"], {"is_valid": True})
+            print(
+                f"  ↻ [REAKTIVIRAN | {franchise_name}] {disabled_row.get('title')} "
+                f"({disabled_row.get('release_year') or ''}) [id:{disabled_row['id']}]",
+                flush=True,
+            )
             return
 
         details = get_tmdb_movie_details(mid)
@@ -352,12 +383,15 @@ def mine_franchises():
                     continue
 
             clean_fn = SITE_PREFIX_RE.sub("", os.path.basename(best["filename"])).strip()
+            container_title, container_year = "", 0
             if has_sequel_number_mismatch(expected_titles, ident, clean_fn, clean_raw_title):
-                continue
+                container_title, container_year = probe_video_container_title(best["stream_url"])
+                if not container_title or has_sequel_number_mismatch(expected_titles, container_title):
+                    continue
 
-            _, file_year = clean_filename_to_title(clean_fn, fallback_to_stem=True)
+            _, file_year = clean_filename_to_title(container_title or clean_fn, fallback_to_stem=True)
             if not file_year:
-                file_year = extract_year_from_text(f"{ident} {clean_fn}")
+                file_year = container_year or extract_year_from_text(f"{ident} {clean_fn}")
             if rel_year > 0 and file_year > 0 and abs(file_year - rel_year) > 1:
                 continue
 
@@ -369,9 +403,23 @@ def mine_franchises():
                 expected_titles,
                 rel_year,
                 require_credits=False,
-                chosen_filename=clean_fn,
+                chosen_filename=container_title or clean_fn,
                 chosen_size_mb=best["size_mb"],
             )
+            if not ok and not container_title:
+                container_title, container_year = probe_video_container_title(best["stream_url"])
+                if container_title:
+                    ok, _ = validate_movie_match(
+                        ident,
+                        arch_md,
+                        arch_rt,
+                        details,
+                        expected_titles,
+                        rel_year,
+                        require_credits=False,
+                        chosen_filename=container_title,
+                        chosen_size_mb=best["size_mb"],
+                    )
             if not ok:
                 continue
 
@@ -479,7 +527,7 @@ def mine_franchises():
             flush=True,
         )
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         futures = [pool.submit(mine_single_sequel, item) for item in enumerate(missing_targets, start=1)]
         for fut in as_completed(futures):
             try:
@@ -489,7 +537,8 @@ def mine_franchises():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [FRANCHISE MINER v3] Završeno rudarenje za {elapsed:.1f} min! Pronađeno {added_count[0]} novih dijelova franšiza. ===",
+        f"=== [FRANCHISE MINER v4] Završeno rudarenje za {elapsed:.1f} min! "
+        f"Pronađeno {added_count[0]} novih + reaktivirano {reactivated_count[0]} postojećih dijelova franšiza. ===",
         flush=True,
     )
 
