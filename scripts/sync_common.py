@@ -321,16 +321,13 @@ def is_allowed_mainstream_production(details):
 
 
 def sanitize_tmdb_rating(details):
-    """Korigira nerealne 8.5-10.0 ocjene opskurnih i ne-mainstream naslova s malim brojem glasova."""
+    """Vraća čistu TMDB ocjenu (vote_average) za sve zapise s TMDB-a (0.0 ako nema glasova)."""
+    if not details:
+        return 0.0
     vote_avg = float(details.get("vote_average") or 0.0)
     vote_cnt = int(details.get("vote_count") or 0)
-    orig_lang = str(details.get("original_language") or "").lower()
-    is_mainstream = (not orig_lang) or (orig_lang in MAINSTREAM_PRODUCTION_LANGS)
-
-    if vote_cnt < 300:
-        return round(min(vote_avg, 5.8), 1)
-    if not is_mainstream and (vote_cnt < 3500 or vote_avg < 7.8):
-        return round(min(vote_avg, 5.8), 1)
+    if vote_cnt <= 0 or vote_avg <= 0.0:
+        return 0.0
     return round(vote_avg, 1)
 
 
