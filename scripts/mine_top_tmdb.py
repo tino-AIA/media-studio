@@ -181,55 +181,69 @@ def has_non_original_dub(arch_md, ident, filename, raw_title, orig_lang):
 
 
 def collect_missing_tmdb_targets(seen_tmdb_ids, state, deadline_ts):
-    """Prikuplja s TMDB-a igrane filmove po godinama i broju glasova (najpoznatiji naslovi)."""
+    """Prikuplja najpopularnije igrane filmove kombinirajući više desetljeća (2024–1950) u svakom ciklusu."""
     targets = []
     seen_local = set()
-    year_cursor = int(state.get("year_cursor") or 2026)
     page_cursor = int(state.get("page_cursor") or 1)
     mode = state.get("mode") or "vote_count"
-
     sort_by = "vote_count.desc" if mode == "vote_count" else "popularity.desc"
 
-    while len(targets) < TARGET_CANDIDATES_PER_RUN and time.monotonic() < deadline_ts:
-        data = safe_get(
-            f"{TMDB_BASE}/discover/movie",
-            {
-                "api_key": TMDB_API_KEY,
-                "language": "en-US",
-                "sort_by": sort_by,
-                "include_adult": "false",
-                "include_video": "false",
-                "primary_release_year": year_cursor,
-                "without_genres": "16,99,10402",
-                "vote_count.gte": 60,
-                "page": page_cursor,
-            },
-        )
-        results = (data or {}).get("results") or []
-        total_pages = min(int((data or {}).get("total_pages") or 1), 15)
+    # Umjesto da zapne samo u 2026., svaki prolaz miješa blokove po 5 godina od 2024. do 1950.
+    decade_windows = [
+        ("2020-01-01", "2024-12-31"),
+        ("2015-01-01", "2019-12-31"),
+        ("2010-01-01", "2014-12-31"),
+        ("2005-01-01", "2009-12-31"),
+        ("2000-01-01", "2004-12-31"),
+        ("1995-01-01", "1999-12-31"),
+        ("1990-01-01", "1994-12-31"),
+        ("1980-01-01", "1989-12-31"),
+        ("1970-01-01", "1979-12-31"),
+        ("1950-01-01", "1969-12-31"),
+    ]
 
-        for item in results:
-            mid = int(item.get("id") or 0)
-            if mid <= 0 or mid in seen_tmdb_ids or mid in seen_local:
-                continue
-            if is_future_release(item.get("release_date") or ""):
-                continue
-            seen_local.add(mid)
-            targets.append(mid)
-            if len(targets) >= TARGET_CANDIDATES_PER_RUN:
+    while len(targets) < TARGET_CANDIDATES_PER_RUN and time.monotonic() < deadline_ts:
+        any_results = False
+        for d_gte, d_lte in decade_windows:
+            if len(targets) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() >= deadline_ts:
                 break
+            data = safe_get(
+                f"{TMDB_BASE}/discover/movie",
+                {
+                    "api_key": TMDB_API_KEY,
+                    "language": "en-US",
+                    "sort_by": sort_by,
+                    "include_adult": "false",
+                    "include_video": "false",
+                    "primary_release_date.gte": d_gte,
+                    "primary_release_date.lte": d_lte,
+                    "without_genres": "16,99,10402",
+                    "vote_count.gte": 120,
+                    "page": page_cursor,
+                },
+            )
+            results = (data or {}).get("results") or []
+            if results:
+                any_results = True
+            for item in results:
+                mid = int(item.get("id") or 0)
+                if mid <= 0 or mid in seen_tmdb_ids or mid in seen_local:
+                    continue
+                if is_future_release(item.get("release_date") or ""):
+                    continue
+                seen_local.add(mid)
+                targets.append(mid)
+                if len(targets) >= TARGET_CANDIDATES_PER_RUN:
+                    break
 
         page_cursor += 1
-        if not results or page_cursor > total_pages:
+        if not any_results or page_cursor > 25:
             page_cursor = 1
-            year_cursor -= 1
-            if year_cursor < 1935:
-                year_cursor = 2026
-                mode = "popularity" if mode == "vote_count" else "vote_count"
-                sort_by = "vote_count.desc" if mode == "vote_count" else "popularity.desc"
+            mode = "popularity" if mode == "vote_count" else "vote_count"
+            sort_by = "vote_count.desc" if mode == "vote_count" else "popularity.desc"
 
     return targets, {
-        "year_cursor": year_cursor,
+        "year_cursor": 2024,
         "page_cursor": page_cursor,
         "mode": mode,
     }
@@ -252,9 +266,13 @@ def search_archive_single_combined_query(details):
             if rel_year > 0:
                 or_clauses.append(f'(title:"{cleaned}" AND "{rel_year}")')
                 if len(slug_part) >= 4:
-                    or_clauses.append(f'(identifier:*{slug_part}*{rel_year}*)')
+                    or_clauses.append(f'(identifier:*{slug_part}*)')
             else:
                 or_clauses.append(f'title:"{cleaned}"')
+            if ":" in cleaned and rel_year > 0:
+                sub_t = cleaned.split(":", 1)[1].strip()
+                if len(sub_t) >= 6:
+                    or_clauses.append(f'("{sub_t}" AND "{rel_year}")')
 
     if not or_clauses:
         return []
@@ -319,7 +337,7 @@ def pick_matching_video_from_multi_item(videos, expected_titles, rel_year, max_s
 def mine_top_tmdb():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [TMDB-FIRST MINER v2] Brzo ciljano rudarenje (1 kombinirani upit + movies/data) ===", flush=True)
+    print("=== [TMDB-FIRST MINER v3] Pametno ciljano rudarenje kroz sva desetljeća (1950–2024) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, _ = fetch_existing_catalog_state("movie")
     state = load_tmdb_miner_state()
