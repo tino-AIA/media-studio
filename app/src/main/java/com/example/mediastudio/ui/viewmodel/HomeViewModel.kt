@@ -815,12 +815,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return items.sortedWith(
             compareByDescending<SupabaseCatalogItem> { item ->
                 val isNiche = isNonMainstreamRegionalItem(item)
-                val effectiveRating = when {
-                    item.rating >= 9.4 && !item.isFeatured -> 6.0
-                    isNiche && item.rating < 8.3 -> (item.rating - 2.2).coerceAtLeast(4.5)
-                    isNiche -> item.rating - 1.2
-                    else -> item.rating
-                }
+                val effectiveRating = item.rating
                 val eraBoost = when {
                     item.releaseYear >= 2005 -> 1800.0
                     item.releaseYear >= 1990 -> 1400.0
@@ -933,33 +928,47 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun rankConcertItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
+        val daySeed = System.currentTimeMillis() / 86_400_000L
         return items.sortedWith(
-            compareByDescending<SupabaseCatalogItem> { computeConcertPriorityScore(it) }
+            compareByDescending<SupabaseCatalogItem> { item ->
+                val tmdbBonus = if (item.tmdbId > 0 && item.rating > 0.0) item.rating * 250.0 else 0.0
+                var h = (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor (daySeed * 2654435761L)
+                h = (h xor (h ushr 33)) * -49064778989728563L
+                val jitter = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) * 650.0
+                computeConcertPriorityScore(item) + tmdbBonus + jitter
+            }
                 .thenByDescending { it.rating }
-                .thenByDescending { it.popularityScore }
         )
     }
 
     private fun rankTop10Items(
         items: List<SupabaseCatalogItem>,
-        minRating: Double = 6.0
+        minRating: Double = 6.8
     ): List<SupabaseCatalogItem> {
-        val comparator = compareByDescending<SupabaseCatalogItem> {
-            val isNiche = isNonMainstreamRegionalItem(it)
-            val penalty = when {
-                isNiche && it.rating < 8.3 -> -3500.0
-                isNiche -> -1800.0
-                else -> 1000.0
-            }
-            it.popularityScore + (it.rating * 180.0) + penalty
-        }.thenByDescending { it.rating }
-
-        val highRated = items.filter { it.rating >= minRating }.sortedWith(comparator)
-        if (highRated.size >= 10) {
-            return highRated
+        if (items.isEmpty()) return emptyList()
+        val daySeed = System.currentTimeMillis() / 86_400_000L
+        fun dailyJitter(item: SupabaseCatalogItem): Double {
+            var h = (item.tmdbId.toLong() * 6364136223846793005L) xor
+                (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor
+                (daySeed * 2654435761L)
+            h = (h xor (h ushr 33)) * -49064778989728563L
+            h = (h xor (h ushr 33)) * -4265267296055464877L
+            h = h xor (h ushr 33)
+            val unit = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) // 0.0 .. 1.0
+            return unit * 1.45 // dnevna rotacija unutar raspona ocjena za svježe prijedloge svaki dan
         }
-        val remaining = items.filter { it.rating < minRating }.sortedWith(comparator)
-        return highRated + remaining
+
+        val tmdbPool = items.filter { it.tmdbId > 0 && it.rating >= minRating && !isNonMainstreamRegionalItem(it) }
+        val pool = when {
+            tmdbPool.size >= 10 -> tmdbPool
+            items.count { it.tmdbId > 0 && it.rating >= 6.0 } >= 10 -> items.filter { it.tmdbId > 0 && it.rating >= 6.0 }
+            else -> items.filter { it.rating > 0.0 }.ifEmpty { items }
+        }
+
+        return pool.sortedWith(
+            compareByDescending<SupabaseCatalogItem> { it.rating + dailyJitter(it) }
+                .thenByDescending { it.rating }
+        )
     }
 
     private fun deduplicateCatalogItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
@@ -1770,11 +1779,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                val ratingVal = when (val r = doc.avgRating) {
-                    is Number -> r.toDouble()
-                    is String -> r.toDoubleOrNull() ?: 0.0
-                    else -> 0.0
-                }
+                // Ocjene prikazujemo isključivo s TMDB-a (ne koristimo Archive.org avg_rating)
+                val ratingVal = 0.0
                 val ratingStr = if (ratingVal > 0.0) String.format("%.1f", ratingVal) else ""
 
                 val score = if (searchQueryHint.isNotBlank()) {
