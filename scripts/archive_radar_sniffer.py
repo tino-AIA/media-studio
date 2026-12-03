@@ -126,13 +126,12 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-CHECKPOINT_ARCHIVE_ID = "checkpoint:archive_radar_sniffer_v1"
-MAX_RADAR_DURATION_SECONDS = 38 * 60
-TARGET_CANDIDATES_PER_RUN = 950
+CHECKPOINT_ARCHIVE_ID = "checkpoint:archive_radar_sniffer_v2"
+MAX_RADAR_DURATION_SECONDS = 40 * 60
+TARGET_CANDIDATES_PER_RUN = 1050
 MIN_SNIFFER_FILE_SIZE_MB = 300
 MAX_SNIFFER_FILE_SIZE_MB = 25000
 
-# Poznate kolekcije koje standardni miner već pokriva (koristimo za detekciju NOVIH nepoznatih kolekcija)
 KNOWN_CORE_COLLECTIONS = {
     "opensource_movies",
     "additional_collections_video",
@@ -143,50 +142,62 @@ KNOWN_CORE_COLLECTIONS = {
     "dvdtray_inbox",
     "vhsvault",
     "movies",
-    "fav-*",
 }
 
-# Definicija slijepih pjega na Archive.org-u: pretraga PO VELIČINI I PROMETU bez ikakvih tehničkih ključnih riječi!
+NOISE_EXCLUSIONS = (
+    "AND -collection:television AND -collection:classic_tv AND -collection:television_inbox "
+    "AND -collection:vhskids AND -collection:anime AND -collection:anime_miscellaneous "
+    "AND -collection:animationandcartoons AND -collection:prelinger "
+    "AND -collection:audio_religion AND -collection:audio_islamic AND -collection:audio_bookspoetry "
+    "AND -subject:trailer AND -subject:news AND -subject:television AND -subject:podcast AND -subject:vlog"
+)
+
 RADAR_PROBES = [
     {
-        "name": "Sonda-1: Mid-Size Blindspot (320MB-650MB | movies | week desc)",
+        "name": "Sonda-1: Mid-Size Clean Movies (320MB-650MB | week desc)",
         "q": (
-            "mediatype:movies AND item_size:[335000000 TO 680000000] "
-            "AND -collection:opensource_movies AND -collection:moviesandfilms "
-            "AND -subject:trailer AND -subject:news AND -subject:television AND -subject:podcast"
+            f"mediatype:movies AND item_size:[335000000 TO 680000000] "
+            f"AND -collection:opensource_movies AND -collection:moviesandfilms {NOISE_EXCLUSIONS}"
         ),
         "sort": "week desc",
-        "max_pages": 4,
+        "max_pages": 3,
+        "quota": 160,
     },
     {
-        "name": "Sonda-2: Mega-Paketi & Trilogije (14GB-450GB | movies/data | downloads desc)",
+        "name": "Sonda-2: Movie Trilogies & Film Packs (2GB-250GB | downloads desc)",
+        "q": (
+            'mediatype:(movies OR data) '
+            'AND (trilogy OR trilogia OR tetralogy OR quadrilogy OR pentalogy OR saga OR boxset OR "complete collection" OR "movie pack" OR "film collection") '
+            'AND item_size:[2000000000 TO 260000000000] '
+            'AND -subject:news AND -subject:gameplay AND -subject:longplay AND -subject:walkthrough'
+        ),
+        "sort": "downloads desc",
+        "max_pages": 3,
+        "quota": 170,
+    },
+    {
+        "name": "Sonda-3: Mega-Paketi & Kompletne Serije (14GB-450GB | downloads desc)",
         "q": (
             "mediatype:(movies OR data) AND item_size:[15000000000 TO 480000000000] "
+            "AND -collection:prelinger AND -collection:audio_religion AND -collection:audio_islamic "
             "AND -subject:news AND -subject:gameplay AND -subject:longplay AND -subject:walkthrough"
         ),
         "sort": "downloads desc",
-        "max_pages": 4,
+        "max_pages": 3,
+        "quota": 150,
     },
     {
-        "name": "Sonda-3: No-ItemSize Index Blindspot (movies | week desc bez item_size filtra)",
+        "name": "Sonda-4: No-ItemSize Index Clean Movies (week desc bez item_size filtra)",
         "q": (
-            "mediatype:movies AND -collection:opensource_movies AND -collection:additional_collections_video "
-            "AND -subject:trailer AND -subject:news AND -subject:television AND -subject:podcast AND -subject:vlog"
+            f"mediatype:movies AND -collection:opensource_movies AND -collection:additional_collections_video "
+            f"{NOISE_EXCLUSIONS}"
         ),
         "sort": "week desc",
-        "max_pages": 4,
-    },
-    {
-        "name": "Sonda-4: Audio/Data Video Vaults (mediatype:audio/data s velikim datotekama | month desc)",
-        "q": (
-            "mediatype:(audio OR data) AND item_size:[450000000 TO 120000000000] "
-            "AND -subject:audiobook AND -subject:podcast AND -subject:radio AND -subject:news"
-        ),
-        "sort": "month desc",
         "max_pages": 3,
+        "quota": 150,
     },
     {
-        "name": "Sonda-5: Grindhouse / Adult / Sexploitation Kolekcije (1968-2015 | downloads desc)",
+        "name": "Sonda-5: Grindhouse / Adult / Sexploitation Kolekcije (downloads desc)",
         "q": (
             "(collection:adultvhs OR collection:mensmagazines_post70s OR collection:erotica "
             "OR collection:sexploitation OR collection:grindhouse OR collection:drivein_movies "
@@ -194,7 +205,8 @@ RADAR_PROBES = [
             "AND item_size:[330000000 TO 50000000000]"
         ),
         "sort": "downloads desc",
-        "max_pages": 4,
+        "max_pages": 3,
+        "quota": 160,
     },
     {
         "name": "Sonda-6: Tematske Filmske Kolekcije (cinemagreats/scifi/horror/classic | week desc)",
@@ -205,13 +217,25 @@ RADAR_PROBES = [
             "AND item_size:[350000000 TO 80000000000]"
         ),
         "sort": "week desc",
-        "max_pages": 4,
+        "max_pages": 3,
+        "quota": 140,
+    },
+    {
+        "name": "Sonda-7: Hidden Data/Audio Video Vaults (month desc)",
+        "q": (
+            "mediatype:(audio OR data) AND item_size:[450000000 TO 120000000000] "
+            "AND -collection:audio_religion AND -collection:audio_islamic AND -collection:audio_bookspoetry "
+            "AND -collection:opensource_audio AND -subject:audiobook AND -subject:podcast AND -subject:radio AND -subject:news"
+        ),
+        "sort": "month desc",
+        "max_pages": 2,
+        "quota": 120,
     },
 ]
 
 SERIES_SEASON_HINT_RE = re.compile(
-    r"(?i)(?:s0?\d{1,2}e\d{1,3}|season[\s._-]*\d+|complete[\s._-]*series|"
-    r"\d{1,2}x(?!264|265|480|540|576|720|1080)\d{2,3}|epizod\w*|episodes?)"
+    r"(?i)(?:\bs0?\d{1,2}e\d{1,3}\b|\bseason[\s._-]*\d+\b|\bcomplete[\s._-]*series\b|"
+    r"\b\d{1,2}x(?!264\b|265\b|480\b|540\b|576\b|720\b|1080\b)\d{2,3}\b|\bepizod\w*\b|\bepisodes?\b)"
 )
 
 
@@ -314,7 +338,7 @@ def queue_series_seed_item(ident, raw_title, arch_md):
 def run_archive_radar_sniffer():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_RADAR_DURATION_SECONDS
-    print("=== [ARCHIVE RADAR SNIFFER v1] Dubinsko sondiranje slijepih pjega po veličini, prometu i paketima ===", flush=True)
+    print("=== [ARCHIVE RADAR SNIFFER v2] Uravnoteženo sondiranje 7 slijepih pjega + trilogija/paketa ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, seen_concert_tmdb_ids, seen_concert_title_years, _ = fetch_existing_catalog_state("concert")
@@ -351,12 +375,11 @@ def run_archive_radar_sniffer():
         f"{len(seen_concert_tmdb_ids)} koncerata.",
         flush=True,
     )
-    print("1/2 Sondiranje 6 slijepih pjega na Archive.org-u (veličina, promet, mega-paketi, kolekcije)...", flush=True)
+    print("1/2 Sondiranje svih 7 slijepih pjega s ravnomjernim kvotama...", flush=True)
 
     candidate_docs = []
     seen_batch_idents = set()
     discovered_collections_hits = {}
-    probe_stats = []
 
     for idx, probe in enumerate(RADAR_PROBES):
         if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
@@ -366,12 +389,12 @@ def run_archive_radar_sniffer():
         if cur_pg > 60:
             cur_pg = 1
 
+        probe_quota = int(probe.get("quota") or 150)
         probe_added = 0
         total_found = 0
-        pages_scanned = 0
 
         for pg in range(cur_pg, cur_pg + probe["max_pages"]):
-            if len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
+            if probe_added >= probe_quota or len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN or time.monotonic() > deadline_ts - 600:
                 break
             data = direct_json_get(
                 "https://archive.org/advancedsearch.php",
@@ -387,7 +410,6 @@ def run_archive_radar_sniffer():
             resp = (data or {}).get("response") or {}
             total_found = int(resp.get("numFound") or total_found)
             docs = resp.get("docs") or []
-            pages_scanned += 1
             cur_pg = pg + 1
 
             if not docs:
@@ -395,13 +417,14 @@ def run_archive_radar_sniffer():
                 break
 
             for doc in docs:
+                if probe_added >= probe_quota or len(candidate_docs) >= TARGET_CANDIDATES_PER_RUN:
+                    break
                 ident = str(doc.get("identifier") or "").strip()
                 if not ident or ident in seen_batch_idents:
                     continue
                 if ident.lower().startswith(("youtube-", "yt-")):
                     continue
 
-                # Zabilježi kolekcije iz kojih dolaze kandidati (za mapiranje novih rudnika)
                 cols = doc.get("collection") or []
                 if isinstance(cols, str):
                     cols = [cols]
@@ -413,7 +436,7 @@ def run_archive_radar_sniffer():
                 raw_t = doc.get("title") or ident
                 if isinstance(raw_t, list):
                     raw_t = raw_t[0]
-                is_pkg = bool(MULTI_PACKAGE_HINT_RE.search(f"{ident} {raw_t}")) or float(doc.get("item_size") or 0) > 12_000_000_000
+                is_pkg = bool(MULTI_PACKAGE_HINT_RE.search(f"{ident} {raw_t}")) or float(doc.get("item_size") or 0) > 10_000_000_000
 
                 if ident in existing_archive_ids and not is_pkg:
                     continue
@@ -424,9 +447,8 @@ def run_archive_radar_sniffer():
                 probe_added += 1
 
         probe_pages[p_key] = cur_pg
-        probe_stats.append((probe["name"], total_found, pages_scanned, probe_added))
         print(
-            f"  · {probe['name']}: indeksirano {total_found} stavki -> +{probe_added} novih kandidata (ukupno u redu: {len(candidate_docs)}).",
+            f"  · {probe['name']}: indeksirano {total_found} stavki -> +{probe_added} kandidata (ukupno u redu: {len(candidate_docs)}).",
             flush=True,
         )
 
@@ -438,7 +460,8 @@ def run_archive_radar_sniffer():
         cols_str = ", ".join(f"{c} ({n})" for c, n in top_new_cols)
         print(f"  [RADAR MAPA] Top otkrivene vanjske kolekcije u ovom prolazu: {cols_str}", flush=True)
 
-    print(f"2/2 Dubinska inspekcija {len(candidate_docs)} ulovljenih kandidata (filmovi, mega-paketi, 18+, serije)...", flush=True)
+    random.shuffle(candidate_docs)
+    print(f"2/2 Dubinska inspekcija {len(candidate_docs)} kandidata iz svih 7 sondi...", flush=True)
 
     added_movies = [0]
     upgraded_movies = [0]
@@ -516,7 +539,6 @@ def run_archive_radar_sniffer():
             mark_rejected(ident, clean_raw_title, extract_year_from_text(f"{ident} {clean_raw_title}"))
             return
 
-        # Provjeri radi li se o paketu serije (više epizoda S01E01 / Season 1...)
         ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
         if ep_hits >= 3 or (ep_hits >= 2 and SERIES_SEASON_HINT_RE.search(f"{ident} {clean_raw_title}")):
             if f"series_seed:{ident}" not in existing_archive_ids:
@@ -528,9 +550,8 @@ def run_archive_radar_sniffer():
             mark_rejected(ident, clean_raw_title, 0)
             return
 
-        # Grupiraj datoteke (podržava i pojedinačne filmove i mega-pakete od 2 do 40 filmova!)
         stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
-        is_multi_pkg = len(stems) > 1 and (len(stems) >= 2)
+        is_multi_pkg = len(stems) > 1
         if is_multi_pkg:
             movie_groups = group_multi_movie_files(videos)[:40]
         else:
@@ -563,11 +584,9 @@ def run_archive_radar_sniffer():
             if 0 < arch_rt < 52 or arch_rt > 280:
                 continue
 
-            # 1) Provjeri je li 18+ naslov (ako dolazi iz 18+ sonde ili ima 18+ signale)
             blob_check = f"{ident} {clean_raw_title} {clean_fn} {doc.get('subject') or ''}"
             is_adult_probe = "Sonda-5" in str(doc.get("_probe_name") or "") or bool(ADULT_HARD_HINT_RE.search(blob_check))
 
-            # Ekstrahiraj kandidate naslova iz datoteke / itema
             title_cands, parsed_y, imdb_id = extract_candidates_for_file(
                 ident, doc, best, arch_md, allow_item_fallback=(len(movie_groups) == 1)
             )
@@ -626,7 +645,6 @@ def run_archive_radar_sniffer():
                             )
                             continue
 
-            # 2) Standardni igrani film ili koncert preko TMDB-a
             details = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
             match_src = "IMDb" if details else "FILENAME/TMDB"
             if not details and title_cands:
@@ -697,7 +715,6 @@ def run_archive_radar_sniffer():
             if has_non_original_dub_audio(arch_md, ident, clean_fn, clean_raw_title, details.get("original_language", "")):
                 continue
 
-            # Koncert ruta vs Igrani film ruta
             concert_genres = classify_concert_route(details, arch_md, ident, clean_fn, clean_raw_title)
             if concert_genres is not None:
                 save_cid = ident if len(movie_groups) == 1 else f"{ident},tmdb-{mid}"
@@ -879,7 +896,7 @@ def run_archive_radar_sniffer():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ARCHIVE RADAR SNIFFER v1] Završeno za {elapsed:.1f} min! "
+        f"=== [ARCHIVE RADAR SNIFFER v2] Završeno za {elapsed:.1f} min! "
         f"Filmovi: +{added_movies[0]} novih / ↻{upgraded_movies[0]} nadograđenih | "
         f"18+: +{added_adult[0]} | Koncerti: +{added_concerts[0]} | Serije-paketi u redu: +{queued_series[0]}. ===",
         flush=True,
