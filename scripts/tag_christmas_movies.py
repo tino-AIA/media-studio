@@ -19,7 +19,7 @@ def cleanup_and_tag_christmas_movies():
     print("=== [BOŽIĆNI FILMOVI v2] Čišćenje uljeza i strogo označavanje po naslovu ===", flush=True)
     headers = {
         "apikey": SUPABASE_SERVICE_KEY,
-        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
     }
     offset = 0
     page_size = 1000
