@@ -15,11 +15,11 @@ from sync_common import (
 )
 
 FALSE_POSITIVE_EXYU_RE = re.compile(
-    r"(?i)(?:odred\s+otpisanih|suicide\s+squad|kralj\s+arthur|king\s+arthur|\banna\s*\(|vrisak\s*2|scream\s*2|red\s+tails|\blockout\b|iza\s+neprijateljskih\s+linija|behind\s+enemy\s+lines|fritz\s+lang|\bm\s*-\s*potraga|\bm\s*\(1931\)|underworld|august\s+underground|underground:\s*the\s+julian|dirty\s+dozen|american\s+scumbags|tempi\s+di\s+guerra|visions\s+of\s+europe|graveyard\s+shift|i\s+brod\s+dalje\s+plovi|transylvania\s+6-5000|zlato\s+za\s+odvažne|kelly'?s\s+heroes|tin\s+drum|limeni\s+bubanj|mrtvi\s+su\s+živi|avenger)"
+    r"(?i)(?:odred\s+otpisanih|suicide\s+squad|kralj\s+arthur|king\s+arthur|\banna\s*\(|vrisak\s*2|scream\s*2|red\s+tails|\blockout\b|iza\s+neprijateljskih\s+linija|behind\s+enemy\s+lines|fritz\s+lang|\bm\s*-\s*potraga|\bm\s*\(1931\)|underworld|august\s+underground|underground:\s*the\s+julian|dirty\s+dozen|american\s+scumbags|tempi\s+di\s+guerra|visions\s+of\s+europe|graveyard\s+shift|i\s+brod\s+dalje\s+plovi|transylvania\s+6-5000|zlato\s+za\s+odvažne|kelly'?s\s+heroes|tin\s+drum|limeni\s+bubanj|mrtvi\s+su\s+živi|avenger|leon\s+profesionalac|l[eé]on:?\s+the\s+professional|pod\s+zelenim\s+zastavama|under\s+ten\s+flags)"
 )
 
 EXTRA_REAL_EXYU_TITLES_RE = re.compile(
-    r"(?i)(?:^|\b)(?:walter\s+brani\s+sarajevo|valter\s+brani\s+sarajevo|dom\s+za\s+vješanje|dom\s+za\s+vešanje|pad\s+italije|maršal|rane|grbavica|leptirica|kekec|deveti\s+krug|profesionalac|murina|dara\s+iz\s+jasenovca|zimovanje\s+u\s+jakobsfeldu|kako\s+sam\s+sistematski\s+uništen\s+od\s+idiota|prije\s+kiše|četverored|sonja\s+i\s+bik|klip\b|nevjeste\s+dolaze|neka\s+čudna\s+zemlja|1\s+na\s+1|oslobođenje\s+skoplja|punk\s+nije\s+mrtav|štićenik|elegija\s+lovora|yumex|jugoslovanska\s+mehika|na\s+drugi\s+strani\s+reke|zradirani|dan\s+više)(?:$|\b)"
+    r"(?i)(?:^|\b)(?:walter\s+brani\s+sarajevo|valter\s+brani\s+sarajevo|dom\s+za\s+vješanje|dom\s+za\s+vešanje|pad\s+italije|maršal|rane|grbavica|leptirica|kekec|deveti\s+krug|murina|dara\s+iz\s+jasenovca|zimovanje\s+u\s+jakobsfeldu|kako\s+sam\s+sistematski\s+uništen\s+od\s+idiota|prije\s+kiše|četverored|sonja\s+i\s+bik|klip\b|nevjeste\s+dolaze|neka\s+čudna\s+zemlja|1\s+na\s+1|oslobođenje\s+skoplja|punk\s+nije\s+mrtav|štićenik|elegija\s+lovora|yumex|jugoslovanska\s+mehika|na\s+drugi\s+strani\s+reke|zradirani|dan\s+više)(?:$|\b)"
 )
 
 FEATURE_EXYU_ANIM_RE = re.compile(
@@ -118,7 +118,7 @@ def clean_exyu_and_cartoons_in_db():
                 and (
                     any(kw in blob for kw in EX_YU_KEYWORDS)
                     or bool(EXTRA_REAL_EXYU_TITLES_RE.search(title.strip()))
-                    or bool(re.match(r"(?i)^underground(?:\s*\(1995\))?$", title.strip()))
+                    or bool(re.match(r"(?i)^(?:underground|profesionalac)(?:\s*\(\d{4}\))?$", title.strip()))
                 )
             )
 
