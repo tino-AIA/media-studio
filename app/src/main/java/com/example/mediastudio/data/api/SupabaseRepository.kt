@@ -1,9 +1,11 @@
 package com.example.mediastudio.data.api
 
 import android.content.Context
+import com.example.mediastudio.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -180,7 +182,111 @@ object SupabaseRepository {
         }
     }
 
+    private fun fetchMirrorJsonObject(): JSONObject? {
+        val mirrorUrl = BuildConfig.MIRROR_URL.trim()
+        val mirrorKey = BuildConfig.MIRROR_API_KEY.trim()
+        if (mirrorUrl.isBlank() || mirrorKey.isBlank()) return null
+
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(mirrorUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                setRequestProperty("X-App-Key", mirrorKey)
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Encoding", "gzip")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                return null
+            }
+            val encoding = conn.contentEncoding
+            val stream = if (encoding != null && encoding.contains("gzip", ignoreCase = true)) {
+                GZIPInputStream(conn.inputStream)
+            } else {
+                conn.inputStream
+            }
+            val body = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            JSONObject(body)
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun trySyncFromCloudflareMirror(): Boolean {
+        val mirrorObj = fetchMirrorJsonObject() ?: return false
+        val mCatalog = mirrorObj.optJSONArray("catalog_items")
+        if (mCatalog == null || mCatalog.length() == 0) return false
+
+        val parsedCatalog = parseCatalogArray(mCatalog)
+        if (parsedCatalog.isEmpty()) return false
+
+        writeCacheFile(CATALOG_CACHE_FILE, mCatalog.toString())
+        updateCatalogMemory(parsedCatalog)
+
+        mirrorObj.optJSONArray("authors")?.let { mAuthors ->
+            if (mAuthors.length() > 0) {
+                writeCacheFile("supabase_authors_cache.json", mAuthors.toString())
+                authors = parseAuthorsArray(mAuthors)
+            }
+        }
+
+        mirrorObj.optJSONArray("franchises")?.let { mFranchises ->
+            if (mFranchises.length() > 0) {
+                writeCacheFile(FRANCHISES_CACHE_FILE, mFranchises.toString())
+                franchises = parseFranchisesArray(mFranchises)
+            }
+        }
+
+        mirrorObj.optJSONArray("author_movies")?.let { mAuthorMovies ->
+            if (mAuthorMovies.length() > 0) {
+                val parsed = parseAuthorMoviesArray(mAuthorMovies)
+                authorMoviesByAuthorId.clear()
+                authorMovieByStreamUrl.clear()
+                parsed.groupBy { it.authorId }.forEach { (aId, list) ->
+                    authorMoviesByAuthorId[aId] = list
+                }
+                for (m in parsed) {
+                    if (m.streamUrl.isNotBlank()) authorMovieByStreamUrl[m.streamUrl] = m
+                    if (m.posterUrl.isNotBlank()) {
+                        val lowerTitle = m.title.lowercase().trim()
+                        posterByTitle[lowerTitle] = m.posterUrl
+                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
+                    }
+                }
+            }
+        }
+
+        mirrorObj.optJSONArray("franchise_movies")?.let { mFranchiseMovies ->
+            if (mFranchiseMovies.length() > 0) {
+                val parsed = parseFranchiseMoviesArray(mFranchiseMovies)
+                franchiseMoviesByFranchiseId.clear()
+                franchiseMovieByStreamUrl.clear()
+                parsed.groupBy { it.franchiseId }.forEach { (fId, list) ->
+                    franchiseMoviesByFranchiseId[fId] = list
+                }
+                for (m in parsed) {
+                    if (m.streamUrl.isNotBlank()) franchiseMovieByStreamUrl[m.streamUrl] = m
+                    if (m.posterUrl.isNotBlank()) {
+                        val lowerTitle = m.title.lowercase().trim()
+                        posterByTitle[lowerTitle] = m.posterUrl
+                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
+                    }
+                }
+            }
+        }
+
+        return true
+    }
+
     suspend fun syncFromSupabase(): Boolean = withContext(Dispatchers.IO) {
+        if (trySyncFromCloudflareMirror()) {
+            return@withContext true
+        }
+
         var anySuccess = false
 
         val catalogArr = fetchAllPaginated(
