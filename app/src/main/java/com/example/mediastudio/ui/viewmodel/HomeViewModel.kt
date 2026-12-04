@@ -888,21 +888,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return item.backdropUrl.isBlank() || item.descriptionHr.length < 95
     }
 
+    private fun computeDisplaySortScore(item: SupabaseCatalogItem): Double {
+        val isNiche = isNonMainstreamRegionalItem(item)
+        val eraBoost = when {
+            item.releaseYear >= 2005 -> 1800.0
+            item.releaseYear >= 1990 -> 1400.0
+            item.releaseYear >= 1975 -> 1000.0
+            else -> 0.0
+        }
+        val mainstreamBonus = if (isNiche) -2500.0 else 1200.0
+        return (item.rating * 650.0) + eraBoost + mainstreamBonus + item.popularityScore
+    }
+
     private fun rankCatalogItemsForDisplay(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
-        return items.sortedWith(
-            compareByDescending<SupabaseCatalogItem> { item ->
-                val isNiche = isNonMainstreamRegionalItem(item)
-                val effectiveRating = item.rating
-                val eraBoost = when {
-                    item.releaseYear >= 2005 -> 1800.0
-                    item.releaseYear >= 1990 -> 1400.0
-                    item.releaseYear >= 1975 -> 1000.0
-                    else -> 0.0
-                }
-                val mainstreamBonus = if (isNiche) -2500.0 else 1200.0
-                (effectiveRating * 650.0) + eraBoost + mainstreamBonus + item.popularityScore
-            }.thenByDescending { it.rating }
-        )
+        if (items.size <= 1) return items
+        return items
+            .map { it to computeDisplaySortScore(it) }
+            .sortedWith(
+                compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
+                    .thenByDescending { it.first.rating }
+            )
+            .map { it.first }
     }
 
     private fun isBlockedSpecificAdult(item: SupabaseCatalogItem): Boolean {
@@ -1022,17 +1028,21 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun rankConcertItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
+        if (items.size <= 1) return items
         val daySeed = System.currentTimeMillis() / 86_400_000L
-        return items.sortedWith(
-            compareByDescending<SupabaseCatalogItem> { item ->
+        return items
+            .map { item ->
                 val tmdbBonus = if (item.tmdbId > 0 && item.rating > 0.0) item.rating * 250.0 else 0.0
                 var h = (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor (daySeed * 2654435761L)
                 h = (h xor (h ushr 33)) * -49064778989728563L
                 val jitter = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) * 650.0
-                computeConcertPriorityScore(item) + tmdbBonus + jitter
+                item to (computeConcertPriorityScore(item) + tmdbBonus + jitter)
             }
-                .thenByDescending { it.rating }
-        )
+            .sortedWith(
+                compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
+                    .thenByDescending { it.first.rating }
+            )
+            .map { it.first }
     }
 
     private fun rankTop10Items(
@@ -1048,8 +1058,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             h = (h xor (h ushr 33)) * -49064778989728563L
             h = (h xor (h ushr 33)) * -4265267296055464877L
             h = h xor (h ushr 33)
-            val unit = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) // 0.0 .. 1.0
-            return unit * 1.45 // dnevna rotacija unutar raspona ocjena za svježe prijedloge svaki dan
+            val unit = ((h ushr 11).toDouble() / (1L shl 53).toDouble())
+            return unit * 1.45
         }
 
         val tmdbPool = items.filter { it.tmdbId > 0 && it.rating >= minRating && !isNonMainstreamRegionalItem(it) }
@@ -1059,30 +1069,34 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             else -> items.filter { it.rating > 0.0 }.ifEmpty { items }
         }
 
-        return pool.sortedWith(
-            compareByDescending<SupabaseCatalogItem> { it.rating + dailyJitter(it) }
-                .thenByDescending { it.rating }
-        )
+        return pool
+            .map { it to (it.rating + dailyJitter(it)) }
+            .sortedWith(
+                compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
+                    .thenByDescending { it.first.rating }
+            )
+            .map { it.first }
     }
 
     private fun deduplicateCatalogItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
         val seenTitleYears = HashSet<String>(items.size)
         val seenTmdbTokens = HashSet<String>(items.size / 2)
         return items
+            .map { it to computeQualityTier(it) }
             .sortedWith(
-                compareByDescending<SupabaseCatalogItem> { computeQualityTier(it) }
-                    .thenBy { it.archiveId.contains(",tmdb-") }
-                    .thenByDescending { it.popularityScore }
+                compareByDescending<Pair<SupabaseCatalogItem, Int>> { it.second }
+                    .thenBy { it.first.archiveId.contains(",tmdb-") }
+                    .thenByDescending { it.first.popularityScore }
             )
-            .filter { item ->
+            .mapNotNull { (item, _) ->
                 val tmdbPart = item.archiveId.substringAfter(",tmdb-", "").trim()
                 if (tmdbPart.isNotEmpty() && !seenTmdbTokens.add(tmdbPart)) {
-                    return@filter false
+                    return@mapNotNull null
                 }
                 val cleanTitle = yearParenRegex.replace(item.title.lowercase(), "")
                     .replace(nonAlnumTitleRegex, "")
                 val titleKey = "${item.mediaType}:${cleanTitle}_${item.releaseYear}"
-                seenTitleYears.add(titleKey)
+                if (seenTitleYears.add(titleKey)) item else null
             }
     }
 
@@ -1137,7 +1151,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val hasCachedCatalog = SupabaseRepository.getCatalogItems().isNotEmpty()
         if (hasCachedCatalog) {
             _isLoading.value = false
-            rebuildCategoriesFromSupabase()
+            rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
         } else if (_movieCategories.value.isEmpty()) {
             _isLoading.value = true
         }
@@ -1150,7 +1164,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (SupabaseRepository.getCatalogItems().isNotEmpty()) {
                 _loadingStatusMessage.value = "Priprema kategorija..."
-                rebuildCategoriesFromSupabase()
+                rebuildCategoriesFromSupabase(fastBootMoviesFirst = _movieCategories.value.isEmpty())
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -1159,7 +1173,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun rebuildCategoriesFromSupabase() = withContext(Dispatchers.Default) {
+    private suspend fun rebuildCategoriesFromSupabase(fastBootMoviesFirst: Boolean = false) = withContext(Dispatchers.Default) {
         val snap = getOrBuildCatalogSnapshot()
         val sbAuthors = SupabaseRepository.getAuthors()
         val sbFranchises = SupabaseRepository.getFranchises()
@@ -1245,6 +1259,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (exYuMovies.isNotEmpty()) genre to exYuMovies else null
                 }
                 else -> null
+            }
+        }
+
+        if (builtMovieCategories.isNotEmpty()) {
+            _movieCategories.value = builtMovieCategories
+            if (fastBootMoviesFirst) {
+                refreshHeroItems(snap, _favoriteMovies.value, builtMovieCategories, _seriesCategories.value, _concertCategories.value)
+                _isLoading.value = false
             }
         }
 
@@ -1350,7 +1372,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        if (builtMovieCategories.isNotEmpty()) _movieCategories.value = builtMovieCategories
         _animationCategories.value = builtAnimationCategories
         if (builtSeriesCategories.isNotEmpty()) _seriesCategories.value = builtSeriesCategories
         if (builtConcertCategories.isNotEmpty()) _concertCategories.value = builtConcertCategories
