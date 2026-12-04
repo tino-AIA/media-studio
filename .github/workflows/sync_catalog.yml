@@ -2,15 +2,20 @@ name: Sync Supabase Catalog
 
 on:
   schedule:
-    - cron: '0 3 */3 * *'
+    # Ciklus A (svaka 4 dana u 03:00 UTC): glavni izvori, serije, franšize, audit (top 3 kopije) i R2 mirror
+    - cron: '0 3 */4 * *'
+    # Ciklus B (svakih 10 dana u 05:00 UTC): 18+, koncerti, autori, povrat filmova (pop=50), audit i R2 mirror
+    - cron: '0 5 */10 * *'
   workflow_dispatch:
     inputs:
       target:
-        description: 'Što sinkronizirati (all, export_mirror, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams, tag_christmas_movies, clean_exyu_cartoons, rollback_mass_restore, restore_good_movies)'
+        description: 'Što sinkronizirati (all, cycle_4d, cycle_10d, export_mirror, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams, tag_christmas_movies, clean_exyu_cartoons, rollback_mass_restore, restore_good_movies)'
         required: true
-        default: 'all'
+        default: 'cycle_4d'
         type: choice
         options:
+          - cycle_4d
+          - cycle_10d
           - all
           - export_mirror
           - radar_sniffer
@@ -41,55 +46,22 @@ on:
           - restore_good_movies
 
 concurrency:
-  group: sync-catalog-${{ github.event.schedule || github.event.inputs.target || 'default' }}
+  group: sync-catalog-global
   cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
-  sync-movies:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'movies'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Sync Feature & Animated Movies
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/sync_movies.py
+  # =========================================================================
+  # 1. POČETNI VAL RUDARENJA I SINKRONIZACIJE (PARALELNO)
+  # =========================================================================
 
-  mine-hidden-hd-movies:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'hidden_hd_movies'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Mine Hidden 1080p/4K/BluRay Movies
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/mine_hidden_hd_movies.py
-
+  # --- CIKLUS A (4 DANA) ---
   archive-radar-sniffer:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'radar_sniffer'))
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 3 */4 * *') ||
+      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'radar_sniffer'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -108,11 +80,12 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/archive_radar_sniffer.py
 
-  mine-trusted-uploaders:
-    needs: [mine-hidden-hd-movies, archive-radar-sniffer]
-    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'trusted_uploaders')))
+  mine-hidden-hd-movies:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 3 */4 * *') ||
+      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'hidden_hd_movies'))
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -122,35 +95,17 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: pip install requests
-      - name: Mine Trusted Uploaders Profiles
+      - name: Mine Hidden 1080p/4K/BluRay Movies
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python -u scripts/mine_trusted_uploaders.py
-
-  mine-tmdb-first:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_tmdb'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 55
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Mine Top TMDB Movies on Archive.org (movies + data)
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python -u scripts/mine_top_tmdb.py
+        run: python scripts/mine_hidden_hd_movies.py
 
   unpack-existing-packages:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'unpack_packages'))
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 3 */4 * *') ||
+      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'unpack_packages'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -169,8 +124,33 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/unpack_existing_packages.py
 
+  sync-series-cartoons:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 3 */4 * *') ||
+      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'series_cartoons'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Sync Series & Disney/Classic Shorts
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python scripts/sync_series_and_cartoons.py
+
+  # --- CIKLUS B (10 DANA) ---
   mine-adult-movies:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'adult_movies'))
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 5 */10 * *') ||
+      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'adult_movies'))
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -196,6 +176,254 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/categorize_adult_subcategories.py
 
+  sync-concerts:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 5 */10 * *') ||
+      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'concerts'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Sync Rock, Pop & Classical/Jazz Concerts
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python scripts/sync_concerts.py
+
+  restore-good-movies:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 5 */10 * *') ||
+      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'restore_good_movies'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Restore Valid Mainstream Movies with popularity_score=50
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -u scripts/restore_good_50_movies.py
+
+  # =========================================================================
+  # 2. DRUGI VAL: TRUSTED UPLOADERS (4 DANA) I AUTORI (10 DANA)
+  # =========================================================================
+
+  mine-trusted-uploaders:
+    needs: [archive-radar-sniffer, mine-hidden-hd-movies, unpack-existing-packages]
+    if: >-
+      always() && (
+        (github.event_name == 'schedule' && github.event.schedule == '0 3 */4 * *') ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'trusted_uploaders'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Mine Trusted Uploaders Profiles
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -u scripts/mine_trusted_uploaders.py
+
+  sync-authors:
+    needs: [mine-adult-movies, sync-concerts, restore-good-movies]
+    if: >-
+      always() && (
+        (github.event_name == 'schedule' && github.event.schedule == '0 5 */10 * *') ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'authors'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Sync Authors & Promote to Genres
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python scripts/sync_authors.py
+
+  # =========================================================================
+  # 3. TREĆI VAL: AUDIT I FRANŠIZE (PRIJE R2 IZVOZA)
+  # =========================================================================
+
+  audit-and-upgrade-catalog:
+    needs: [mine-trusted-uploaders, sync-series-cartoons, sync-authors]
+    if: >-
+      always() && (
+        (github.event_name == 'schedule' && (github.event.schedule == '0 3 */4 * *' || github.event.schedule == '0 5 */10 * *')) ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'audit_catalog'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Audit Audio Tracks & Rerank HD/Multi-Audio Versions
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python scripts/audit_and_upgrade_catalog.py
+
+  sync-franchises:
+    needs: [audit-and-upgrade-catalog]
+    if: >-
+      always() && (
+        (github.event_name == 'schedule' && github.event.schedule == '0 3 */4 * *') ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'franchises'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Sync Live-Action Movie Franchises
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -u scripts/sync_franchises.py
+
+  # =========================================================================
+  # 4. ZAVRŠNI IZVOZ NA CLOUDFLARE R2 I ODRŽAVANJE AKTIVNOSTI REPOZITORIJA
+  # =========================================================================
+
+  export-catalog-mirror:
+    needs: [audit-and-upgrade-catalog, sync-franchises]
+    if: >-
+      always() && (
+        (github.event_name == 'schedule' && (github.event.schedule == '0 3 */4 * *' || github.event.schedule == '0 5 */10 * *')) ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'export_mirror'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests boto3
+      - name: Export Catalog Mirror to Cloudflare R2
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+        run: python -u scripts/export_catalog_mirror.py
+
+  # =========================================================================
+  # 5. RUČNI ALATI ZA ODRŽAVANJE (SAMO NA WORKFLOW_DISPATCH)
+  # =========================================================================
+
+  sync-movies:
+    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'movies')
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Sync Feature & Animated Movies
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python scripts/sync_movies.py
+
+  mine-tmdb-first:
+    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_tmdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Mine Top TMDB Movies on Archive.org (movies + data)
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -u scripts/mine_top_tmdb.py
+
+  mine-franchises:
+    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_franchises')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Mine Missing Franchise Sequels & Sync Franchises
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -u scripts/mine_franchises.py
+
   categorize-adult-subcategories:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'categorize_adult'
     runs-on: ubuntu-latest
@@ -216,110 +444,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/categorize_adult_subcategories.py
-
-  sync-series-cartoons:
-    needs: [archive-radar-sniffer]
-    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'series_cartoons')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Sync Series & Disney/Classic Shorts
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/sync_series_and_cartoons.py
-
-  sync-concerts:
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'concerts'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Sync Rock, Pop & Classical/Jazz Concerts
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/sync_concerts.py
-
-  mine-franchises:
-    needs: [sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies]
-    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_franchises')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Mine Missing Franchise Sequels & Sync Franchises
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python -u scripts/mine_franchises.py
-
-  sync-authors:
-    needs: [sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts]
-    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'authors')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Sync Authors & Promote to Genres
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/sync_authors.py
-
-  sync-franchises:
-    needs: [sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-tmdb-first, unpack-existing-packages, mine-adult-movies, sync-series-cartoons, sync-concerts, mine-franchises]
-    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'franchises')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Sync Live-Action Movie Franchises
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python -u scripts/sync_franchises.py
 
   fix-cartoon-movie-mixups:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'fix_cartoon_mixups'
@@ -380,27 +504,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/mine_disguised_videos.py
-
-  audit-and-upgrade-catalog:
-    needs: [sync-authors, sync-franchises]
-    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'audit_catalog')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Audit Audio Tracks & Rerank HD/Multi-Audio Versions
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/audit_and_upgrade_catalog.py
 
   sync-community-media:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'community_media_search'
@@ -503,8 +606,7 @@ jobs:
           path: scripts/archive_movies_layers.md
 
   check-dead-streams:
-    needs: [audit-and-upgrade-catalog]
-    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'check_dead_streams')))
+    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'check_dead_streams')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -582,50 +684,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/rollback_mass_restore.py
-
-  restore-good-movies:
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'restore_good_movies'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Restore Valid Mainstream Movies with popularity_score=50
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python -u scripts/restore_good_50_movies.py
-
-  export-catalog-mirror:
-    needs: [check-dead-streams]
-    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'export_mirror')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests boto3
-      - name: Export Catalog Mirror to Cloudflare R2
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-        run: python -u scripts/export_catalog_mirror.py
 
   keep-repo-alive:
     if: always()
