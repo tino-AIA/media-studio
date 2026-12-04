@@ -2096,15 +2096,19 @@ def mine_direct_movies_from_branches(
 
     tasks = []
     for col, max_p in collections_to_scan:
+        fan_map_excl = (
+            'AND -title:"MAP" AND -title:"PMV" AND -title:"AMV" AND -title:"MEPathon" '
+            'AND -title:"Warrior Cats" AND -title:"Wings of Fire"'
+        )
         if col == "popcornmaker":
             base_q = (
                 'mediatype:(movies OR web) AND collection:popcornmaker '
-                'AND -subject:trailer AND -subject:news AND -subject:"video games"'
+                f'AND -subject:trailer AND -subject:news AND -subject:"video games" {fan_map_excl}'
             )
         else:
             base_q = (
                 f'mediatype:movies AND collection:{col} '
-                f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
+                f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television {fan_map_excl}'
             )
         p1 = random.randint(1, max(4, max_p + 6))
         p2 = random.randint(max_p + 7, max_p + 35)
@@ -2149,7 +2153,12 @@ def mine_direct_movies_from_branches(
         raw_title = doc.get("title") or ident
         if isinstance(raw_title, list):
             raw_title = raw_title[0]
-        if is_explicit_junk_item(ident, raw_title) or BUNDLE_NOISE_RE.search(f"{ident} {raw_title}") or BAD_TITLE_MARKER_RE.search(str(raw_title)):
+        if (
+            is_explicit_junk_item(ident, raw_title)
+            or BUNDLE_NOISE_RE.search(f"{ident} {raw_title}")
+            or BAD_TITLE_MARKER_RE.search(str(raw_title))
+            or re.search(r"(?i)(?:\b(?:pmv|amv|mep|mepathon|warrior\s*cats|wings\s*of\s*fire|spoof\s*map|shipping\s*map|palette\s*map|oc\s*map|au\s*map)\b|\bcomplete\b.{0,35}\bmap\b)", f"{ident} {raw_title}")
+        ):
             record_rejected_archive_id(ident, raw_title, doc.get("year"), existing_archive_ids)
             skipped_pre += 1
             continue
