@@ -311,7 +311,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "šuma summarum", "svećenikova djeca", "osmi povjerenik",
         "dnevnik diane budisavljević", "tereza37", "glembajevi", "u raljama života",
         "samo jednom se ljubi", "okupacija u 26 slika", "pad italije", "večernja zvona",
-        "ritam zločina", "profesionalac", "povratak otpisanih", "otpisani (1974", "izbavitelj (1976",
+        "ritam zločina", "povratak otpisanih", "otpisani (1974", "izbavitelj (1976",
         "maršal", "grbavica", "leptirica", "kekec", "deveti krug",
         "murina", "dara iz jasenovca", "zimovanje u jakobsfeldu", "kako sam sistematski uništen",
         "prije kiše", "četverored", "sonja i bik", "nevjeste dolaze", "neka čudna zemlja",
@@ -319,11 +319,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private val nonExYuFalsePositivesRegex = Regex(
-        "(?i)(?:odred\\s+otpisanih|suicide\\s+squad|kralj\\s+arthur|king\\s+arthur|\\banna\\s*\\(|vrisak\\s*2|scream\\s*2|red\\s+tails|\\blockout\\b|iza\\s+neprijateljskih\\s+linija|behind\\s+enemy\\s+lines|fritz\\s+lang|\\bm\\s*-\\s*potraga|\\bm\\s*\\(1931\\)|underworld|august\\s+underground|underground:\\s*the\\s+julian|dirty\\s+dozen|american\\s+scumbags|tempi\\s+di\\s+guerra|visions\\s+of\\s+europe|graveyard\\s+shift|i\\s+brod\\s+dalje\\s+plovi|transylvania\\s+6-5000|zlato\\s+za\\s+odvažne|kelly'?s\\s+heroes|tin\\s+drum|limeni\\s+bubanj|mrtvi\\s+su\\s+živi|avenger)"
+        "(?i)(?:odred\\s+otpisanih|suicide\\s+squad|kralj\\s+arthur|king\\s+arthur|\\banna\\s*\\(|vrisak\\s*2|scream\\s*2|red\\s+tails|\\blockout\\b|iza\\s+neprijateljskih\\s+linija|behind\\s+enemy\\s+lines|fritz\\s+lang|\\bm\\s*-\\s*potraga|\\bm\\s*\\(1931\\)|underworld|august\\s+underground|underground:\\s*the\\s+julian|dirty\\s+dozen|american\\s+scumbags|tempi\\s+di\\s+guerra|visions\\s+of\\s+europe|graveyard\\s+shift|i\\s+brod\\s+dalje\\s+plovi|transylvania\\s+6-5000|zlato\\s+za\\s+odvažne|kelly'?s\\s+heroes|tin\\s+drum|limeni\\s+bubanj|mrtvi\\s+su\\s+živi|avenger|leon\\s+profesionalac|l[eé]on:?\\s+the\\s+professional|pod\\s+zelenim\\s+zastavama|under\\s+ten\\s+flags)"
     )
 
     private val exYuExactWordRegex = Regex(
-        "(?i)(?:^izbavitelj\\b|^povratak\\s+otpisanih\\b|^otpisani\\b(?!\\s*:)|^underground\\b|^podzemlje\\b|^rane\\b|^klip\\b|^1\\s+na\\s+1\\b|^dan\\s+više\\b|^zradirani\\b)"
+        "(?i)(?:^profesionalac\\b|^izbavitelj\\b|^povratak\\s+otpisanih\\b|^otpisani\\b(?!\\s*:)|^underground\\b|^podzemlje\\b|^rane\\b|^klip\\b|^1\\s+na\\s+1\\b|^dan\\s+više\\b|^zradirani\\b)"
     )
 
     private val christmasFamilyRegex = Regex(
