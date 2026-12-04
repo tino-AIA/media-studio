@@ -288,49 +288,50 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "ex-yu", "ex yu", "zagreb film", "jadran film", "avala film", "centar film",
         "sutjeska film", "bosna film", "vardar film", "viba film", "zeta film",
         "kosovo film", "croatia film", "domaci film", "domaći film", "jugoslavija", "yugoslavia",
-        "profesor baltazar", "professor balthazar", "šegrt hlapić", "segrt hlapic",
-        "čudesna šuma", "cudesna suma", "čarobnjakov šešir", "carobnjakov sesir",
-        "dušan vukotić", "dusan vukotic", "surogat", "mali leteći medvjedići",
-        "cipelići", "inspektor maska",
-        "ko to tamo peva", "maratonci", "balkanski špijun", "tko pjeva zlo ne misli",
-        "vlak u snijegu", "družba pere kvržice", "bitka na neretvi", "sutjeska",
-        "valter brani sarajevo", "walter brani sarajevo", "kozara", "kapetan leši",
+        "ko to tamo peva", "maratonci trče", "maratonci trce", "balkanski špijun", "tko pjeva zlo ne misli",
+        "vlak u snijegu", "družba pere kvržice", "bitka na neretvi", "sutjeska (1973",
+        "valter brani sarajevo", "walter brani sarajevo", "kozara (1962", "kapetan leši",
         "gosti iz galaksije", "gruntovčani", "malo misto", "velo misto",
         "smogovci", "bolji život", "vruć vetar", "kamiondžije",
-        "dom za vešanje", "underground", "podzemlje", "crna mačka, beli mačor",
+        "dom za vešanje", "crna mačka, beli mačor", "crna macka beli macor",
         "otac na službenom putu", "sjećaš li se dolly bell", "variola vera",
-        "lepa sela lepo gore", "rane (", "mi nismo anđeli", "bure baruta",
+        "lepa sela lepo gore", "mi nismo anđeli", "bure baruta",
         "sabirni centar", "nacionalna klasa", "varljivo leto", "davitelj protiv davitelja",
         "specijalno vaspitanje", "majstori, majstori", "kuduz", "ničija zemlja",
-        "quo vadis, aida", "banović strahinja", "kiklop", "sokol ga nije volio",
-        "lisice (", "breza (", "h-8", "ne okreći se sine", "dečak iz vode",
+        "quo vadis, aida", "banović strahinja", "kiklop (1982", "sokol ga nije volio",
+        "ne okreći se sine", "dečak iz vode", "dečko koji obećava",
         "kad budem mrtav i beo", "skupljači perja", "w.r. misterije organizma",
-        "čovjek nije tica", "ljubavni slučaj", "tri (", "petrijin venac",
+        "čovjek nije tica", "ljubavni slučaj", "petrijin venac",
         "miris poljskog cveća", "čudo neviđeno", "lepota poroka", "u ime naroda",
         "žikina dinastija", "lude godine", "tesna koža", "hajde da se volimo",
-        "laf u srcu", "radovan iii", "radovan treći", "ujka vanja", "balkanska pravila",
+        "laf u srcu", "radovan iii", "radovan treći", "balkanska pravila",
         "munje!", "kad porastem biću kengur", "mrtav 'ladan", "zona zamfirova",
-        "ivkova slava", "montevideo", "južni vetar", "parada (", "karaula",
+        "ivkova slava", "montevideo, bog te video", "vidimo se u montevideu", "južni vetar", "karaula",
         "metastaze", "ljudožder vegetarijanac", "fine mrtve djevojke", "kako je počeo rat na mom otoku",
-        "maršal (", "šuma summarum", "svećenikova djeca", "osmi povjerenik",
-        "general (", "dnevnik diane budisavljević", "tereza37", "murina ("
+        "šuma summarum", "svećenikova djeca", "osmi povjerenik",
+        "dnevnik diane budisavljević", "tereza37", "glembajevi", "u raljama života",
+        "samo jednom se ljubi", "okupacija u 26 slika", "pad italije", "večernja zvona",
+        "ritam zločina", "profesionalac (2003", "povratak otpisanih", "otpisani (1974", "izbavitelj (1976"
+    )
+
+    private val nonExYuFalsePositivesRegex = Regex(
+        "(?i)(?:odred\\s+otpisanih|suicide\\s+squad|kralj\\s+arthur|king\\s+arthur|\\banna\\s*\\(|vrisak\\s*2|scream\\s*2|red\\s+tails|\\blockout\\b|iza\\s+neprijateljskih\\s+linija|behind\\s+enemy\\s+lines|fritz\\s+lang|\\bm\\s*-\\s*potraga|\\bm\\s*\\(1931\\)|underworld)"
     )
 
     private val exYuExactWordRegex = Regex(
-        "(?i)\\b(?:izbavitelj|povratak\\s+otpisanih|otpisani)\\b"
+        "(?i)(?:^izbavitelj\\b|^povratak\\s+otpisanih\\b|^otpisani\\b(?!\\s*:)|^underground\\b|^podzemlje\\b)"
     )
 
     private val christmasFamilyRegex = Regex(
         "(?i)(?:\\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\\s+claus|santa\\s+clause|santa\\s+buddies|santa\\s+paws|djed\\s+mraz|djed\\s+božićnjak|grinch|sam\\s+u\\s+kući|home\\s+alone|polar\\s+express|polarni\\s+ekspres|jingle\\s+all\\s+the\\s+way|luda\\s+božićna\\s+zvona|miracle\\s+on\\s+34th|čudo\\s+u\\s+34|elf\\s*\\(|vilenjak\\s*\\(|christmas\\s+carol|božićna\\s+priča|it'?s\\s+a\\s+wonderful\\s+life|divan\\s+život|scrooge|scrooged|the\\s+holiday|ljubav\\s+i\\s+praznici|love\\s+actually|zapravo\\s+ljubav|white\\s+christmas|bijeli\\s+božić|holiday\\s+inn|klaus\\s*\\(|arthur\\s+christmas|arthur\\s+božić|muppet\\s+christmas|muppeti\\s*-\\s*božićna|charlie\\s+brown\\s+christmas|rudolph|frosty\\s+the\\s+snowman|legend\\s+of\\s+frosty|jack\\s+frost|deck\\s+the\\s+halls|four\\s+christmases|četiri\\s+božića|noelle|fred\\s+claus|national\\s+lampoon'?s\\s+christmas|najluđi\\s+božić|prancer|nutcracker|orašar|predbožićna\\s+noćna\\s+mora|nightmare\\s+before\\s+christmas)\\b)"
     )
 
-    private val exYuAnimatedStrictKeywords = listOf(
-        "zagreb film", "profesor baltazar", "professor balthazar",
-        "čudesna šuma", "cudesna suma", "čarobnjakov šešir", "carobnjakov sesir",
-        "šegrt hlapić", "segrt hlapic", "dušan vukotić", "dusan vukotic",
-        "surogat", "mali leteći medvjedići", "mali leteci medvjedici",
-        "cipelići", "cipelici", "inspektor maska", "borivoj dovniković",
-        "nedeljko dragić", "zlatko grgić"
+    // Isključivo dugometražni Ex-Yu animirani filmovi (kratkometražni serijali poput Baltazara/Medvjedića/Cipelića idu u Animirane serije)
+    private val exYuFeatureAnimatedKeywords = listOf(
+        "čudesna šuma", "cudesna suma",
+        "čarobnjakov šešir", "carobnjakov sesir",
+        "čudnovate zgode šegrta hlapića", "šegrt hlapić", "segrt hlapic",
+        "cvrčak i mravica", "cvrcak i mravica"
     )
 
     private val iconicConcertArtists = listOf(
@@ -953,17 +954,26 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun isExYuItem(item: SupabaseCatalogItem): Boolean {
+        val titleLower = item.title.trim().lowercase()
         val blob = "${item.title} ${item.archiveId}".lowercase()
+        if (nonExYuFalsePositivesRegex.containsMatchIn(blob)) return false
         if (isAnimatedItem(item)) {
-            return exYuAnimatedStrictKeywords.any { blob.contains(it) }
+            return exYuFeatureAnimatedKeywords.any { blob.contains(it) }
         }
         if (item.genres.any { it.lowercase() in exYuGenreNames }) return true
-        return exYuKeywords.any { blob.contains(it) } || exYuExactWordRegex.containsMatchIn(blob)
+        return exYuKeywords.any { blob.contains(it) } || exYuExactWordRegex.containsMatchIn(titleLower)
     }
 
-    private fun isExYuAnimatedItem(item: SupabaseCatalogItem): Boolean {
+    private fun isExYuFeatureAnimatedItem(item: SupabaseCatalogItem): Boolean {
+        if (item.mediaType == "series") return false
         val blob = "${item.title} ${item.archiveId}".lowercase()
-        return exYuAnimatedStrictKeywords.any { blob.contains(it) }
+        val isShortGenre = item.genres.any {
+            it.equals("Klasični crtići", ignoreCase = true) ||
+                it.equals("Disney kratki crtići", ignoreCase = true)
+        }
+        if (isShortGenre) return false
+        if (item.tmdbRuntime in 1..54 || item.archiveRuntime in 1..54) return false
+        return exYuFeatureAnimatedKeywords.any { blob.contains(it) }
     }
 
     private fun computeQualityTier(item: SupabaseCatalogItem): Int {
@@ -1266,7 +1276,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (shorts.isNotEmpty()) genre to shorts else null
                 }
                 "Ex-Yu crtići" -> {
-                    val exYuAnim = (animatedMoviesAndShorts + animatedSeries).filter { isExYuAnimatedItem(it) }
+                    val exYuAnim = featureAnimations.filter { isExYuFeatureAnimatedItem(it) }
                         .sortedWith(
                             compareByDescending<SupabaseCatalogItem> { it.rating }
                                 .thenByDescending { it.popularityScore }
@@ -1732,7 +1742,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 "Klasični crtići" -> shortCartoons.sortedWith(
                     compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                 )
-                "Ex-Yu crtići" -> (animMovies + animSeries).filter { isExYuAnimatedItem(it) }.sortedWith(
+                "Ex-Yu crtići" -> featureAnim.filter { isExYuFeatureAnimatedItem(it) }.sortedWith(
                     compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                 )
                 "Animirane serije" -> rankCatalogItemsForDisplay(animSeries)
