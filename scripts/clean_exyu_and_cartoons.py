@@ -15,7 +15,7 @@ from sync_common import (
 )
 
 FALSE_POSITIVE_EXYU_RE = re.compile(
-    r"(?i)(?:odred\s+otpisanih|suicide\s+squad|kralj\s+arthur|king\s+arthur|\banna\s*\(|vrisak\s*2|scream\s*2|red\s+tails|\blockout\b|iza\s+neprijateljskih\s+linija|behind\s+enemy\s+lines|fritz\s+lang|\bm\s*-\s*potraga|\bm\s*\(1931\)|underworld|august\s+underground|underground:\s*the\s+julian|dirty\s+dozen|american\s+scumbags|tempi\s+di\s+guerra|visions\s+of\s+europe|graveyard\s+shift|i\s+brod\s+dalje\s+plovi|transylvania\s+6-5000|zlato\s+za\s+odvažne|kelly'?s\s+heroes|tin\s+drum|limeni\s+bubanj|mrtvi\s+su\s+živi|avenger|leon\s+profesionalac|l[eé]on:?\s+the\s+professional|pod\s+zelenim\s+zastavama|under\s+ten\s+flags)"
+    r"(?i)(?:odred\s+otpisanih|suicide\s+squad|kralj\s+arthur|king\s+arthur|\banna\s*\(|vrisak\s*2|scream\s*2|red\s+tails|\blockout\b|iza\s+neprijateljskih\s+linija|behind\s+enemy\s+lines|fritz\s+lang|\bm\s*-\s*potraga|\bm\s*\(1931\)|underworld|august\s+underground|underground:\s*the\s+julian|dirty\s+dozen|american\s+scumbags|tempi\s+di\s+guerra|visions\s+of\s+europe|graveyard\s+shift|i\s+brod\s+dalje\s+plovi|transylvania\s+6-5000|zlato\s+za\s+odvažne|kelly'?s\s+heroes|tin\s+drum|limeni\s+bubanj|mrtvi\s+su\s+živi|avenger|leon\s+profesionalac|l[eé]on:?\s+the\s+professional|pod\s+zelenim\s+zastavama|under\s+ten\s+flags|the\s+she\s+beast|thor\s+i\s+amazonke|le\s+gladiatrici|the\s+one\s+eyed\s+soldiers|samsonov\s+sin|il\s+figlio\s+di\s+sansone|the\s+magic\s+snowman|robin\s+hood)"
 )
 
 EXTRA_REAL_EXYU_TITLES_RE = re.compile(
@@ -39,12 +39,7 @@ def is_tmdb_exyu(tmdb_id):
         if r.status_code == 200:
             data = r.json() or {}
             orig_lang = str(data.get("original_language") or "").lower().strip()
-            countries = {str(c).upper() for c in (data.get("origin_country") or [])}
-            prod_countries = {str(c.get("iso_3166_1") or "").upper() for c in (data.get("production_countries") or [])}
-            all_c = countries | prod_countries
             if orig_lang in EX_YU_LANGUAGES:
-                return True
-            if all_c & {"YU", "HR", "RS", "BA", "SI", "MK", "ME"}:
                 return True
     except Exception:
         pass
