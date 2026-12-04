@@ -1133,13 +1133,14 @@ def determine_primary_genres(
     if not mapped_ordered:
         mapped_ordered = ["Drama"]
 
-    # Obiteljski božićni filmovi (nikad horori poput Crnog Božića ili Krampusa)
-    christmas_blob = f"{orig_title} {hr_title} {overview}".lower()
+    # Obiteljski božićni filmovi (provjera po naslovu, nikad horori ni kratki crtići)
+    christmas_blob = f"{orig_title} {hr_title}".lower()
     is_family_christmas = (
         27 not in g_set
         and "Horor" not in mapped_ordered
+        and not re.search(r"(?i)\b(?:die\s+hard|umri\s+muški|violent\s+night|divlja\s+noć|free\s+birds|purani\s+u\s+bijegu|deadpool|spider-?man|chihiro|ted)\b", christmas_blob)
         and re.search(
-            r"(?i)\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\s+claus|djed\s+mraz|djed\s+božićnjak|grinch|home\s+alone|sam\s+u\s+kući|polar\s+express|jingle\s+all\s+the\s+way|miracle\s+on\s+34th|a\s+christmas\s+carol|it'?s\s+a\s+wonderful\s+life|the\s+santa\s+clause|scrooged|white\s+christmas|holiday\s+inn|arthur\s+christmas|rudolph\s+the\s+red|frosty\s+the\s+snowman|deck\s+the\s+halls|four\s+christmases|fred\s+claus)\b",
+            r"(?i)\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\s+claus|santa\s+clause|santa\s+buddies|santa\s+paws|djed\s+mraz|djed\s+božićnjak|grinch|home\s+alone|sam\s+u\s+kući|polar\s+express|jingle\s+all\s+the\s+way|miracle\s+on\s+34th|christmas\s+carol|it'?s\s+a\s+wonderful\s+life|scrooge|scrooged|the\s+holiday|love\s+actually|white\s+christmas|holiday\s+inn|klaus|arthur\s+christmas|rudolph|frosty\s+the\s+snowman|legend\s+of\s+frosty|jack\s+frost|deck\s+the\s+halls|four\s+christmases|noelle|fred\s+claus|prancer|nutcracker|nightmare\s+before\s+christmas|predbožićna\s+noćna\s+mora)\b",
             christmas_blob,
         )
     )
