@@ -200,7 +200,7 @@ def supabase_delete_franchise_movies(franchise_db_id):
             url,
             headers={
                 "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
             },
             timeout=(5, 15),
         )
