@@ -1,6 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val localProperties = Properties().apply {
+    val lpFile = rootProject.file("local.properties")
+    if (lpFile.exists()) {
+        lpFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -16,6 +25,11 @@ android {
         targetSdk = 34
         versionCode = appVersionCode
         versionName = "1.$appVersionCode"
+
+        val mirrorUrl = (localProperties.getProperty("MIRROR_URL") ?: System.getenv("MIRROR_URL") ?: "").trim()
+        val mirrorApiKey = (localProperties.getProperty("MIRROR_API_KEY") ?: System.getenv("MIRROR_API_KEY") ?: "").trim()
+        buildConfigField("String", "MIRROR_URL", "\"$mirrorUrl\"")
+        buildConfigField("String", "MIRROR_API_KEY", "\"$mirrorApiKey\"")
 
         vectorDrawables {
             useSupportLibrary = true
