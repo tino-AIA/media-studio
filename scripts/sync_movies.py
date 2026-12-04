@@ -994,22 +994,25 @@ EX_YU_MOVIE_SEEDS = [
     "Ko to tamo peva", "Maratonci trče počasni krug", "Balkanski špijun",
     "Dom za vešanje", "Otac na službenom putu", "Underground",
     "Crna mačka, beli mačor", "Sjećaš li se Dolly Bell?", "Valter brani Sarajevo",
-    "Sutjeska", "Most", "Otpisani", "Povratak otpisanih",
+    "Bitka na Neretvi", "Kozara", "Sutjeska", "Most", "Otpisani", "Povratak otpisanih",
     "Tko pjeva zlo ne misli", "Vlak u snijegu", "Družba Pere Kvržice",
-    "Vuk samotnjak", "Kapetan Mikula Mali", "Glembajevi", "Kiklop",
+    "Vuk samotnjak", "Kapetan Mikula Mali", "Ne okreći se, sine", "H-8", "Breza", "Lisice",
+    "Glembajevi", "Kiklop", "Sokol ga nije volio",
     "Samo jednom se ljubi", "U raljama života", "Štefica Cvek u raljama života",
     "Kako je počeo rat na mom otoku", "Maršal", "Karaula", "Metastaze",
-    "Ljudožder vegetarijanac", "Ničija zemlja", "Gori vatra", "Grbavica",
+    "Ljudožder vegetarijanac", "Fine mrtve djevojke", "Šuma summarum", "Svećenikova djeca",
+    "Osmi povjerenik", "Dnevnik Diane Budisavljević", "Ničija zemlja", "Gori vatra", "Grbavica", "Quo Vadis, Aida?",
     "Lepota poroka", "Čudo neviđeno", "U ime naroda", "Davitelj protiv davitelja",
     "Nacionalna klasa", "Specijalno vaspitanje", "Varljivo leto '68",
     "Sabirni centar", "Mi nismo anđeli", "Lepa sela lepo gore", "Rane",
-    "Munje!", "Kad porastem biću Kengur", "Tesna koža", "Žikina dinastija",
-    "Lude godine", "Majstori, majstori", "Čovjek koga treba ubiti",
-    "Izgubljeni zavičaj", "Banović Strahinja", "Okupacija u 26 slika",
-    "Pad Italije", "Večernja zvona", "Kuduz", "Praznik u Sarajevu",
-    "Gluvi barut", "Hajde da se volimo", "Čudesna šuma", "Čarobnjakov šešir",
-    "Čudnovate zgode šegrta Hlapića", "Gosti iz galaksije", "Izbavitelj",
-    "Ritam zločina", "Gastarbajteri", "Lažni car", "Zelena čoha", "Profesionalac"
+    "Munje!", "Kad porastem biću Kengur", "Mrtav 'ladan", "Zona Zamfirova", "Ivkova slava",
+    "Montevideo, Bog te video!", "Vidimo se u Montevideu!", "Južni vetar", "Parada",
+    "Tesna koža", "Žikina dinastija", "Lude godine", "Hajde da se volimo",
+    "Majstori, majstori", "Skupljači perja", "Kad budem mrtav i beo",
+    "Banović Strahinja", "Okupacija u 26 slika", "Pad Italije", "Večernja zvona",
+    "Kuduz", "Gluvi barut", "Čudesna šuma", "Čarobnjakov šešir",
+    "Čudnovate zgode šegrta Hlapića", "Cvrčak i mravica", "Gosti iz galaksije", "Izbavitelj",
+    "Ritam zločina", "Profesionalac"
 ]
 
 TMDB_DISCOVER_GENRE_SEEDS = [
@@ -2582,11 +2585,74 @@ def sync_ex_yu_and_cult_movies(
         )
         flush_rejected_buffer(force=True)
 
+    # Namjenska provjera Ex-Yu filmskih klasika i dugometražnih Ex-Yu crtića (prioritet prije općih seedova)
+    if time.monotonic() < phase_deadline_ts:
+        exyu_seed_candidates = {}
+        sampled_exyu_seeds = random.sample(EX_YU_MOVIE_SEEDS, k=min(45, len(EX_YU_MOVIE_SEEDS)))
+
+        def fetch_exyu_seed(seed_title):
+            if time.monotonic() > phase_deadline_ts:
+                return []
+            res = direct_json_get(
+                f"{TMDB_BASE}/search/movie",
+                {"api_key": TMDB_API_KEY, "query": seed_title, "language": "hr-HR", "include_adult": "false"},
+            )
+            hits = []
+            for r in (res or {}).get("results", [])[:3]:
+                ol = str(r.get("original_language") or "").lower()
+                if ol in EX_YU_LANGS or check_ex_yu(r.get("original_title"), r.get("title")):
+                    hits.append(r)
+            return hits[:1]
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for res_list in pool.map(fetch_exyu_seed, sampled_exyu_seeds):
+                for m in res_list:
+                    mid = int(m["id"])
+                    if can_accept_movie_candidate(mid, tmdb_version_counts, tmdb_best_tier, tmdb_versions=tmdb_versions) and mid not in exyu_seed_candidates:
+                        exyu_seed_candidates[mid] = m
+
+        def process_exyu_seed_movie(m):
+            if time.monotonic() > phase_deadline_ts:
+                return
+            mid = int(m["id"])
+            details = get_tmdb_movie_details(mid)
+            if not details or not details.get("poster_path"):
+                return
+            rel_d = details.get("release_date") or ""
+            year = int(rel_d[:4]) if len(rel_d) >= 4 and rel_d[:4].isdigit() else 0
+            if year <= 0:
+                return
+            is_anim = 16 in (details.get("genre_ids") or [])
+            with mem_lock:
+                exclude_snapshot = set(existing_archive_ids)
+            match = find_best_archive_movie_match(details, year, exclude_snapshot, phase_deadline_ts, min_aspect_tier=0)
+            if match:
+                best_ident, best_file, best_mins, mp4_alt = match
+                pop_score = compute_hollywood_popularity_score(details, year, 75) + 1800.0
+                hint = "Ex-Yu crtići" if is_anim else "Ex-Yu filmovi"
+                if save_verified_movie_row(
+                    best_ident, details, year, best_file["stream_url"], best_mins, pop_score,
+                    seen_tmdb_ids, seen_title_years, existing_archive_ids,
+                    tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4=tmdb_has_mp4,
+                    tmdb_versions=tmdb_versions, hint_genre=hint, all_movie_rows=all_movie_rows,
+                    size_mb=best_file.get("size_mb", 0), width=best_file.get("width", 0),
+                    height=best_file.get("height", 0), is_derivative=best_file.get("is_derivative", False),
+                    mp4_alt_file=mp4_alt, seen_concert_tmdb_ids=seen_concert_tmdb_ids
+                ):
+                    with mem_lock:
+                        added_ex_yu[0] += 1
+
+        if exyu_seed_candidates:
+            print(f"  Ciljana provjera {len(exyu_seed_candidates)} Ex-Yu filmskih klasika na Archive.org...", flush=True)
+            run_batched_with_deadline(
+                list(exyu_seed_candidates.values()), process_exyu_seed_movie, phase_deadline_ts, max_workers=6, batch_size=10, batch_timeout=25
+            )
+
     if time.monotonic() > phase_deadline_ts:
         print(f"  Dodano {added_ex_yu[0]} Ex-Yu filmova (vremenski budžet koraka 3/4 iskorišten).", flush=True)
         return
 
-    all_seeds = EX_YU_MOVIE_SEEDS + CULT_AND_ANIMATION_SEEDS
+    all_seeds = CULT_AND_ANIMATION_SEEDS
     sampled_seeds = random.sample(all_seeds, k=min(TMDB_SEED_SAMPLE_PER_RUN, len(all_seeds)))
     candidates = {}
 
