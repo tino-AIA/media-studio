@@ -72,6 +72,10 @@ from sync_common import (
 mem_lock = threading.RLock()
 
 
+def natural_sort_key(text):
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", str(text or ""))]
+
+
 def _create_fresh_http_session():
     sess = requests.Session()
     adp = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=0)
