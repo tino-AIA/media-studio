@@ -1505,69 +1505,6 @@ def try_rematch_row_by_filename_and_year(row, expected_year):
     return None
 
 
-
-def restore_falsely_disabled_audit_movies(all_movie_rows, existing_archive_ids, seen_tmdb_ids, seen_title_years, tmdb_version_counts, tmdb_versions):
-    """Vraća filmove koji su lažno isključeni zbog HR naslova bez broja (npr. Prebrzi i prežestoki, Gru 2/3, O za osvetu), 18+ Soft/Hard ili nijemih kratkih klasika."""
-    restored = 0
-    for row in all_movie_rows:
-        if row.get("is_valid", True):
-            continue
-        ident = str(row.get("archive_id") or "")
-        title = str(row.get("title") or "")
-        stream_url = str(row.get("stream_url") or "")
-        if not stream_url.startswith("http") or ident.startswith(("youtube-", "yt-", "bundle_checked:", "tv_queue")):
-            continue
-        tmdb_id = int(row.get("tmdb_id") or 0)
-        rel_year = int(row.get("release_year") or 0)
-        tmdb_rt = int(row.get("tmdb_runtime") or 0)
-        arch_rt = int(row.get("archive_runtime") or 0)
-        genres = list(row.get("genres") or [])
-        g_low = {str(g).lower() for g in genres}
-        base_ident = ident.split(",tmdb-")[0].strip()
-
-        # Nikad ne vraćaj neusklađena trajanja (poput Odiseje 72m vs 172m, Titanika 87m vs 194m, Mrak filma 6) ili gamecube/ps3 cutscenes
-        if is_explicit_junk_item(base_ident, "", stream_url):
-            continue
-        is_silent_short = (0 < rel_year < 1930 and 10 <= (tmdb_rt or arch_rt) <= 45)
-        is_doc_or_cartoon = is_silent_short or bool(g_low & {"animirani klasici", "klasični crtići", "disney kratki crtići", "dokumentarni"})
-        if is_runtime_mismatch(tmdb_rt, arch_rt, is_short_allowed=is_doc_or_cartoon, rel_year=rel_year):
-            continue
-
-        # Provjeri je li riječ o filmu kojem je HR naslov bez broja (npr. Prebrzi i prežestoki = 2 Fast 2 Furious, O za osvetu = V For Vendetta, Gru 2/3, Return to Never Land, Blue Velvet)
-        should_restore = False
-        if tmdb_id > 0 and not has_sequel_number_mismatch([title], base_ident, stream_url):
-            # Ako više nema nesklada kad se provjeri s TMDB izvornim naslovom, vrati ga!
-            should_restore = True
-        elif tmdb_id > 0:
-            details = get_tmdb_movie_details(tmdb_id)
-            if details:
-                exp_titles = [title, details.get("orig_title") or "", details.get("hr_title") or "", details.get("en_title") or ""]
-                if not has_sequel_number_mismatch(exp_titles, base_ident, stream_url):
-                    should_restore = True
-        elif tmdb_id <= 0 and (g_low & {"18+ soft", "18+ hard"} or is_silent_short):
-            should_restore = True
-
-        if should_restore:
-            try:
-                supabase_patch_row("catalog_items", row["id"], {"is_valid": True})
-                row["is_valid"] = True
-                if tmdb_id > 0:
-                    seen_tmdb_ids.add(tmdb_id)
-                    tmdb_version_counts[tmdb_id] = tmdb_version_counts.get(tmdb_id, 0) + 1
-                    tmdb_versions.setdefault(tmdb_id, []).append({
-                        "archive_id": ident,
-                        "quality_score": 70,
-                        "pop_score": float(row.get("popularity_score") or 500.0),
-                    })
-                restored += 1
-                print(f"  ♻ Vraćen pogrešno uklonjeni film: {title} ({ident})", flush=True)
-            except Exception:
-                pass
-
-    if restored > 0:
-        print(f"  Ukupno vraćeno {restored} pogrešno uklonjenih filmova iz baze.", flush=True)
-
-
 def audit_and_repair_existing_movies(
     all_movie_rows,
     existing_archive_ids,
@@ -3075,10 +3012,6 @@ def run_movies_sync():
     tmdb_version_counts, tmdb_best_tier, tmdb_has_mp4, tmdb_versions = build_movie_version_maps(all_movie_rows)
     print(f"  U bazi već postoji {len(seen_tmdb_ids)} potvrđenih filmova ({sum(tmdb_version_counts.values())} verzija).", flush=True)
 
-    restore_falsely_disabled_audit_movies(
-        all_movie_rows, existing_archive_ids, seen_tmdb_ids, seen_title_years,
-        tmdb_version_counts, tmdb_versions
-    )
     phase1_deadline = min(deadline_ts, time.monotonic() + PHASE1_AUDIT_MAX_SECONDS)
     audit_and_repair_existing_movies(
         all_movie_rows, existing_archive_ids, seen_tmdb_ids, seen_title_years,
