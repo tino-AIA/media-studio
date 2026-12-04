@@ -188,18 +188,20 @@ RADAR_PROBES = [
         "quota": 150,
     },
     {
-        "name": "Sonda-5: Grindhouse / Adult / Sexploitation / Pinku (downloads desc)",
+        "name": "Sonda-5: Grindhouse / Adult / Sexploitation / Pinku (rotacija)",
         "q": (
-            "(collection:adultvhs OR collection:adultfilm OR collection:pinku-eiga-society "
+            "mediatype:(movies OR video) AND ("
+            "collection:adultvhs OR collection:adultfilm OR collection:pinku-eiga-society "
             "OR collection:erotica OR collection:sexploitation "
             "OR collection:grindhouse OR collection:frank-moore-archives "
-            "OR subject:erotic OR subject:sexploitation OR subject:softcore OR subject:adult) "
-            "AND -collection:mensmagazines_post70s AND -collection:magazine_rack "
+            "OR subject:erotic OR subject:sexploitation OR subject:softcore OR subject:adult "
+            "OR title:(emanuelle OR emmanuelle OR \"tinto brass\" OR softcore OR sexploitation OR pinku)"
+            ") AND -collection:mensmagazines_post70s AND -collection:magazine_rack "
             "AND item_size:[330000000 TO 50000000000]"
         ),
-        "sort": "downloads desc",
-        "max_pages": 3,
-        "quota": 170,
+        "sort": "publicdate desc",
+        "max_pages": 4,
+        "quota": 200,
     },
     {
         "name": "Sonda-6: Tematske Filmske Kolekcije (SciFi_Horror/film_noir/silent_films/drivein_movies | week desc)",
@@ -876,6 +878,8 @@ def run_archive_radar_sniffer():
                 if not (int(tmdb_rt * 0.76) <= arch_rt <= int(tmdb_rt * 1.45)):
                     continue
 
+            if not isinstance(details, dict):
+                continue
             ok, _ = validate_movie_match(
                 ident,
                 arch_md,
