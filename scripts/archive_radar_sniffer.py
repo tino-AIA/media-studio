@@ -577,14 +577,24 @@ def run_archive_radar_sniffer():
             mark_rejected(ident, clean_raw_title, 0)
             return
 
+        videos = [v for v in videos if isinstance(v, dict)]
+        if not videos:
+            mark_rejected(ident, clean_raw_title, extract_year_from_text(f"{ident} {clean_raw_title}"))
+            return
+
         stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
         is_multi_pkg = len(stems) > 1
         if is_multi_pkg:
             # group_multi_movie_files returns list of (best, grp) tuples
-            movie_groups = [grp for _, grp in group_multi_movie_files(videos)[:100]]
+            movie_groups = [
+                [x for x in grp if isinstance(x, dict)]
+                for _, grp in (group_multi_movie_files(videos) or [])[:100]
+                if grp
+            ]
+            movie_groups = [g for g in movie_groups if g]
         else:
             best_single = choose_streamable_video_file(videos)
-            movie_groups = [[best_single]] if best_single else []
+            movie_groups = [[best_single]] if isinstance(best_single, dict) else []
 
         if not movie_groups:
             mark_rejected(ident, clean_raw_title, 0)
@@ -596,7 +606,7 @@ def run_archive_radar_sniffer():
             if time.monotonic() > deadline_ts:
                 break
             best = choose_streamable_video_file(grp_videos)
-            if not best:
+            if not isinstance(best, dict):
                 continue
             sz_mb = float(best.get("size_mb") or 0)
             if not (MIN_SNIFFER_FILE_SIZE_MB <= sz_mb <= MAX_SNIFFER_FILE_SIZE_MB):
@@ -636,7 +646,7 @@ def run_archive_radar_sniffer():
                 adult_det = lookup_tmdb_adult_by_imdb(imdb_id) if imdb_id else None
                 if not adult_det and title_cands:
                     adult_det = search_tmdb_adult_movie(title_cands, parsed_y)
-                if adult_det and adult_det.get("poster_path") and not is_future_release(adult_det.get("release_date") or ""):
+                if isinstance(adult_det, dict) and adult_det.get("poster_path") and not is_future_release(adult_det.get("release_date") or ""):
                     a_mid = int(adult_det["id"])
                     a_rel_year = extract_year_from_text(adult_det.get("release_date") or "") or parsed_y
                     if 1965 <= a_rel_year <= MAX_MOVIE_YEAR and verify_stream_url_playable(best["stream_url"]):
@@ -771,7 +781,7 @@ def run_archive_radar_sniffer():
                     if search_hit:
                         match_src = "CONTAINER/TMDB"
 
-            if not search_hit:
+            if not isinstance(search_hit, dict):
                 continue
 
             mid = int(search_hit["id"])
@@ -1012,7 +1022,10 @@ def run_archive_radar_sniffer():
             except Exception as ex:
                 if err_logged[0] < 5:
                     err_logged[0] += 1
-                    print(f"  [WARN-RADAR] {type(ex).__name__}: {ex}", flush=True)
+                    import traceback
+                    tb_lines = [ln.strip() for ln in traceback.format_exc().strip().splitlines() if ln.strip()]
+                    tb_tail = " | ".join(tb_lines[-3:])
+                    print(f"  [WARN-RADAR] {type(ex).__name__}: {ex} ({tb_tail})", flush=True)
 
     flush_rejected(force=True)
 
