@@ -834,7 +834,6 @@ def inspect_stream_audio_tracks(stream_url):
                 audio_count, langs = _parse_mkv_audio_header(head)
             elif low.endswith((".mp4", ".m4v")):
                 audio_count, langs = _parse_mp4_audio_header(head)
-                # U MP4 datotekama moov atom s jezicima audio traka je najčešće na SAMOM KRAJU fajla!
                 if audio_count == 0 and r.status_code == 206:
                     r_tail = session.get(
                         stream_url,
@@ -864,7 +863,8 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
         return False
 
     parts = [identifier, filename]
-    for field in ["title", "language", "description"]:
+    fields_to_check = ["title", "language", "description"] if (not orig_lang or orig_lang == "en") else ["title", "language"]
+    for field in fields_to_check:
         val = archive_md.get(field)
         if isinstance(val, list):
             parts.extend(str(x) for x in val)
@@ -873,7 +873,8 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
     blob = urllib.parse.unquote(" ".join(parts)).lower()
 
     # Iznimka: hrvatska / Ex-Yu sinkronizacija je uvijek dopuštena!
-    if EX_YU_DUB_ALLOW_RE.search(blob):
+    ex_yu_check_blob = blob + " " + urllib.parse.unquote(str(archive_md.get("description") or "")).lower()
+    if EX_YU_DUB_ALLOW_RE.search(ex_yu_check_blob):
         return False
 
     has_english_or_multi_tag = bool(
@@ -887,7 +888,6 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
         if track_cnt >= 2:
             if track_langs & allowed_iso:
                 return False
-            # Sve audio trake imaju eksplicitan strani ISO kod (npr. samo spa + por bez eng/hrv)
             if track_langs and not (track_langs & {"und", "zxx"}):
                 return True
         elif track_cnt == 1 and track_langs:
