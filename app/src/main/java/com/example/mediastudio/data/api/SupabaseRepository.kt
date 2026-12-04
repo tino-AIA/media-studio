@@ -254,7 +254,7 @@ object SupabaseRepository {
                 if (m.posterUrl.isNotBlank()) {
                     val lowerTitle = m.title.lowercase().trim()
                     posterByTitle[lowerTitle] = m.posterUrl
-                    posterByTitle[lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()] = m.posterUrl
+                    posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
                 }
             }
         }
@@ -269,7 +269,7 @@ object SupabaseRepository {
                 if (m.posterUrl.isNotBlank()) {
                     val lowerTitle = m.title.lowercase().trim()
                     posterByTitle[lowerTitle] = m.posterUrl
-                    posterByTitle[lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()] = m.posterUrl
+                    posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
                 }
             }
         }
@@ -869,7 +869,7 @@ object SupabaseRepository {
                     if (m.posterUrl.isNotBlank()) {
                         val lowerTitle = m.title.lowercase().trim()
                         posterByTitle[lowerTitle] = m.posterUrl
-                        posterByTitle[lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()] = m.posterUrl
+                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
                     }
                 }
             }
@@ -899,7 +899,7 @@ object SupabaseRepository {
                     if (m.posterUrl.isNotBlank()) {
                         val lowerTitle = m.title.lowercase().trim()
                         posterByTitle[lowerTitle] = m.posterUrl
-                        posterByTitle[lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()] = m.posterUrl
+                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
                     }
                 }
             }
@@ -989,7 +989,7 @@ object SupabaseRepository {
                 }
                 val lowerTitle = item.title.lowercase().trim()
                 posterByTitle[lowerTitle] = item.posterUrl
-                val strippedTitle = lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()
+                val strippedTitle = lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()
                 if (strippedTitle.isNotEmpty()) {
                     posterByTitle[strippedTitle] = item.posterUrl
                 }
@@ -1095,7 +1095,7 @@ object SupabaseRepository {
         val lowerTitle = title.lowercase().trim()
         posterByTitle[lowerTitle]?.takeIf { it.isNotBlank() }?.let { return it }
 
-        val cleanTitle = lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()
+        val cleanTitle = lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()
         posterByTitle[cleanTitle]?.takeIf { it.isNotBlank() }?.let { return it }
 
         return null
