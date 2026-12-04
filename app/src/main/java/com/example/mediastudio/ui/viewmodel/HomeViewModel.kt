@@ -321,7 +321,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private val christmasFamilyRegex = Regex(
-        "(?i)(?:\\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\\s+claus|djed\\s+mraz|djed\\s+božićnjak|grinch|sam\\s+u\\s+kući|home\\s+alone|polar\\s+express|polarni\\s+ekspres|jingle\\s+all\\s+the\\s+way|luda\\s+božićna\\s+zvona|miracle\\s+on\\s+34th|čudo\\s+u\\s+34|elf\\s*\\(|vilenjak\\s*\\(|a\\s+christmas\\s+carol|božićna\\s+priča|it'?s\\s+a\\s+wonderful\\s+life|divan\\s+život|the\\s+santa\\s+clause|scrooged|the\\s+holiday|ljubav\\s+i\\s+praznici|love\\s+actually|zapravo\\s+ljubav|white\\s+christmas|bijeli\\s+božić|holiday\\s+inn|klaus\\s*\\(|arthur\\s+christmas|muppet\\s+christmas|charlie\\s+brown\\s+christmas|rudolph\\s+the\\s+red|frosty\\s+the\\s+snowman|jack\\s+frost|deck\\s+the\\s+halls|four\\s+christmases|četiri\\s+božića|noelle|spirited|fred\\s+claus|krampus|national\\s+lampoon'?s\\s+christmas|najluđi\\s+božić)\\b)"
+        "(?i)(?:\\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\\s+claus|santa\\s+clause|santa\\s+buddies|santa\\s+paws|djed\\s+mraz|djed\\s+božićnjak|grinch|sam\\s+u\\s+kući|home\\s+alone|polar\\s+express|polarni\\s+ekspres|jingle\\s+all\\s+the\\s+way|luda\\s+božićna\\s+zvona|miracle\\s+on\\s+34th|čudo\\s+u\\s+34|elf\\s*\\(|vilenjak\\s*\\(|christmas\\s+carol|božićna\\s+priča|it'?s\\s+a\\s+wonderful\\s+life|divan\\s+život|scrooge|scrooged|the\\s+holiday|ljubav\\s+i\\s+praznici|love\\s+actually|zapravo\\s+ljubav|white\\s+christmas|bijeli\\s+božić|holiday\\s+inn|klaus\\s*\\(|arthur\\s+christmas|arthur\\s+božić|muppet\\s+christmas|muppeti\\s*-\\s*božićna|charlie\\s+brown\\s+christmas|rudolph|frosty\\s+the\\s+snowman|legend\\s+of\\s+frosty|jack\\s+frost|deck\\s+the\\s+halls|four\\s+christmases|četiri\\s+božića|noelle|fred\\s+claus|national\\s+lampoon'?s\\s+christmas|najluđi\\s+božić|prancer|nutcracker|orašar|predbožićna\\s+noćna\\s+mora|nightmare\\s+before\\s+christmas)\\b)"
     )
 
     private val exYuAnimatedStrictKeywords = listOf(
@@ -1780,7 +1780,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         false
                     } else {
                         item.genres.any { it.equals("Božićni", ignoreCase = true) } ||
-                            christmasFamilyRegex.containsMatchIn("${item.title} ${item.archiveId} ${item.descriptionHr}")
+                            christmasFamilyRegex.containsMatchIn("${item.title} ${item.archiveId}")
                     }
                 }
             )
