@@ -652,7 +652,8 @@ def run_archive_radar_sniffer():
                     if 1965 <= a_rel_year <= MAX_MOVIE_YEAR and verify_stream_url_playable(best["stream_url"]):
                         save_aid = ident if len(movie_groups) == 1 else f"{ident},tmdb-{a_mid}"
                         if save_aid not in existing_archive_ids and a_mid not in seen_tmdb_ids:
-                            a_genres = resolve_adult_genres(adult_det, ident, arch_md, adult_det["hr_title"])
+                            a_title = str(adult_det.get("hr_title") or adult_det.get("title") or adult_det.get("original_title") or clean_raw_title).strip()
+                            a_genres = resolve_adult_genres(adult_det, ident, arch_md, a_title)
                             q_score = best.get("quality_score") or compute_true_quality_score(
                                 best["filename"], sz_mb, arch_rt, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
                             )
@@ -667,13 +668,13 @@ def run_archive_radar_sniffer():
                                 [{
                                     "archive_id": save_aid,
                                     "tmdb_id": a_mid,
-                                    "title": adult_det["hr_title"],
+                                    "title": a_title,
                                     "media_type": "movie",
                                     "genres": a_genres,
                                     "release_year": a_rel_year,
                                     "rating": round(float(adult_det.get("vote_average") or 6.0), 1),
                                     "popularity_score": pop_score,
-                                    "description_hr": adult_det.get("overview_hr") or "",
+                                    "description_hr": adult_det.get("overview_hr") or adult_det.get("overview") or "",
                                     "poster_url": f"{TMDB_IMG_POSTER}{adult_det['poster_path']}",
                                     "backdrop_url": f"{TMDB_IMG_BACKDROP}{adult_det['backdrop_path']}" if adult_det.get("backdrop_path") else "",
                                     "stream_url": best["stream_url"],
@@ -689,7 +690,7 @@ def run_archive_radar_sniffer():
                                 discovered_uploaders.add(upl_clean)
                             print(
                                 f"  + [18+ RADAR-TMDB | {int(sz_mb)}MB | {', '.join(a_genres)}] "
-                                f"{adult_det['hr_title']} ({a_rel_year}) [{clean_fn}]",
+                                f"{a_title} ({a_rel_year}) [{clean_fn}]",
                                 flush=True,
                             )
                             continue
@@ -894,7 +895,7 @@ def run_archive_radar_sniffer():
 
             if not isinstance(details, dict):
                 continue
-            g_ids = set(details.get("genre_ids") or [])
+            g_ids = set((details or {}).get("genre_ids") or [])
             if not (g_ids & NARRATIVE_GENRE_IDS):
                 continue
 
