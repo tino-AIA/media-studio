@@ -40,6 +40,10 @@ if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
     SB_HEADERS["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
 
 EX_YU_LANGUAGES = {"hr", "sr", "bs", "sl", "mk", "sh"}
+EX_YU_ISO_639_2 = {"hrv", "scr", "srp", "scc", "bos", "slv", "mac", "mkd", "hbs"}
+EX_YU_DUB_ALLOW_RE = re.compile(
+    r"(?i)(?:^|[\W_])(?:hr|hrv|cro|croatian|hrvatski|sr|srp|serbian|srpski|bs|bos|bosnian|bosanski|sl|slv|slovenian|slovenski|ex[\s._-]*yu|sinkronizirano|sinhronizovano)(?:$|[\W_])"
+)
 MAINSTREAM_PRODUCTION_LANGS = {"en", "es", "fr", "it", "de"} | EX_YU_LANGUAGES
 EX_YU_COUNTRIES = {"YU", "HR", "RS", "BA", "SI", "MK", "ME"}
 MAINSTREAM_PRODUCTION_COUNTRIES = {
@@ -199,6 +203,8 @@ EXPLICIT_DUB_KEYWORDS = [
     "russian dub", "spanish dub", "portuguese dub", "portugues dub", "french dub",
     "german dub", "italian dub", "hindi dubbed", "truefrench", "vostfr",
     "audio latino", "latino", "castellano", "espanol", "español", "sub espanol", "sub español",
+    "en español", "en espanol", "en français", "en francais", "auf deutsch", "in italiano", "em português", "em portugues",
+    "conejo en fuga", "pelicula completa", "película completa", "filme completo", "film complet", "ganzer film",
     "lektor pl", "lektor polski", "polski lektor", "dubbing pl", "polski dubbing", "polish dub", "pldub",
     "staffel", "german audio", "deutsch dub",
     "thuyet minh", "thuyetminh", "vietsub", "viet sub", "long tieng", "longtieng",
@@ -828,6 +834,16 @@ def inspect_stream_audio_tracks(stream_url):
                 audio_count, langs = _parse_mkv_audio_header(head)
             elif low.endswith((".mp4", ".m4v")):
                 audio_count, langs = _parse_mp4_audio_header(head)
+                # U MP4 datotekama moov atom s jezicima audio traka je najčešće na SAMOM KRAJU fajla!
+                if audio_count == 0 and r.status_code == 206:
+                    r_tail = session.get(
+                        stream_url,
+                        headers={"Range": "bytes=-524288"},
+                        allow_redirects=True,
+                        timeout=(2.5, 5),
+                    )
+                    if r_tail.status_code in (200, 206) and r_tail.content:
+                        audio_count, langs = _parse_mp4_audio_header(r_tail.content)
     except Exception:
         pass
 
@@ -848,28 +864,35 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
         return False
 
     parts = [identifier, filename]
-    for field in ["title", "language"]:
+    for field in ["title", "language", "description"]:
         val = archive_md.get(field)
         if isinstance(val, list):
             parts.extend(str(x) for x in val)
         elif val:
             parts.append(str(val))
-    blob = " ".join(parts).lower()
+    blob = urllib.parse.unquote(" ".join(parts)).lower()
+
+    # Iznimka: hrvatska / Ex-Yu sinkronizacija je uvijek dopuštena!
+    if EX_YU_DUB_ALLOW_RE.search(blob):
+        return False
 
     has_english_or_multi_tag = bool(
         re.search(r"(?i)(?:^|[\W_])(eng|english|dual|multi|2audio|3audio|orig|original)(?:$|[\W_])", blob)
     )
 
+    allowed_iso = {"eng", "und", "zxx"} | EX_YU_ISO_639_2 | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
+
     if filename and filename.startswith("http"):
         track_cnt, track_langs = inspect_stream_audio_tracks(filename)
         if track_cnt >= 2:
-            allowed_iso = {"eng", "und", "zxx"} | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
             if track_langs & allowed_iso:
                 return False
+            # Sve audio trake imaju eksplicitan strani ISO kod (npr. samo spa + por bez eng/hrv)
+            if track_langs and not (track_langs & {"und", "zxx"}):
+                return True
         elif track_cnt == 1 and track_langs:
             single_lang = next(iter(track_langs))
             if single_lang not in ("und", "zxx"):
-                allowed_iso = {"eng"} | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
                 if single_lang not in allowed_iso:
                     return True
                 return False
@@ -889,10 +912,10 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
         lang_tokens = {
             tok for item in lang_list for tok in re.split(r"[^a-zA-Zčćžšđãõáéíóúñ]+", str(item).lower()) if tok
         }
-        if lang_tokens and not (lang_tokens & {"eng", "english"}) and (lang_tokens & NON_ENGLISH_LANG_TOKENS):
+        if lang_tokens and not (lang_tokens & {"eng", "english", "hrv", "srp", "bos", "slv", "croatian", "serbian"}) and (lang_tokens & NON_ENGLISH_LANG_TOKENS):
             return True
 
-        words = set(re.split(r"[^a-zA-Zčćžšđãõáéíóúñ]+", f"{identifier} {filename}".lower()))
+        words = set(re.split(r"[^a-zA-Zčćžšđãõáéíóúñ]+", urllib.parse.unquote(f"{identifier} {filename}").lower()))
         if words & NON_ENGLISH_LANG_TOKENS:
             return True
 
