@@ -1133,6 +1133,19 @@ def determine_primary_genres(
     if not mapped_ordered:
         mapped_ordered = ["Drama"]
 
+    # Obiteljski božićni filmovi (nikad horori poput Crnog Božića ili Krampusa)
+    christmas_blob = f"{orig_title} {hr_title} {overview}".lower()
+    is_family_christmas = (
+        27 not in g_set
+        and "Horor" not in mapped_ordered
+        and re.search(
+            r"(?i)\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\s+claus|djed\s+mraz|djed\s+božićnjak|grinch|home\s+alone|sam\s+u\s+kući|polar\s+express|jingle\s+all\s+the\s+way|miracle\s+on\s+34th|a\s+christmas\s+carol|it'?s\s+a\s+wonderful\s+life|the\s+santa\s+clause|scrooged|white\s+christmas|holiday\s+inn|arthur\s+christmas|rudolph\s+the\s+red|frosty\s+the\s+snowman|deck\s+the\s+halls|four\s+christmases|fred\s+claus)\b",
+            christmas_blob,
+        )
+    )
+    if is_family_christmas and "Božićni" not in mapped_ordered:
+        mapped_ordered.insert(0, "Božićni")
+
     yr = int(rel_year or 0)
     if 0 < yr <= 1969:
         decade_tag = _resolve_time_machine_decade(yr)
