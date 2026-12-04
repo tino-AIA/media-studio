@@ -1670,7 +1670,7 @@ def audit_and_repair_existing_movies(
             if is_explicit_junk_item(base_ident, "", stream_url):
                 mark_row_invalid(row, tmdb_id, f"  ✕ Uklonjen gameplay/commentary/junk zapis iz baze: {title} ({base_ident})")
                 return
-            if is_runtime_mismatch(tmdb_rt, arch_rt, is_short_allowed=(is_doc_row or is_cartoon_row or is_silent_short_classic), rel_year=rel_year):
+            if arch_rt > 0 and is_runtime_mismatch(tmdb_rt, arch_rt, is_short_allowed=(is_doc_row or is_cartoon_row or is_silent_short_classic), rel_year=rel_year):
                 mark_row_invalid(
                     row,
                     tmdb_id,
@@ -1707,7 +1707,7 @@ def audit_and_repair_existing_movies(
             mark_row_invalid(row, tmdb_id, f"  ✕ Uklonjen blokirani jezik ({orig_lang}): {title}")
             return
 
-        actual_dub = is_foreign_dub_without_english(arch_md, base_ident, stream_url, orig_lang=orig_lang)
+        actual_dub = bool(arch_md) and is_foreign_dub_without_english(arch_md, base_ident, stream_url, orig_lang=orig_lang)
         if actual_dub:
             final_year = rel_year or extract_year_from_text(details["release_date"])
             with mem_lock:
