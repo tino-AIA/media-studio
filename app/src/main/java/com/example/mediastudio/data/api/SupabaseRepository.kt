@@ -88,8 +88,8 @@ data class SupabaseFranchiseMovie(
 )
 
 object SupabaseRepository {
-    private const val SUPABASE_REST_URL = "https://jpjezjcbayontfwywvay.supabase.co/rest/v1"
-    private const val SUPABASE_PUBLISHABLE_KEY = "sb_publishable_d8MgyOYxbVSNcU6niaAGAQ_hlCwfwh5"
+    private const val SUPABASE_REST_URL = "https://hhuntwcmoqburmxzxdhb.supabase.co/rest/v1"
+    private const val SUPABASE_PUBLISHABLE_KEY = "sb_publishable_slQrGiZS2J0TdHoksC7cug_7jw3JoQ4"
 
     private const val CATALOG_ULTRA_LITE_COLUMNS =
         "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,popularity_score," +
