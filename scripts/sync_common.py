@@ -744,14 +744,16 @@ def fetch_existing_catalog_state(media_type_filter=None):
 
 
 def is_ex_yu_content(orig_lang="", countries=None, *texts):
+    blob = " ".join(str(t) for t in texts if t).lower()
+    if re.search(r"(?i)(?:leon\s+profesionalac|l[eé]on:?\s+the\s+professional|pod\s+zelenim\s+zastavama|under\s+ten\s+flags)", blob):
+        return False
     if orig_lang and orig_lang.lower() in EX_YU_LANGUAGES:
         return True
     if countries:
         for c in countries:
             if str(c).upper() in EX_YU_COUNTRIES:
                 return True
-    blob = " ".join(str(t) for t in texts if t).lower()
-    return any(kw in blob for kw in EX_YU_KEYWORDS)
+    return any(kw in blob for kw in EX_YU_KEYWORDS) or bool(re.search(r"(?i)^\s*profesionalac\b", blob))
 
 
 def contains_hentai_or_adult(*texts, genre_ids=None):
