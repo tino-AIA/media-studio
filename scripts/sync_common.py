@@ -330,7 +330,6 @@ def is_allowed_mainstream_production(details):
     if is_mainstream_lang and (not countries or is_mainstream_country):
         return vote_cnt >= 35 or (vote_avg >= 6.2 and vote_cnt >= 20)
 
-    # Međunarodni klasici i festivalski pobjednici (npr. Studio Ghibli, Mizoguchi, Kurosawa, Wong Kar-wai, Oshima, Tropa de Elite)
     rel_y = extract_year_from_text(details.get("release_date") or "")
     if rel_y > 0 and rel_y <= 1995 and vote_avg >= 7.3 and vote_cnt >= 250:
         return True
@@ -341,7 +340,6 @@ def is_allowed_mainstream_production(details):
 
 
 def sanitize_tmdb_rating(details):
-    """Vraća čistu TMDB ocjenu (vote_average) za sve zapise s TMDB-a (0.0 ako nema glasova)."""
     if not details:
         return 0.0
     vote_avg = float(details.get("vote_average") or 0.0)
@@ -352,7 +350,6 @@ def sanitize_tmdb_rating(details):
 
 
 def compute_hollywood_popularity_score(details, rel_year, q_score):
-    """Računa prioritetni popularity_score: Hollywood, glavna EU produkcija i Ex-Yu imaju prednost, opskurni dobivaju 50.0."""
     tmdb_pop = float(details.get("popularity") or 0.0)
     vote_avg = float(details.get("vote_average") or 0.0)
     vote_cnt = int(details.get("vote_count") or 0)
@@ -682,43 +679,83 @@ def supabase_delete_author_movies(author_db_id):
         print(f"[Supabase DELETE author_movies] {e}", flush=True)
 
 
-def fetch_existing_catalog_state(media_type_filter=None):
+_CATALOG_ALL_ROWS_CACHE = None
+
+
+def fetch_existing_catalog_state(media_type_filter=None, force_refresh=False):
+    global _CATALOG_ALL_ROWS_CACHE
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return set(), set(), set(), []
+
+    if _CATALOG_ALL_ROWS_CACHE is None or force_refresh:
+        all_rows = []
+        # 1) Aktivni zapisi (is_valid=eq.true) — bez teških description_hr opisa za filmove/koncerte; episodes samo za serije
+        for mtype, cols in [
+            ("movie", "id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,stream_url,tmdb_runtime,archive_runtime,is_valid"),
+            ("concert", "id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,stream_url,tmdb_runtime,archive_runtime,is_valid"),
+            ("series", "id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,description_hr,stream_url,episodes,is_valid"),
+        ]:
+            offset = 0
+            page_size = 1000
+            while True:
+                headers = dict(SB_HEADERS)
+                headers["Range"] = f"{offset}-{offset + page_size - 1}"
+                query_url = (
+                    f"{SUPABASE_URL}/rest/v1/catalog_items"
+                    f"?select={cols}&media_type=eq.{mtype}&is_valid=eq.true&order=id.asc"
+                )
+                try:
+                    r = session.get(query_url, headers=headers, timeout=(4, 12))
+                    if r.status_code not in (200, 206):
+                        break
+                    batch = r.json()
+                    if not batch:
+                        break
+                    all_rows.extend(batch)
+                    if len(batch) < page_size:
+                        break
+                    offset += page_size
+                except Exception:
+                    break
+
+        # 2) Neaktivni zapisi (is_valid=eq.false) — ultra-lagani upit samo za archive_id i staging serije/crtiće
+        offset = 0
+        page_size = 1000
+        while True:
+            headers = dict(SB_HEADERS)
+            headers["Range"] = f"{offset}-{offset + page_size - 1}"
+            query_url = (
+                f"{SUPABASE_URL}/rest/v1/catalog_items"
+                f"?select=id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,stream_url,episodes,archive_runtime,is_valid"
+                f"&is_valid=eq.false&order=id.asc"
+            )
+            try:
+                r = session.get(query_url, headers=headers, timeout=(4, 12))
+                if r.status_code not in (200, 206):
+                    break
+                batch = r.json()
+                if not batch:
+                    break
+                all_rows.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+            except Exception:
+                break
+
+        _CATALOG_ALL_ROWS_CACHE = all_rows
 
     existing_archive_ids = set()
     seen_tmdb_ids = set()
     seen_title_years = set()
     filtered_rows = []
 
-    offset = 0
-    page_size = 1000
-    while True:
-        headers = dict(SB_HEADERS)
-        headers["Range"] = f"{offset}-{offset + page_size - 1}"
-        query_url = (
-            f"{SUPABASE_URL}/rest/v1/catalog_items"
-            f"?select=id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,description_hr,stream_url,episodes,tmdb_runtime,archive_runtime,is_valid"
-            f"&order=id.asc"
-        )
-        try:
-            r = session.get(query_url, headers=headers, timeout=(4, 12))
-            if r.status_code not in (200, 206):
-                break
-            batch = r.json()
-            if not batch:
-                break
-            for row in batch:
-                ident = row.get("archive_id") or ""
-                if ident:
-                    existing_archive_ids.add(ident)
-                if not media_type_filter or row.get("media_type") == media_type_filter:
-                    filtered_rows.append(row)
-            if len(batch) < page_size:
-                break
-            offset += page_size
-        except Exception:
-            break
+    for row in _CATALOG_ALL_ROWS_CACHE:
+        ident = row.get("archive_id") or ""
+        if ident:
+            existing_archive_ids.add(ident)
+        if not media_type_filter or row.get("media_type") == media_type_filter:
+            filtered_rows.append(row)
 
     for row in filtered_rows:
         ident = row.get("archive_id") or ""
@@ -754,7 +791,6 @@ def is_ex_yu_content(orig_lang="", countries=None, *texts):
     ol = (orig_lang or "").lower().strip()
     if ol in EX_YU_LANGUAGES:
         return True
-    # Strane koprodukcije snimane u Jugoslaviji/Hrvatskoj na engleskom/talijanskom/njemačkom nisu Ex-Yu filmovi
     if ol and ol not in EX_YU_LANGUAGES and ol not in {"xx", "und"}:
         return False
     if countries:
@@ -883,7 +919,6 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
             parts.append(str(val))
     blob = urllib.parse.unquote(" ".join(parts)).lower()
 
-    # Iznimka: hrvatska / Ex-Yu sinkronizacija je uvijek dopuštena!
     ex_yu_check_blob = blob + " " + urllib.parse.unquote(str(archive_md.get("description") or "")).lower()
     if EX_YU_DUB_ALLOW_RE.search(ex_yu_check_blob):
         return False
@@ -1144,7 +1179,6 @@ def determine_primary_genres(
     if not mapped_ordered:
         mapped_ordered = ["Drama"]
 
-    # Obiteljski božićni filmovi (provjera po naslovu, nikad horori ni kratki crtići)
     christmas_blob = f"{orig_title} {hr_title}".lower()
     is_family_christmas = (
         27 not in g_set
@@ -1365,7 +1399,6 @@ def _extract_popcorn_shotlist_videos(md, meta_runtime, min_size_mb, allow_mkv):
     return extracted
 
 
-
 CONTAINER_JUNK_TITLE_RE = re.compile(
     r"(?i)^(?:(?:video|movie|film|output|final|encode|title|track|disc|disk|dvd|cd|part|pt|file|chapter|vts|segment|feature|main|rip|stream)[\s._-]*\d*|"
     r"vts[\s._-]*\d+[\s._-]*\d*|dvd[\s._-]*video|screen[\s._-]*recording.*|"
@@ -1376,7 +1409,6 @@ CONTAINER_JUNK_TITLE_RE = re.compile(
 
 
 def probe_video_container_title(stream_url, http_session=None):
-    """Čita prvih 192 KB i zadnjih 384 KB MP4/MKV zaglavlja preko HTTP Range upita i izvlači ugrađeni naslov ili IMDb ID iz kontejnera."""
     if not stream_url or not str(stream_url).startswith("http"):
         return "", 0
     low_url = str(stream_url).lower()
@@ -1411,7 +1443,6 @@ def probe_video_container_title(stream_url, http_session=None):
     raw_bytes = b"\n".join(chunks)
     raw_candidates = []
 
-    # 1. MP4/M4V/MOV moov/udta/meta ©nam atom (svi UTF-8 / text data flagovi)
     for m in re.finditer(b"\xa9nam", raw_bytes):
         pos = m.end()
         window = raw_bytes[pos:pos + 260]
@@ -1422,7 +1453,6 @@ def probe_video_container_title(stream_url, http_session=None):
             except Exception:
                 pass
 
-    # 2. MKV / Matroska Info Segment Title element (0x7BA9 + 1-byte ili 2-byte VINT + UTF-8)
     for m in re.finditer(b"\x7b\xa9", raw_bytes):
         pos = m.end()
         if pos < len(raw_bytes):
@@ -1445,7 +1475,6 @@ def probe_video_container_title(stream_url, http_session=None):
                         except Exception:
                             pass
 
-    # 3. Ugrađeni IMDb ID (tt1234567) unutar komentara / opisa kontejnera
     imdb_m = re.search(b"\b(tt\d{7,8})\b", raw_bytes)
     if imdb_m:
         raw_candidates.append(imdb_m.group(1).decode("ascii", errors="ignore"))
