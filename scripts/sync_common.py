@@ -84,12 +84,23 @@ EX_YU_KEYWORDS = [
     "hrvatski", "srpski", "bosanski", "slovenski", "makedonski",
     "zagreb film", "avala film", "jadran film", "centar film",
     "sutjeska film", "bosna film", "viba film", "vardar film",
-    "zeta film", "kosovo film", "rtv zagreb", "rtv beograd",
+    "zeta film", "kosovo film", "croatia film", "rtv zagreb", "rtv beograd",
     "tv zagreb", "tv beograd", "tv sarajevo", "tv ljubljana",
     "profesor baltazar", "professor balthazar", "šegrt hlapić", "segrt hlapic",
     "čudesna šuma", "cudesna suma", "čarobnjakov šešir", "carobnjakov sesir",
     "dušan vukotić", "dusan vukotic", "surogat", "mali leteći medvjedići",
-    "mali leteci medvjedici", "cipelići", "cipelici", "inspektor maska"
+    "mali leteci medvjedici", "cipelići", "cipelici", "inspektor maska",
+    "ko to tamo peva", "maratonci", "balkanski špijun", "tko pjeva zlo ne misli",
+    "vlak u snijegu", "družba pere kvržice", "bitka na neretvi", "sutjeska",
+    "valter brani sarajevo", "kozara", "kapetan leši", "gosti iz galaksije",
+    "dom za vešanje", "underground", "podzemlje", "crna mačka, beli mačor",
+    "otac na službenom putu", "sjećaš li se dolly bell", "variola vera",
+    "lepa sela lepo gore", "mi nismo anđeli", "bure baruta", "sabirni centar",
+    "nacionalna klasa", "varljivo leto", "davitelj protiv davitelja",
+    "specijalno vaspitanje", "kuduz", "ničija zemlja", "quo vadis, aida",
+    "banović strahinja", "kiklop", "sokol ga nije volio", "skupljači perja",
+    "žikina dinastija", "tesna koža", "montevideo", "južni vetar",
+    "metastaze", "kako je počeo rat na mom otoku", "svećenikova djeca"
 ]
 
 BLOCKED_ORIGINAL_LANGS = {
@@ -1052,7 +1063,19 @@ def determine_primary_genres(
             return ["Animirani klasici", "Ex-Yu crtići"]
         text_blob = f"{orig_title} {hr_title} {overview} {company_blob}".lower()
         is_disney_or_pixar = any(
-            kw in text_blob for kw in ["disney", "pixar", "walt disney", "mickey mouse", "donald duck"]
+            kw in text_blob for kw in [
+                "disney", "pixar", "walt disney", "mickey mouse", "donald duck",
+                "toy story", "priča o igračkama", "finding nemo", "potraga za nemom",
+                "finding dory", "lion king", "kralj lavova", "frozen", "snježno kraljevstvo",
+                "aladdin", "aladin", "incredibles", "izbavitelji", "cars", "auti",
+                "monsters, inc", "monsters inc", "čudovišta iz ormara", "nebesa",
+                "wall-e", "coco", "duša", "luca", "crvena panda", "izvrnuto obrnuto",
+                "hrabra merida", "život buba", "ratatouille", "juhu-hu", "ljepotica i zvijer",
+                "mala sirena", "pepeljuga", "snjeguljica", "pinokio", "dumbo", "bambi",
+                "petar pan", "knjiga o džungli", "101 dalmatinac", "mulan", "tarzan",
+                "herkul", "zvonar crkve notre dame", "pocahontas", "vaiana", "zootropola",
+                "encanto", "krš i lom", "lilo i stitch", "planet s blagom", "medvjedić winnie"
+            ]
         )
         sub_genre = "Disney i Pixar klasici" if is_disney_or_pixar else "Animirani filmovi"
         return ["Animirani klasici", sub_genre]
