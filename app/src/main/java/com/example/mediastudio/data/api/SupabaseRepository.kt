@@ -115,7 +115,7 @@ object SupabaseRepository {
     private const val FRANCHISES_CACHE_FILE = "supabase_franchises_cache.json"
 
     private val JUNK_MEDIA_REGEX = Regex(
-        "(?i)(commentary|watch[\s._-]*along|walkthrough|longplay|gameplay|playthrough|speedrun|" +
+        "(?i)(commentary|watch[\\s._-]*along|walkthrough|longplay|gameplay|playthrough|speedrun|" +
             "trailer|teaser|preview|review|reaction|reacts|ps2|ps3|ps4|gamecube|xbox|nintendo|wii|pcsx2|dolphin|emulator)"
     )
 
