@@ -19,7 +19,7 @@ def restore_good_movies_with_score_50():
     print("=== [POVRAT DOBRIH FILMOVA (popularity=50)] Provjera na TMDB-u i vraćanje pravih filmova ===", flush=True)
     headers = {
         "apikey": SUPABASE_SERVICE_KEY,
-        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
     }
 
     all_movies = []
