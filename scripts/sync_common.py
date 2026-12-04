@@ -726,7 +726,7 @@ def fetch_existing_catalog_state(media_type_filter=None, force_refresh=False):
             headers["Range"] = f"{offset}-{offset + page_size - 1}"
             query_url = (
                 f"{SUPABASE_URL}/rest/v1/catalog_items"
-                f"?select=id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,stream_url,episodes,archive_runtime,is_valid"
+                f"?select=id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,stream_url,archive_runtime,is_valid"
                 f"&is_valid=eq.false&order=id.asc"
             )
             try:
