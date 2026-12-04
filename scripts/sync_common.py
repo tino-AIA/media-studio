@@ -1265,6 +1265,7 @@ def clean_filename_to_title(filename, fallback_to_stem=False):
     clean = re.sub(r"\[[^\]]*\]", " ", name)
     clean = re.sub(r"\(\([^)]*\)\)", " ", clean)
     clean = VARIANT_TAG_RE.sub(" ", clean)
+    clean = re.sub(r"\s*[\(\[]\s*(?:[1-9]|copy|kopija)\s*[\)\]]\s*$", "", clean, flags=re.IGNORECASE)
     clean = re.sub(r"[._]+", " ", clean)
 
     if year:
