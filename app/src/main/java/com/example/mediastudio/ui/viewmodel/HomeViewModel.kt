@@ -1003,16 +1003,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val top10NoisePenaltyRegex = Regex(
+        "(?i)\b(fat\s+burner|fitness|workout|aerobics|yoga|diet\s+and|tv\s+burp|sing-?alongs?|" +
+            "sesame\s+street|fraggle\s+rock|thomas\s*&\s*friends|my\s+little\s+pony\s+live|" +
+            "tv\s+globinho|live!|the\s+world'?s\s+biggest|classic\s+collection|limited\s+gold|" +
+            "enchanted\s+tales|behind\s+the\s+scenes|making\s+of|documentary|special|episode|season)\b"
+    )
+
     private fun computeConcertPriorityScore(item: SupabaseCatalogItem): Double {
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl}".lowercase()
         val isNiche = isNonMainstreamRegionalItem(item)
-        var score = item.popularityScore + (item.rating * 250.0)
+        var score = item.popularityScore + (item.rating * 300.0)
 
-        if (item.tmdbId > 0) score += 2200.0
-        if (item.isFeatured) score += 1500.0
-        if (officialConcertMarkersRegex.containsMatchIn(blob)) score += 1800.0
-        if (iconicConcertArtists.any { blob.contains(it) }) score += 2500.0
-        if (isNiche) score -= 2800.0 else score += 1000.0
+        if (item.tmdbId > 0) score += 2400.0
+        if (item.isFeatured) score += 1600.0
+        if (officialConcertMarkersRegex.containsMatchIn(blob)) score += 2000.0
+        if (iconicConcertArtists.any { blob.contains(it) }) score += 2800.0
+        if (isNiche) score -= 3200.0 else score += 1200.0
 
         score += when (computeQualityTier(item)) {
             2 -> 900.0
@@ -1021,7 +1028,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (bootlegConcertPenaltyRegex.containsMatchIn(blob)) {
-            score -= 3500.0
+            score -= 4000.0
         }
 
         return score
@@ -1030,19 +1037,51 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private fun rankConcertItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
         if (items.size <= 1) return items
         val daySeed = System.currentTimeMillis() / 86_400_000L
-        return items
-            .map { item ->
-                val tmdbBonus = if (item.tmdbId > 0 && item.rating > 0.0) item.rating * 250.0 else 0.0
-                var h = (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor (daySeed * 2654435761L)
-                h = (h xor (h ushr 33)) * -49064778989728563L
-                val jitter = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) * 650.0
-                item to (computeConcertPriorityScore(item) + tmdbBonus + jitter)
+        val scored = items.map { item ->
+            val tmdbBonus = if (item.tmdbId > 0 && item.rating > 0.0) item.rating * 350.0 else 0.0
+            var h = (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor (daySeed * 2654435761L)
+            h = (h xor (h ushr 33)) * -49064778989728563L
+            val jitter = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) * 550.0
+            item to (computeConcertPriorityScore(item) + tmdbBonus + jitter)
+        }.sortedWith(
+            compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
+                .thenByDescending { it.first.rating }
+        ).map { it.first }
+
+        // Za Top 10 Koncerata osiguraj raznolikost po žanrovima (Rock/Metal, Pop, Klasika/Jazz)
+        val concertGenreBuckets = listOf("Rock i Metal", "Pop glazba", "Klasika i Jazz")
+        val picked = ArrayList<SupabaseCatalogItem>(scored.size)
+        val usedIds = HashSet<String>()
+
+        for (round in 0 until 4) {
+            for (gName in concertGenreBuckets) {
+                val candidate = scored.firstOrNull { item ->
+                    item.archiveId !in usedIds && item.genres.any { it.equals(gName, ignoreCase = true) }
+                }
+                if (candidate != null) {
+                    usedIds.add(candidate.archiveId)
+                    picked.add(candidate)
+                }
             }
-            .sortedWith(
-                compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
-                    .thenByDescending { it.first.rating }
-            )
-            .map { it.first }
+        }
+        for (item in scored) {
+            if (usedIds.add(item.archiveId)) {
+                picked.add(item)
+            }
+        }
+        return picked
+    }
+
+    private fun isTop10QualityCandidate(item: SupabaseCatalogItem): Boolean {
+        if (item.tmdbId <= 0 || item.rating < 6.4) return false
+        if (isNonMainstreamRegionalItem(item) && !isExYuItem(item) && !item.isFeatured) return false
+        if (top10NoisePenaltyRegex.containsMatchIn(item.title)) return false
+        // Za dugometražne filmove i animirane filmove isključi kratke video zapise (< 60 min) ako je trajanje poznato
+        if (item.mediaType == "movie") {
+            val runtime = if (item.tmdbRuntime > 0) item.tmdbRuntime else item.archiveRuntime
+            if (runtime in 1..59) return false
+        }
+        return true
     }
 
     private fun rankTop10Items(
@@ -1051,31 +1090,73 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     ): List<SupabaseCatalogItem> {
         if (items.isEmpty()) return emptyList()
         val daySeed = System.currentTimeMillis() / 86_400_000L
-        fun dailyJitter(item: SupabaseCatalogItem): Double {
+
+        fun dailyScore(item: SupabaseCatalogItem): Double {
             var h = (item.tmdbId.toLong() * 6364136223846793005L) xor
                 (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor
                 (daySeed * 2654435761L)
             h = (h xor (h ushr 33)) * -49064778989728563L
             h = (h xor (h ushr 33)) * -4265267296055464877L
             h = h xor (h ushr 33)
-            val unit = ((h ushr 11).toDouble() / (1L shl 53).toDouble())
-            return unit * 1.45
+            val unit = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) // 0.0 .. 1.0
+            val popBoost = (item.popularityScore.coerceIn(0.0, 2500.0) / 2500.0) * 1.15
+            val featuredBoost = if (item.isFeatured) 0.45 else 0.0
+            // Umjerena dnevna rotacija (0.65) unutar najboljih TMDB ocjena + popularnosti
+            return item.rating + popBoost + featuredBoost + (unit * 0.65)
         }
 
-        val tmdbPool = items.filter { it.tmdbId > 0 && it.rating >= minRating && !isNonMainstreamRegionalItem(it) }
+        val strictPool = items.filter { isTop10QualityCandidate(it) && it.rating >= minRating }
         val pool = when {
-            tmdbPool.size >= 10 -> tmdbPool
-            items.count { it.tmdbId > 0 && it.rating >= 6.0 } >= 10 -> items.filter { it.tmdbId > 0 && it.rating >= 6.0 }
+            strictPool.size >= 12 -> strictPool
+            items.count { isTop10QualityCandidate(it) } >= 10 -> items.filter { isTop10QualityCandidate(it) }
+            items.count { it.tmdbId > 0 && it.rating >= 6.0 && !top10NoisePenaltyRegex.containsMatchIn(it.title) } >= 10 ->
+                items.filter { it.tmdbId > 0 && it.rating >= 6.0 && !top10NoisePenaltyRegex.containsMatchIn(it.title) }
             else -> items.filter { it.rating > 0.0 }.ifEmpty { items }
         }
 
-        return pool
-            .map { it to (it.rating + dailyJitter(it)) }
+        val rankedAll = pool
+            .map { it to dailyScore(it) }
             .sortedWith(
                 compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
                     .thenByDescending { it.first.rating }
             )
             .map { it.first }
+
+        // Rasporedi po žanrovima (round-robin: iz svakog žanra po malo najboljih naslova za taj dan)
+        val genreGroups = LinkedHashMap<String, MutableList<SupabaseCatalogItem>>()
+        for (item in rankedAll) {
+            val primaryGenre = item.genres.firstOrNull { g ->
+                g.isNotBlank() &&
+                    !g.equals("Klasici i Najgledanije", ignoreCase = true) &&
+                    !g.equals("Vremeplov", ignoreCase = true) &&
+                    !g.startsWith("Top 10", ignoreCase = true)
+            } ?: "Ostalo"
+            genreGroups.getOrPut(primaryGenre) { ArrayList() }.add(item)
+        }
+
+        val result = ArrayList<SupabaseCatalogItem>(rankedAll.size)
+        val usedIds = HashSet<String>(rankedAll.size)
+        var addedInRound = true
+        while (addedInRound && result.size < 25) {
+            addedInRound = false
+            for ((_, groupList) in genreGroups) {
+                val nextItem = groupList.firstOrNull { it.archiveId !in usedIds }
+                if (nextItem != null) {
+                    usedIds.add(nextItem.archiveId)
+                    result.add(nextItem)
+                    addedInRound = true
+                    if (result.size >= 25) break
+                }
+            }
+        }
+
+        for (item in rankedAll) {
+            if (result.size >= 25) break
+            if (usedIds.add(item.archiveId)) {
+                result.add(item)
+            }
+        }
+        return result
     }
 
     private fun deduplicateCatalogItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
