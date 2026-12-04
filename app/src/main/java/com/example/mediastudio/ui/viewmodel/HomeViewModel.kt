@@ -320,6 +320,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "(?i)\\b(?:izbavitelj|povratak\\s+otpisanih|otpisani)\\b"
     )
 
+    private val christmasFamilyRegex = Regex(
+        "(?i)(?:\\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\\s+claus|djed\\s+mraz|djed\\s+božićnjak|grinch|sam\\s+u\\s+kući|home\\s+alone|polar\\s+express|polarni\\s+ekspres|jingle\\s+all\\s+the\\s+way|luda\\s+božićna\\s+zvona|miracle\\s+on\\s+34th|čudo\\s+u\\s+34|elf\\s*\\(|vilenjak\\s*\\(|a\\s+christmas\\s+carol|božićna\\s+priča|it'?s\\s+a\\s+wonderful\\s+life|divan\\s+život|the\\s+santa\\s+clause|scrooged|the\\s+holiday|ljubav\\s+i\\s+praznici|love\\s+actually|zapravo\\s+ljubav|white\\s+christmas|bijeli\\s+božić|holiday\\s+inn|klaus\\s*\\(|arthur\\s+christmas|muppet\\s+christmas|charlie\\s+brown\\s+christmas|rudolph\\s+the\\s+red|frosty\\s+the\\s+snowman|jack\\s+frost|deck\\s+the\\s+halls|four\\s+christmases|četiri\\s+božića|noelle|spirited|fred\\s+claus|krampus|national\\s+lampoon'?s\\s+christmas|najluđi\\s+božić)\\b)"
+    )
+
     private val exYuAnimatedStrictKeywords = listOf(
         "zagreb film", "profesor baltazar", "professor balthazar",
         "čudesna šuma", "cudesna suma", "čarobnjakov šešir", "carobnjakov sesir",
@@ -564,12 +568,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val individualMovieGenres = listOf(
+        // 1. red (6 kategorija)
         GenreOption("Sci-Fi klasici", "$movieBaseQuery AND subject:(sci-fi OR \"science fiction\")"),
         GenreOption("Akcija i avantura", "$movieBaseQuery AND subject:(action OR adventure)"),
         GenreOption("Triler i misterija", "$movieBaseQuery AND subject:(thriller OR mystery OR noir)"),
         GenreOption("Komedija", "$movieBaseQuery AND subject:comedy"),
-        GenreOption("Horor", "$movieBaseQuery AND subject:horror"),
+        GenreOption("Božićni", "$movieBaseQuery AND subject:(christmas OR holiday OR family)"),
         GenreOption("Drama", "$movieBaseQuery AND subject:drama"),
+        // 2. red (6 kategorija + 18+ kad je otključan)
         GenreOption("Krimi", "$movieBaseQuery AND subject:(crime OR gangster)"),
         GenreOption("Romantični", "$movieBaseQuery AND subject:romance"),
         GenreOption("Vestern", "$movieBaseQuery AND subject:western"),
@@ -580,6 +586,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             defaultSort = "downloads desc",
             isTimeMachineCategory = true
         ),
+        GenreOption("Horor", "$movieBaseQuery AND subject:horror"),
         GenreOption(
             title = "18+ / Erotski",
             query = "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(erotica OR porn OR \"adult film\" OR nsfw OR \"vintage porn\" OR sex) OR creator:(\"alpha france\" OR \"jess franco\" OR \"tinto brass\"))",
@@ -1762,6 +1769,21 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 rankCatalogItemsForDisplay(filteredByDecade)
             }
             genre.title == "Klasici i Najgledanije" -> rankCatalogItemsForDisplay(typedItems)
+            genre.title == "Božićni" -> rankCatalogItemsForDisplay(
+                (snap.liveActionMovies + snap.animatedMoviesAndShorts).filter { item ->
+                    val isHorror = item.genres.any { it.equals("Horor", ignoreCase = true) }
+                    val isShortCartoon = item.genres.any {
+                        it.equals("Klasični crtići", ignoreCase = true) ||
+                            it.equals("Disney kratki crtići", ignoreCase = true)
+                    }
+                    if (isHorror || isShortCartoon) {
+                        false
+                    } else {
+                        item.genres.any { it.equals("Božićni", ignoreCase = true) } ||
+                            christmasFamilyRegex.containsMatchIn("${item.title} ${item.archiveId} ${item.descriptionHr}")
+                    }
+                }
+            )
             genre.title == "Ex-Yu klasici" || genre.title == "Ex-Yu serije" -> typedItems.filter { isExYuItem(it) }.sortedWith(
                 compareByDescending<SupabaseCatalogItem> { it.popularityScore }
                     .thenByDescending { it.rating }
