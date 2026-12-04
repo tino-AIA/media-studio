@@ -249,7 +249,31 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val disneyPixarKeywords = listOf(
         "disney", "pixar", "walt disney", "mickey mouse", "donald duck", "goofy",
-        "pluto", "silly symphon", "toy story", "finding nemo", "lion king", "frozen", "aladdin"
+        "pluto", "silly symphon", "steamboat willie", "oswald", "chip 'n' dale", "chip and dale",
+        "toy story", "priča o igračkama", "finding nemo", "potraga za nemom",
+        "finding dory", "potraga za dorom", "lion king", "kralj lavova",
+        "frozen", "snježno kraljevstvo", "aladdin", "aladin",
+        "the incredibles", "incredibles", "izbavitelji",
+        "cars", "auti", "monsters, inc", "monsters inc", "monsters university",
+        "čudovišta iz ormara", "čudovišta sa sveučilišta",
+        "up (", "nebesa", "wall-e", "wall·e", "coco", "coco i velika tajna",
+        "soul", "duša", "luca", "turning red", "crvena panda",
+        "inside out", "izvrnuto obrnuto", "brave", "hrabra merida",
+        "a bug's life", "život buba", "ratatouille", "juhu-hu",
+        "onward", "naprijed", "lightyear", "elemental", "elementi",
+        "beauty and the beast", "ljepotica i zvijer", "little mermaid", "mala sirena",
+        "cinderella", "pepeljuga", "snow white", "snjeguljica",
+        "pinocchio", "pinokio", "dumbo", "bambi", "peter pan", "petar pan",
+        "jungle book", "knjiga o džungli", "101 dalmatians", "101 dalmatinac",
+        "aristocats", "mačke iz visokog društva", "robin hood",
+        "mulan", "tarzan", "hercules", "herkul", "pocahontas",
+        "hunchback of notre dame", "zvonar crkve notre dame",
+        "tangled", "vrlo zapetljana priča", "moana", "vaiana",
+        "zootopia", "zootropola", "encanto", "big hero 6", "ekipa za 6",
+        "wreck-it ralph", "krš i lom", "lilo & stitch", "lilo i stitch",
+        "treasure planet", "planet s blagom", "atlantis", "atlantida",
+        "emperor's new groove", "careva nova ćud", "kronk", "tigger",
+        "winnie the pooh", "medvjedić winnie", "mickey's", "miki, paško"
     )
 
     private val exYuGenreNames = setOf(
@@ -262,14 +286,47 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val exYuKeywords = listOf(
         "ex-yu", "ex yu", "zagreb film", "jadran film", "avala film", "centar film",
-        "sutjeska film", "bosna film", "vardar film", "croatia film", "domaci film",
-        "domaći film", "jugoslavija", "yugoslavia", "profesor baltazar", "professor balthazar",
-        "šegrt hlapić", "čudesna šuma", "čarobnjakov šešir", "surogat",
+        "sutjeska film", "bosna film", "vardar film", "viba film", "zeta film",
+        "kosovo film", "croatia film", "domaci film", "domaći film", "jugoslavija", "yugoslavia",
+        "profesor baltazar", "professor balthazar", "šegrt hlapić", "segrt hlapic",
+        "čudesna šuma", "cudesna suma", "čarobnjakov šešir", "carobnjakov sesir",
+        "dušan vukotić", "dusan vukotic", "surogat", "mali leteći medvjedići",
+        "cipelići", "inspektor maska",
         "ko to tamo peva", "maratonci", "balkanski špijun", "tko pjeva zlo ne misli",
-        "vlak u snijegu", "družba pere kvržice", "bitka na neretvi",
-        "valter brani sarajevo", "walter brani sarajevo",
-        "gosti iz galaksije", "izbavitelj", "gruntovčani", "malo misto", "velo misto",
-        "smogovci", "otpisani", "bolji život", "vruć vetar", "kamiondžije"
+        "vlak u snijegu", "družba pere kvržice", "bitka na neretvi", "sutjeska",
+        "valter brani sarajevo", "walter brani sarajevo", "kozara", "kapetan leši",
+        "gosti iz galaksije", "gruntovčani", "malo misto", "velo misto",
+        "smogovci", "bolji život", "vruć vetar", "kamiondžije",
+        "dom za vešanje", "underground", "podzemlje", "crna mačka, beli mačor",
+        "otac na službenom putu", "sjećaš li se dolly bell", "variola vera",
+        "lepa sela lepo gore", "rane (", "mi nismo anđeli", "bure baruta",
+        "sabirni centar", "nacionalna klasa", "varljivo leto", "davitelj protiv davitelja",
+        "specijalno vaspitanje", "majstori, majstori", "kuduz", "ničija zemlja",
+        "quo vadis, aida", "banović strahinja", "kiklop", "sokol ga nije volio",
+        "lisice (", "breza (", "h-8", "ne okreći se sine", "dečak iz vode",
+        "kad budem mrtav i beo", "skupljači perja", "w.r. misterije organizma",
+        "čovjek nije tica", "ljubavni slučaj", "tri (", "petrijin venac",
+        "miris poljskog cveća", "čudo neviđeno", "lepota poroka", "u ime naroda",
+        "žikina dinastija", "lude godine", "tesna koža", "hajde da se volimo",
+        "laf u srcu", "radovan iii", "radovan treći", "ujka vanja", "balkanska pravila",
+        "munje!", "kad porastem biću kengur", "mrtav 'ladan", "zona zamfirova",
+        "ivkova slava", "montevideo", "južni vetar", "parada (", "karaula",
+        "metastaze", "ljudožder vegetarijanac", "fine mrtve djevojke", "kako je počeo rat na mom otoku",
+        "maršal (", "šuma summarum", "svećenikova djeca", "osmi povjerenik",
+        "general (", "dnevnik diane budisavljević", "tereza37", "murina ("
+    )
+
+    private val exYuExactWordRegex = Regex(
+        "(?i)\b(?:izbavitelj|povratak\s+otpisanih|otpisani)\b"
+    )
+
+    private val exYuAnimatedStrictKeywords = listOf(
+        "zagreb film", "profesor baltazar", "professor balthazar",
+        "čudesna šuma", "cudesna suma", "čarobnjakov šešir", "carobnjakov sesir",
+        "šegrt hlapić", "segrt hlapic", "dušan vukotić", "dusan vukotic",
+        "surogat", "mali leteći medvjedići", "mali leteci medvjedici",
+        "cipelići", "cipelici", "inspektor maska", "borivoj dovniković",
+        "nedeljko dragić", "zlatko grgić"
     )
 
     private val iconicConcertArtists = listOf(
@@ -889,9 +946,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun isExYuItem(item: SupabaseCatalogItem): Boolean {
-        if (item.genres.any { it.lowercase() in exYuGenreNames }) return true
         val blob = "${item.title} ${item.archiveId}".lowercase()
-        return exYuKeywords.any { blob.contains(it) }
+        if (isAnimatedItem(item)) {
+            return exYuAnimatedStrictKeywords.any { blob.contains(it) }
+        }
+        if (item.genres.any { it.lowercase() in exYuGenreNames }) return true
+        return exYuKeywords.any { blob.contains(it) } || exYuExactWordRegex.containsMatchIn(blob)
+    }
+
+    private fun isExYuAnimatedItem(item: SupabaseCatalogItem): Boolean {
+        val blob = "${item.title} ${item.archiveId}".lowercase()
+        return exYuAnimatedStrictKeywords.any { blob.contains(it) }
     }
 
     private fun computeQualityTier(item: SupabaseCatalogItem): Int {
@@ -1133,7 +1198,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 genre.title == "Ex-Yu klasici" -> {
                     val exYuMovies = liveActionMovies
-                        .filter { isExYuItem(it) && it.archiveId !in usedMovieIdsOnHome }
+                        .filter { isExYuItem(it) }
                         .sortedWith(
                             compareByDescending<SupabaseCatalogItem> { it.rating }
                                 .thenByDescending { it.popularityScore }
@@ -1194,7 +1259,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (shorts.isNotEmpty()) genre to shorts else null
                 }
                 "Ex-Yu crtići" -> {
-                    val exYuAnim = (animatedMoviesAndShorts + animatedSeries).filter { isExYuItem(it) }
+                    val exYuAnim = (animatedMoviesAndShorts + animatedSeries).filter { isExYuAnimatedItem(it) }
                         .sortedWith(
                             compareByDescending<SupabaseCatalogItem> { it.rating }
                                 .thenByDescending { it.popularityScore }
@@ -1660,7 +1725,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 "Klasični crtići" -> shortCartoons.sortedWith(
                     compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                 )
-                "Ex-Yu crtići" -> (animMovies + animSeries).filter { isExYuItem(it) }.sortedWith(
+                "Ex-Yu crtići" -> (animMovies + animSeries).filter { isExYuAnimatedItem(it) }.sortedWith(
                     compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                 )
                 "Animirane serije" -> rankCatalogItemsForDisplay(animSeries)
