@@ -249,7 +249,79 @@ def repair_disabled_movies():
                 )
                 break
 
-    print(f"=== [REPAIR MINER] Gotovo! Vraćeno {restored}/{len(missing_tmdb_ids)} filmova u čistoj originalnoj verziji. ===", flush=True)
+    # Korak 3: Vrati sve deaktivirane Ex-Yu filmove, Ex-Yu crtiće (Čudesna šuma, Baltazar...) i Disney kratke crtiće
+    r_all = requests.get(
+        f"{SUPABASE_URL}/rest/v1/catalog_items",
+        params={
+            "select": "id,archive_id,tmdb_id,title,genres,release_year,stream_url,popularity_score,is_valid,archive_runtime",
+            "media_type": "eq.movie",
+            "is_valid": "eq.false",
+            "limit": 50000,
+        },
+        headers={
+            "apikey": SUPABASE_SERVICE_KEY,
+            "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        },
+        timeout=30,
+    )
+    disabled_rows = r_all.json() or []
+    exyu_or_short_restored = 0
+    disney_kw = ("disney", "mickey", "donald", "goofy", "pluto", "silly symphon", "steamboat willie", "oswald", "chip", "scrooge")
+    exyu_kw = (
+        "zagreb film", "jadran film", "avala film", "centar film", "sutjeska film",
+        "bosna film", "vardar film", "viba film", "croatia film", "jugoslavija", "yugoslavia",
+        "baltazar", "balthazar", "šegrt hlapić", "segrt hlapic", "čudesna šuma", "cudesna suma",
+        "čarobnjakov šešir", "carobnjakov sesir", "surogat", "ko to tamo peva", "maratonci",
+        "balkanski špijun", "tko pjeva zlo ne misli", "vlak u snijegu", "družba pere kvržice",
+        "bitka na neretvi", "valter brani sarajevo", "kozara", "kapetan leši", "gosti iz galaksije",
+        "izbavitelj", "dom za vešanje", "underground", "crna mačka", "otac na službenom putu",
+        "sjećaš li se dolly bell", "variola vera", "lepa sela", "mi nismo anđeli", "bure baruta",
+        "sabirni centar", "nacionalna klasa", "varljivo leto", "davitelj", "specijalno vaspitanje",
+        "kuduz", "ničija zemlja", "quo vadis", "banović strahinja", "kiklop", "sokol ga nije volio",
+        "skupljači perja", "žikina dinastija", "tesna koža", "montevideo", "južni vetar", "metastaze"
+    )
+    for dr in disabled_rows:
+        s_url = str(dr.get("stream_url") or "").strip()
+        aid = str(dr.get("archive_id") or "").strip()
+        title = str(dr.get("title") or "").strip()
+        if not s_url.startswith("http") or not aid or aid.startswith(("checkpoint:", "series_seed:", "tv_queue:")):
+            continue
+        blob = f"{title} {aid}".lower()
+        genres_list = list(dr.get("genres") or [])
+        genres_low = " ".join(genres_list).lower()
+
+        is_disney_short = ("disney kratki" in genres_low) or (
+            any(k in blob for k in disney_kw) and 0 < int(dr.get("archive_runtime") or 0) <= 35
+        )
+        is_exyu = ("ex-yu" in genres_low) or any(k in blob for k in exyu_kw)
+
+        if not (is_disney_short or is_exyu):
+            continue
+        if not verify_stream_url_playable(s_url):
+            continue
+
+        if is_disney_short:
+            new_genres = ["Animirani klasici", "Klasični crtići", "Disney kratki crtići"]
+        elif any(k in blob for k in ("baltazar", "balthazar", "čudesna šuma", "cudesna suma", "čarobnjakov šešir", "carobnjakov sesir", "šegrt hlapić", "segrt hlapic", "surogat", "zagreb film")):
+            new_genres = ["Animirani klasici", "Ex-Yu crtići", "Klasični crtići"]
+        else:
+            new_genres = genres_list if genres_list else ["Ex-Yu filmovi", "Drama"]
+            if "Ex-Yu filmovi" not in new_genres:
+                new_genres = ["Ex-Yu filmovi"] + new_genres[:2]
+
+        supabase_patch_row(
+            "catalog_items",
+            dr["id"],
+            {
+                "is_valid": True,
+                "genres": new_genres,
+                "popularity_score": max(3000.0, float(dr.get("popularity_score") or 0.0)),
+            },
+        )
+        exyu_or_short_restored += 1
+        print(f"  ↻ [EX-YU / DISNEY SHORT VRAĆEN] {title} [{aid}] -> {new_genres}", flush=True)
+
+    print(f"=== [REPAIR MINER] Gotovo! Vraćeno {restored}/{len(missing_tmdb_ids)} filmova + {exyu_or_short_restored} Ex-Yu / Disney kratkih crtića. ===", flush=True)
 
 
 if __name__ == "__main__":
