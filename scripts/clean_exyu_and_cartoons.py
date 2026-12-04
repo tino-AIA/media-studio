@@ -50,7 +50,7 @@ def clean_exyu_and_cartoons_in_db():
     print("=== [EX-YU ČIŠĆENJE v2] Vraćanje svih pravih Ex-Yu filmova i dugometražnih crtića ===", flush=True)
     headers = {
         "apikey": SUPABASE_SERVICE_KEY,
-        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
     }
     offset = 0
     page_size = 1000
