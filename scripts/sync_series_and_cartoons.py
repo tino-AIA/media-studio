@@ -1025,13 +1025,13 @@ def aggregate_series_from_archive(
     return sorted_episodes
 
 
-def series_has_foreign_dub_episodes(row):
+def series_has_foreign_dub_episodes(row, orig_lang="en"):
     urls_to_check = [row.get("stream_url") or ""]
     for ep in (row.get("episodes") or [])[:12]:
         if isinstance(ep, dict) and ep.get("url"):
             urls_to_check.append(ep["url"])
     for u in urls_to_check:
-        if u and is_foreign_dub_without_english({}, u, u, orig_lang="en"):
+        if u and is_foreign_dub_without_english({}, u, u, orig_lang=orig_lang):
             return True
     return False
 
@@ -1175,7 +1175,11 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
         if tmdb_id <= 0:
             return None
 
-        has_dub = series_has_foreign_dub_episodes(row)
+        tv_basic = direct_json_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
+        if not tv_basic:
+            return None
+        tv_orig_lang = str(tv_basic.get("original_language") or "en").lower()
+        has_dub = series_has_foreign_dub_episodes(row, orig_lang=tv_orig_lang)
         raw_eps = row.get("episodes") or []
         existing_map = {}
         season_counts = {}
@@ -1192,10 +1196,6 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                     season_counts[s] = season_counts.get(s, 0) + 1
                     if str(ep.get("url") or "").lower().split("?")[0].endswith(".mkv") and not ep.get("fallback_url"):
                         missing_mp4_fallback = True
-
-        tv_basic = direct_json_get(f"{TMDB_BASE}/tv/{tmdb_id}", {"api_key": TMDB_API_KEY, "language": "en-US"})
-        if not tv_basic:
-            return None
 
         orig_name = tv_basic.get("original_name") or tv_basic.get("name") or row.get("title") or ""
         first_year = extract_year_from_text(tv_basic.get("first_air_date") or "") or int(row.get("release_year") or 0)
