@@ -1409,12 +1409,66 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
             seen_short_titles.add(norm_s)
 
         videos, arch_md = get_archive_item_details(ident, min_size_mb=4, allow_mkv=True)
-        if not videos or len(videos) > 4:
+        if not videos:
+            return
+        blob_check = f"{ident} {raw_title} {clean_t}".lower()
+        is_ex_yu_item = is_ex_yu_q or is_ex_yu_content("", None, blob_check)
+
+        # Ako je u paketu više kratkometražnih epizoda (npr. Profesor Baltazar, Mali leteći medvjedići, Cipelići, Looney Tunes kolekcije), spremi kao Animiranu seriju!
+        unique_vid_stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
+        if len(unique_vid_stems) >= 3:
+            mp4_vids = [v for v in videos if (v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
+            ep_pool = mp4_vids if len(mp4_vids) >= 3 else videos
+            ep_pool = sorted(ep_pool, key=lambda x: natural_sort_key(x.get("filename") or ""))[:120]
+            episodes_list = []
+            for idx_ep, vf in enumerate(ep_pool, start=1):
+                ep_fn = os.path.basename(vf.get("filename") or "")
+                ep_clean, _ = clean_filename_to_title(ep_fn, fallback_to_stem=True)
+                episodes_list.append({
+                    "season": 1,
+                    "episode": idx_ep,
+                    "title": (ep_clean or f"Epizoda {idx_ep}")[:120],
+                    "url": vf["stream_url"],
+                    "duration": format_duration_text(vf.get("duration_mins") or 0),
+                })
+            if len(episodes_list) >= 3 and verify_stream_url_playable(episodes_list[0]["url"]):
+                desc = doc.get("description") or ""
+                if isinstance(desc, list):
+                    desc = " ".join(str(x) for x in desc)
+                hr_desc = ensure_croatian_overview(str(desc)[:800])
+                safe_pop = max(3500.0 if is_ex_yu_item else 2600.0, float(doc.get("downloads") or 0))
+                supabase_upsert(
+                    "catalog_items",
+                    [{
+                        "archive_id": ident,
+                        "tmdb_id": 0,
+                        "title": clean_t,
+                        "media_type": "series",
+                        "genres": ["Animirane serije"],
+                        "release_year": parsed_y,
+                        "rating": 7.8 if is_ex_yu_item else 7.2,
+                        "popularity_score": safe_pop,
+                        "description_hr": hr_desc,
+                        "poster_url": f"https://archive.org/services/img/{ident}",
+                        "stream_url": episodes_list[0]["url"],
+                        "episodes": episodes_list,
+                        "is_featured": False,
+                        "is_valid": True,
+                        "tmdb_runtime": 0,
+                        "archive_runtime": 0,
+                    }],
+                    "archive_id",
+                )
+                with mem_lock:
+                    existing_archive_ids.add(ident)
+                    added_counter[0] += 1
+                print(f"  + [ANIMIRANA SERIJA | {len(episodes_list)} ep.] {clean_t} [{ident}]", flush=True)
+            return
+
+        if len(videos) > 4:
             return
         best = pick_best_video_file(videos)
         mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"]) if best["filename"].lower().endswith(".mkv") else None
-        blob_check = f"{ident} {raw_title} {clean_t}".lower()
-        is_ex_yu_item = is_ex_yu_q or is_ex_yu_content("", None, blob_check)
 
         if not is_ex_yu_item and is_foreign_dub_without_english(arch_md, ident, best["filename"], orig_lang="en"):
             return
@@ -1433,8 +1487,9 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
         hr_desc = ensure_croatian_overview(str(desc)[:800])
 
         is_disney_item = is_disney_q or any(tok in blob_check for tok in disney_tokens)
+        is_feature_len_anim = dur >= 55
         genres = (
-            ["Animirani klasici", "Ex-Yu crtići", "Klasični crtići"]
+            (["Animirani klasici", "Ex-Yu crtići"] if is_feature_len_anim else ["Animirani klasici", "Klasični crtići"])
             if is_ex_yu_item
             else (
                 ["Animirani klasici", "Klasični crtići", "Disney kratki crtići"]
