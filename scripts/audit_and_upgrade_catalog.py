@@ -11,7 +11,7 @@ from urllib.parse import unquote
 import requests
 import requests.api
 
-socket.setdefaulttimeout(15)
+socket.setdefaulttimeout(20)
 
 _ORIG_SESSION_REQUEST = requests.Session.request
 _ORIG_API_REQUEST = requests.api.request
@@ -22,8 +22,8 @@ def _enforced_timeout_request(self, method, url, *args, **kwargs):
         kwargs["timeout"] = (5, 25)
         return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 5):
-        kwargs["timeout"] = (2.5, 4)
+    if t is None or (isinstance(t, (int, float)) and t > 12):
+        kwargs["timeout"] = (5, 12)
     return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
 
 
@@ -32,8 +32,8 @@ def _enforced_api_request(method, url, **kwargs):
         kwargs["timeout"] = (5, 25)
         return _ORIG_API_REQUEST(method, url, **kwargs)
     t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 5):
-        kwargs["timeout"] = (2.5, 4)
+    if t is None or (isinstance(t, (int, float)) and t > 12):
+        kwargs["timeout"] = (5, 12)
     return _ORIG_API_REQUEST(method, url, **kwargs)
 
 
@@ -78,7 +78,7 @@ mem_lock = threading.RLock()
 
 def _create_fresh_http_session():
     sess = requests.Session()
-    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=0)
+    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=1)
     sess.mount("https://", adp)
     sess.mount("http://", adp)
     if hasattr(sc, "session"):
@@ -90,6 +90,7 @@ _HTTP_SESSION = _create_fresh_http_session()
 
 MAX_AUDIT_DURATION_SECONDS = 48 * 60
 BATCH_MOVIES_PER_RUN = 2500
+MAX_COPIES_PER_MOVIE = 3
 CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v3"
 
 
@@ -211,7 +212,7 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
                     "page": 1,
                     "output": "json",
                 },
-                timeout=(3, 5),
+                timeout=(5, 10),
             )
             docs = ((r.json() or {}).get("response") or {}).get("docs") or [] if r.status_code == 200 else []
         except Exception:
@@ -254,7 +255,7 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
-    print("=== [CATALOG AUDIT & UPGRADE v3] Filtriranje Hollywood/EU/Ex-Yu, žanrova, audija i ranga ===", flush=True)
+    print("=== [CATALOG AUDIT & UPGRADE v3.1] Top 3 kopije po filmu, žanrovi, audio i zaštita od timeouta ===", flush=True)
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     ratings_map = fetch_movie_ratings_map()
@@ -280,7 +281,10 @@ def audit_and_upgrade_catalog():
     )
 
     def has_priority_issue(m):
-        for r in by_tmdb[m]:
+        rows = by_tmdb[m]
+        if len(rows) > MAX_COPIES_PER_MOVIE:
+            return True
+        for r in rows:
             gs = set(r.get("genres") or [])
             if any(str(g).lower() in ("18+ soft", "18+ hard", "18+") for g in gs):
                 return False
@@ -326,6 +330,7 @@ def audit_and_upgrade_catalog():
         "non_mainstream_blocked": 0,
         "multi_audio_found": 0,
         "dub_removed": 0,
+        "excess_trimmed": 0,
         "upgraded_replaced": 0,
         "translated_hr": 0,
     }
@@ -337,7 +342,6 @@ def audit_and_upgrade_catalog():
         if not rows:
             return True
 
-        # Zaštiti isključivo 18+ katalog (featured, Disney/Pixar i Vremeplov također prolaze provjeru audio trake!)
         is_protected_row = any(
             any(
                 str(g).lower() in ("18+ soft", "18+ hard", "18+")
@@ -355,20 +359,11 @@ def audit_and_upgrade_catalog():
         if details.get("adult"):
             return True
 
-        # Blokiraj sve što nije Hollywood (US/CA/AU/NZ), UK, IT, DE, ES, FR, Ex-Yu ili all-time blockbuster
-        # (author_movies tablica ostaje potpuno netaknuta)
         if not is_allowed_mainstream_production(details):
             for r in rows:
                 supabase_patch_row("catalog_items", r["id"], {"is_valid": False})
             with mem_lock:
                 stats["non_mainstream_blocked"] += len(rows)
-                if stats["non_mainstream_blocked"] <= 60 or stats["non_mainstream_blocked"] % 50 == 0:
-                    print(
-                        f"  - [BLOKIRAN NE-MAINSTREAM | lang={details.get('original_language')} | "
-                        f"zemlje={details.get('countries')} | glasovi={details.get('vote_count')}] "
-                        f"{details.get('hr_title')} ({rows[0].get('release_year')})",
-                        flush=True,
-                    )
             return True
 
         orig_lang = (details.get("original_language") or "").lower()
@@ -426,8 +421,8 @@ def audit_and_upgrade_catalog():
                     is_bad_dub = True
 
             videos, arch_md = get_archive_item_details(base_ident, min_size_mb=100, allow_mkv=True)
-            if not is_bad_dub:
-                if is_foreign_dub_without_english(arch_md or {}, base_ident, s_url, orig_lang):
+            if not is_bad_dub and arch_md:
+                if is_foreign_dub_without_english(arch_md, base_ident, s_url, orig_lang):
                     is_bad_dub = True
 
             if is_bad_dub:
@@ -441,7 +436,7 @@ def audit_and_upgrade_catalog():
                 continue
 
             matched_v = None
-            for v in videos:
+            for v in (videos or []):
                 if v.get("stream_url") == s_url or os.path.basename(v.get("filename") or "") == fn_from_url:
                     matched_v = v
                     break
@@ -521,10 +516,17 @@ def audit_and_upgrade_catalog():
                         stats["ratings_fixed"] += 1
                     if title_updated or desc_updated:
                         stats["translated_hr"] += 1
-                if title_updated or desc_updated:
-                    print(f"  🌐 [HR PRIJEVOD] {old_title} -> {hr_title} ({rel_year})", flush=True)
 
-            valid_scored.append((q_score, h, arch_id))
+            valid_scored.append((q_score, h, sz, r["id"], arch_id))
+
+        # Pravilo: zadrži isključivo top 3 najbolje verzije po filmu
+        if len(valid_scored) > MAX_COPIES_PER_MOVIE:
+            valid_scored.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+            for _, _, _, extra_row_id, extra_aid in valid_scored[MAX_COPIES_PER_MOVIE:]:
+                supabase_patch_row("catalog_items", extra_row_id, {"is_valid": False})
+                with mem_lock:
+                    stats["excess_trimmed"] += 1
+            valid_scored = valid_scored[:MAX_COPIES_PER_MOVIE]
 
         if not valid_scored or (len(valid_scored) == 1 and needs_upgrade):
             with mem_lock:
@@ -586,7 +588,7 @@ def audit_and_upgrade_catalog():
             chunk = batch_mids[start_i:start_i + 16]
             fut_map = {pool.submit(audit_single_movie, m): m for m in chunk}
             try:
-                for fut in as_completed(fut_map, timeout=min(35, max(2.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(fut_map, timeout=min(45, max(2.0, deadline_ts - time.monotonic()))):
                     m_done = fut_map[fut]
                     try:
                         if fut.result(timeout=1):
@@ -601,8 +603,8 @@ def audit_and_upgrade_catalog():
                 save_audit_checkpoint(audited_ids)
                 print(
                     f"  ... Revidirano ukupno {len(audited_ids)}/{len(by_tmdb)} | "
-                    f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']}, "
-                    f"korigirane ocjene: {stats['ratings_fixed']}, prerangirano: {stats['reranked']}...",
+                    f"Blokirano: {stats['non_mainstream_blocked']}, višak (>3) uklonjeno: {stats['excess_trimmed']}, "
+                    f"prerangirano: {stats['reranked']}...",
                     flush=True,
                 )
     finally:
@@ -611,12 +613,13 @@ def audit_and_upgrade_catalog():
     save_audit_checkpoint(audited_ids)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v3] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v3.1] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
+        f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
         f"Korigirano ocjena: {stats['ratings_fixed']} | Prevedeno na HR: {stats['translated_hr']} | "
-        f"Prerangirano verzija: {stats['reranked']} | Multi-Audio potvrđeno: {stats['multi_audio_found']} | "
-        f"Uklonjeno sinkronizacija: {stats['dub_removed']} | Nadograđeno/zamijenjeno: {stats['upgraded_replaced']}. ===",
+        f"Prerangirano: {stats['reranked']} | Multi-Audio: {stats['multi_audio_found']} | "
+        f"Sinkronizacije: {stats['dub_removed']} | Nadograđeno: {stats['upgraded_replaced']}. ===",
         flush=True,
     )
 
