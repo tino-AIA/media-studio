@@ -1007,19 +1007,36 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "(?i)\\b(fat\\s+burner|fitness|workout|aerobics|yoga|diet\\s+and|tv\\s+burp|sing-?alongs?|" +
             "sesame\\s+street|fraggle\\s+rock|thomas\\s*&\\s*friends|my\\s+little\\s+pony\\s+live|" +
             "tv\\s+globinho|live!|the\\s+world'?s\\s+biggest|classic\\s+collection|limited\\s+gold|" +
-            "enchanted\\s+tales|behind\\s+the\\s+scenes|making\\s+of|documentary|special|episode|season)\\b"
+            "enchanted\\s+tales|behind\\s+the\\s+scenes|making\\s+of|documentary|special|episode|season|lemonade)\\b"
     )
+
+    private val allowedTop10RegionRegex = Regex(
+        "(?i)\\b(hollywood|warner|universal|paramount|columbia|sony|20th\\s+century|disney|pixar|mgm|" +
+            "lionsgate|new\\s+line|miramax|a24|dreamworks|bbc|itv|hbo|canal\\+|gaumont|pathe|" +
+            "studio\\s+canal|tf1|zdf|ard|rai|cinecitta|medusa|atresmedia|rtve|telecinco|uk|usa|" +
+            "american|british|french|italian|german|spanish|croatian|serbian|bosnian|slovenian|yugoslav)\\b"
+    )
+
+    private fun isMainstreamWesternOrExYuTop10(item: SupabaseCatalogItem): Boolean {
+        if (isExYuItem(item)) return true
+        val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
+        if (nonMainstreamRegionalRegex.containsMatchIn(blob)) return false
+        if (blockedRegionalWordRegex.containsMatchIn(blob.lowercase())) return false
+        if (allowedTop10RegionRegex.containsMatchIn(blob)) return true
+        // Za naslove bez eksplicitne oznake studija/jezika u metapodacima dopusti samo ako imaju čisti latinični naslov i TMDB ocjenu >= 7.0
+        return item.tmdbId > 0 && item.rating >= 7.0 && !NON_LATIN_TITLE_RE.containsMatchIn(item.title)
+    }
 
     private fun computeConcertPriorityScore(item: SupabaseCatalogItem): Double {
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl}".lowercase()
-        val isNiche = isNonMainstreamRegionalItem(item)
-        var score = item.popularityScore + (item.rating * 300.0)
+        val isAllowed = isMainstreamWesternOrExYuTop10(item)
+        var score = item.popularityScore + (item.rating * 350.0)
 
-        if (item.tmdbId > 0) score += 2400.0
+        if (item.tmdbId > 0) score += 2600.0
         if (item.isFeatured) score += 1600.0
         if (officialConcertMarkersRegex.containsMatchIn(blob)) score += 2000.0
-        if (iconicConcertArtists.any { blob.contains(it) }) score += 2800.0
-        if (isNiche) score -= 3200.0 else score += 1200.0
+        if (iconicConcertArtists.any { blob.contains(it) }) score += 3000.0
+        if (!isAllowed) score -= 5000.0 else score += 1500.0
 
         score += when (computeQualityTier(item)) {
             2 -> 900.0
@@ -1028,7 +1045,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (bootlegConcertPenaltyRegex.containsMatchIn(blob)) {
-            score -= 4000.0
+            score -= 4500.0
         }
 
         return score
@@ -1037,18 +1054,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private fun rankConcertItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
         if (items.size <= 1) return items
         val daySeed = System.currentTimeMillis() / 86_400_000L
-        val scored = items.map { item ->
-            val tmdbBonus = if (item.tmdbId > 0 && item.rating > 0.0) item.rating * 350.0 else 0.0
+        val filtered = items.filter { isMainstreamWesternOrExYuTop10(it) }.ifEmpty { items }
+        val scored = filtered.map { item ->
+            val tmdbBonus = if (item.tmdbId > 0 && item.rating > 0.0) item.rating * 400.0 else 0.0
             var h = (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor (daySeed * 2654435761L)
             h = (h xor (h ushr 33)) * -49064778989728563L
-            val jitter = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) * 550.0
+            val jitter = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) * 450.0
             item to (computeConcertPriorityScore(item) + tmdbBonus + jitter)
         }.sortedWith(
             compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
                 .thenByDescending { it.first.rating }
         ).map { it.first }
 
-        // Za Top 10 Koncerata osiguraj raznolikost po žanrovima (Rock/Metal, Pop, Klasika/Jazz)
         val concertGenreBuckets = listOf("Rock i Metal", "Pop glazba", "Klasika i Jazz")
         val picked = ArrayList<SupabaseCatalogItem>(scored.size)
         val usedIds = HashSet<String>()
@@ -1073,20 +1090,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun isTop10QualityCandidate(item: SupabaseCatalogItem): Boolean {
-        if (item.tmdbId <= 0 || item.rating < 6.4) return false
-        if (isNonMainstreamRegionalItem(item) && !isExYuItem(item) && !item.isFeatured) return false
+        if (item.tmdbId <= 0 || item.rating < 6.8) return false
+        if (!isMainstreamWesternOrExYuTop10(item)) return false
         if (top10NoisePenaltyRegex.containsMatchIn(item.title)) return false
-        // Za dugometražne filmove i animirane filmove isključi kratke video zapise (< 60 min) ako je trajanje poznato
         if (item.mediaType == "movie") {
             val runtime = if (item.tmdbRuntime > 0) item.tmdbRuntime else item.archiveRuntime
-            if (runtime in 1..59) return false
+            if (runtime in 1..64) return false
         }
         return true
     }
 
     private fun rankTop10Items(
         items: List<SupabaseCatalogItem>,
-        minRating: Double = 6.8
+        minRating: Double = 7.0
     ): List<SupabaseCatalogItem> {
         if (items.isEmpty()) return emptyList()
         val daySeed = System.currentTimeMillis() / 86_400_000L
@@ -1099,19 +1115,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             h = (h xor (h ushr 33)) * -4265267296055464877L
             h = h xor (h ushr 33)
             val unit = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) // 0.0 .. 1.0
-            val popBoost = (item.popularityScore.coerceIn(0.0, 2500.0) / 2500.0) * 1.15
-            val featuredBoost = if (item.isFeatured) 0.45 else 0.0
-            // Umjerena dnevna rotacija (0.65) unutar najboljih TMDB ocjena + popularnosti
-            return item.rating + popBoost + featuredBoost + (unit * 0.65)
+            val popBoost = (item.popularityScore.coerceIn(0.0, 3000.0) / 3000.0) * 1.10
+            val featuredBoost = if (item.isFeatured) 0.40 else 0.0
+            // Primarno visoka TMDB ocjena + popularnost, uz svakodnevnu rotaciju (0.55) među najboljima
+            return item.rating + popBoost + featuredBoost + (unit * 0.55)
         }
 
         val strictPool = items.filter { isTop10QualityCandidate(it) && it.rating >= minRating }
         val pool = when {
-            strictPool.size >= 12 -> strictPool
+            strictPool.size >= 10 -> strictPool
             items.count { isTop10QualityCandidate(it) } >= 10 -> items.filter { isTop10QualityCandidate(it) }
-            items.count { it.tmdbId > 0 && it.rating >= 6.0 && !top10NoisePenaltyRegex.containsMatchIn(it.title) } >= 10 ->
-                items.filter { it.tmdbId > 0 && it.rating >= 6.0 && !top10NoisePenaltyRegex.containsMatchIn(it.title) }
-            else -> items.filter { it.rating > 0.0 }.ifEmpty { items }
+            items.count { item ->
+                item.tmdbId > 0 && item.rating >= 6.5 && isMainstreamWesternOrExYuTop10(item) && !top10NoisePenaltyRegex.containsMatchIn(item.title)
+            } >= 10 -> items.filter { item ->
+                item.tmdbId > 0 && item.rating >= 6.5 && isMainstreamWesternOrExYuTop10(item) && !top10NoisePenaltyRegex.containsMatchIn(item.title)
+            }
+            else -> items.filter { it.tmdbId > 0 && isMainstreamWesternOrExYuTop10(it) && it.rating > 0.0 }
+                .ifEmpty { items.filter { isMainstreamWesternOrExYuTop10(it) } }
         }
 
         val rankedAll = pool
@@ -1122,7 +1142,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             )
             .map { it.first }
 
-        // Rasporedi po žanrovima (round-robin: iz svakog žanra po malo najboljih naslova za taj dan)
+        // Rasporedi po žanrovima (round-robin: iz svakog žanra po malo najboljih TMDB naslova za taj dan)
         val genreGroups = LinkedHashMap<String, MutableList<SupabaseCatalogItem>>()
         for (item in rankedAll) {
             val primaryGenre = item.genres.firstOrNull { g ->
