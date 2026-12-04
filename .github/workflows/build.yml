@@ -47,6 +47,10 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          MIRROR_URL: ${{ secrets.MIRROR_URL }}
+          MIRROR_API_KEY: ${{ secrets.MIRROR_API_KEY }}
         run: gradle assembleDebug --no-daemon --max-workers=2
 
       - name: Prepare APK artifact
