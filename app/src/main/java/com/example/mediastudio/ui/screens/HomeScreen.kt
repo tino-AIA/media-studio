@@ -114,6 +114,7 @@ fun HomeScreen(
     val concertsTabFR = remember { FocusRequester() }
     val favoritesTabFR = remember { FocusRequester() }
     val firstGenreChipFR = remember { FocusRequester() }
+    val secondRowFirstGenreChipFR = remember { FocusRequester() }
     val heroPlayFocusRequester = remember { FocusRequester() }
     val heroDetailsFocusRequester = remember { FocusRequester() }
     val firstRowFocusRequester = remember { FocusRequester() }
@@ -542,29 +543,94 @@ fun HomeScreen(
                         }
 
                         if (quickMovieGenres.isNotEmpty()) {
-                            Row(
+                            val row1Genres = quickMovieGenres.take(6)
+                            val row2Genres = quickMovieGenres.drop(6)
+                            val row1FocusRequesters = remember(row1Genres.size) { List(row1Genres.size) { FocusRequester() } }
+                            val row2FocusRequesters = remember(row2Genres.size) { List(row2Genres.size) { FocusRequester() } }
+                            val downFromGenresTarget = if (currentHeroMovie != null) heroPlayFocusRequester else FocusRequester.Default
+
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 2.dp)
                                     .focusGroup(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                quickMovieGenres.forEachIndexed { idx, genre ->
-                                    val chipShortTitle = shortGenreChipTitle(genre.title)
-                                    val chipWeight = if (genre.isAdultCategory) 0.72f else 1f
-                                    GenreQuickChip(
-                                        title = chipShortTitle,
-                                        isAdult = genre.isAdultCategory,
-                                        modifier = Modifier
-                                            .weight(chipWeight)
-                                            .then(if (idx == 0) Modifier.focusRequester(firstGenreChipFR) else Modifier)
-                                            .focusProperties {
-                                            up = activeTabFR
-                                            if (idx == 0) left = FocusRequester.Cancel
-                                            if (idx == quickMovieGenres.lastIndex) right = FocusRequester.Cancel
-                                        },
-                                        onClick = { onGenreSelect(genre) }
-                                    )
+                                // 1. red: Sci-Fi, Akcija, Triler, Komedija, Božićni, Drama
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    row1Genres.forEachIndexed { idx, genre ->
+                                        val chipShortTitle = shortGenreChipTitle(genre.title)
+                                        val chipFR = row1FocusRequesters[idx]
+                                        val downTarget = row2FocusRequesters.getOrNull(idx)
+                                            ?: row2FocusRequesters.lastOrNull()
+                                            ?: downFromGenresTarget
+                                        GenreQuickChip(
+                                            title = chipShortTitle,
+                                            isAdult = genre.isAdultCategory,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .focusRequester(if (idx == 0) firstGenreChipFR else chipFR)
+                                                .focusProperties {
+                                                    up = activeTabFR
+                                                    down = downTarget
+                                                    left = if (idx == 0) FocusRequester.Cancel else row1FocusRequesters[idx - 1]
+                                                    right = if (idx < row1FocusRequesters.lastIndex) {
+                                                        row1FocusRequesters[idx + 1]
+                                                    } else if (row2FocusRequesters.isNotEmpty()) {
+                                                        secondRowFirstGenreChipFR
+                                                    } else {
+                                                        FocusRequester.Cancel
+                                                    }
+                                                },
+                                            onClick = { onGenreSelect(genre) }
+                                        )
+                                    }
+                                }
+
+                                // 2. red: Krimi, Romantični, Vestern, Ratni, Vremeplov, Horor (+ 18+ kad je uključen)
+                                if (row2Genres.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        row2Genres.forEachIndexed { idx, genre ->
+                                            val chipShortTitle = shortGenreChipTitle(genre.title)
+                                            val chipWeight = if (genre.isAdultCategory) 0.75f else 1f
+                                            val chipFR = if (idx == 0) secondRowFirstGenreChipFR else row2FocusRequesters[idx]
+                                            val upTarget = if (idx == 0 && row1FocusRequesters.isNotEmpty()) {
+                                                firstGenreChipFR
+                                            } else {
+                                                row1FocusRequesters.getOrNull(idx)
+                                                    ?: row1FocusRequesters.lastOrNull()
+                                                    ?: activeTabFR
+                                            }
+                                            GenreQuickChip(
+                                                title = chipShortTitle,
+                                                isAdult = genre.isAdultCategory,
+                                                modifier = Modifier
+                                                    .weight(chipWeight)
+                                                    .focusRequester(chipFR)
+                                                    .focusProperties {
+                                                        up = upTarget
+                                                        down = downFromGenresTarget
+                                                        left = if (idx == 0) {
+                                                            if (row1FocusRequesters.isNotEmpty()) row1FocusRequesters.last() else FocusRequester.Cancel
+                                                        } else {
+                                                            if (idx == 1) secondRowFirstGenreChipFR else row2FocusRequesters[idx - 1]
+                                                        }
+                                                        right = if (idx < row2FocusRequesters.lastIndex) {
+                                                            row2FocusRequesters[idx + 1]
+                                                        } else {
+                                                            FocusRequester.Cancel
+                                                        }
+                                                    },
+                                                onClick = { onGenreSelect(genre) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -797,7 +863,11 @@ fun HomeScreen(
                                                     .focusGroup(),
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
-                                                val upTarget = if (quickMovieGenres.isNotEmpty()) firstGenreChipFR else activeTabFR
+                                                val upTarget = when {
+                                                    quickMovieGenres.size > 6 -> secondRowFirstGenreChipFR
+                                                    quickMovieGenres.isNotEmpty() -> firstGenreChipFR
+                                                    else -> activeTabFR
+                                                }
                                                 HeroButton(
                                                     text = "Gledaj odmah",
                                                     icon = Icons.Default.PlayArrow,
