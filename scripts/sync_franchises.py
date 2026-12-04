@@ -319,7 +319,7 @@ def supabase_delete_franchise_movies(franchise_db_id):
             url,
             headers={
                 "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
             },
             timeout=(5, 15),
         )
@@ -336,7 +336,7 @@ def supabase_delete_franchise_by_collection_id(tmdb_collection_id):
             params={"select": "id", "tmdb_collection_id": f"eq.{tmdb_collection_id}"},
             headers={
                 "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
             },
             timeout=(5, 15),
         )
@@ -348,7 +348,7 @@ def supabase_delete_franchise_by_collection_id(tmdb_collection_id):
             f"{SUPABASE_URL}/rest/v1/franchises?tmdb_collection_id=eq.{tmdb_collection_id}",
             headers={
                 "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
             },
             timeout=(5, 15),
         )
@@ -486,7 +486,7 @@ def run_franchises_sync():
     try:
         headers_sb = {
             "apikey": SUPABASE_SERVICE_KEY,
-            "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+            **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
         }
         r_f = requests.get(
             f"{SUPABASE_URL}/rest/v1/franchises?select=id,tmdb_collection_id",
