@@ -1126,16 +1126,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun loadAllContent() {
-        if (_movieCategories.value.isEmpty()) {
+        val hasCachedCatalog = SupabaseRepository.getCatalogItems().isNotEmpty()
+        if (hasCachedCatalog) {
+            _isLoading.value = false
+            rebuildCategoriesFromSupabase()
+        } else if (_movieCategories.value.isEmpty()) {
             _isLoading.value = true
         }
+
         try {
             val ok = SupabaseRepository.syncFromSupabase()
-            if (!ok || SupabaseRepository.getCatalogItems().isEmpty()) {
-                delay(2000L)
+            if (!ok && SupabaseRepository.getCatalogItems().isEmpty()) {
+                delay(1500L)
                 SupabaseRepository.syncFromSupabase()
             }
-            rebuildCategoriesFromSupabase()
+            if (SupabaseRepository.getCatalogItems().isNotEmpty()) {
+                rebuildCategoriesFromSupabase()
+            }
         } catch (e: Exception) {
             e.printStackTrace()
         } finally {
