@@ -1004,10 +1004,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val top10NoisePenaltyRegex = Regex(
-        "(?i)\b(fat\s+burner|fitness|workout|aerobics|yoga|diet\s+and|tv\s+burp|sing-?alongs?|" +
-            "sesame\s+street|fraggle\s+rock|thomas\s*&\s*friends|my\s+little\s+pony\s+live|" +
-            "tv\s+globinho|live!|the\s+world'?s\s+biggest|classic\s+collection|limited\s+gold|" +
-            "enchanted\s+tales|behind\s+the\s+scenes|making\s+of|documentary|special|episode|season)\b"
+        "(?i)\\b(fat\\s+burner|fitness|workout|aerobics|yoga|diet\\s+and|tv\\s+burp|sing-?alongs?|" +
+            "sesame\\s+street|fraggle\\s+rock|thomas\\s*&\\s*friends|my\\s+little\\s+pony\\s+live|" +
+            "tv\\s+globinho|live!|the\\s+world'?s\\s+biggest|classic\\s+collection|limited\\s+gold|" +
+            "enchanted\\s+tales|behind\\s+the\\s+scenes|making\\s+of|documentary|special|episode|season)\\b"
     )
 
     private fun computeConcertPriorityScore(item: SupabaseCatalogItem): Double {
