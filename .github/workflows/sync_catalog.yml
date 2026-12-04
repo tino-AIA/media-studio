@@ -6,12 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Što sinkronizirati (all, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams, tag_christmas_movies, clean_exyu_cartoons, rollback_mass_restore, restore_good_movies)'
+        description: 'Što sinkronizirati (all, export_mirror, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams, tag_christmas_movies, clean_exyu_cartoons, rollback_mass_restore, restore_good_movies)'
         required: true
         default: 'all'
         type: choice
         options:
           - all
+          - export_mirror
           - radar_sniffer
           - authors
           - franchises
@@ -602,9 +603,33 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/restore_good_50_movies.py
 
+  export-catalog-mirror:
+    needs: [check-dead-streams]
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 3 */3 * *') || (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'export_mirror')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests boto3
+      - name: Export Catalog Mirror to Cloudflare R2
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+        run: python -u scripts/export_catalog_mirror.py
+
   keep-repo-alive:
     if: always()
-    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers, check-dead-streams, tag-christmas-movies, clean-exyu-cartoons, rollback-mass-restore, restore-good-movies]
+    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers, check-dead-streams, tag-christmas-movies, clean-exyu-cartoons, rollback-mass-restore, restore-good-movies, export-catalog-mirror]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
