@@ -82,8 +82,8 @@ import java.util.zip.GZIPInputStream
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-private const val SUBTITLES_SUPABASE_URL = "https://jpjezjcbayontfwywvay.supabase.co/rest/v1"
-private const val SUBTITLES_SUPABASE_KEY = "sb_publishable_d8MgyOYxbVSNcU6niaAGAQ_hlCwfwh5"
+private const val SUBTITLES_SUPABASE_URL = "https://hhuntwcmoqburmxzxdhb.supabase.co/rest/v1"
+private const val SUBTITLES_SUPABASE_KEY = "sb_publishable_slQrGiZS2J0TdHoksC7cug_7jw3JoQ4"
 private const val STREAM_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
