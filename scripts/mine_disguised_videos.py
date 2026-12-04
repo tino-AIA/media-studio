@@ -357,7 +357,7 @@ def load_checkpoint():
             params={"select": "description_hr", "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}", "limit": 1},
             headers={
                 "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
             },
             timeout=(5, 20),
         )
