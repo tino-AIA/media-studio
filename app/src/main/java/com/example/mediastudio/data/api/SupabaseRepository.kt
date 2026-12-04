@@ -1,12 +1,18 @@
 package com.example.mediastudio.data.api
 
 import android.content.Context
+import android.util.JsonReader
+import android.util.JsonToken
 import com.example.mediastudio.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -87,6 +93,14 @@ data class SupabaseFranchiseMovie(
     val chronologicalOrder: Int
 )
 
+private class ParsedMirrorBundle(
+    val catalog: List<SupabaseCatalogItem>,
+    val authors: List<SupabaseAuthor>,
+    val franchises: List<SupabaseFranchise>,
+    val authorMovies: List<SupabaseAuthorMovie>,
+    val franchiseMovies: List<SupabaseFranchiseMovie>
+)
+
 object SupabaseRepository {
     private const val SUPABASE_REST_URL = "https://hhuntwcmoqburmxzxdhb.supabase.co/rest/v1"
     private const val SUPABASE_PUBLISHABLE_KEY = "sb_publishable_slQrGiZS2J0TdHoksC7cug_7jw3JoQ4"
@@ -95,11 +109,13 @@ object SupabaseRepository {
         "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,popularity_score," +
             "poster_url,stream_url,is_featured,is_valid,tmdb_runtime,archive_runtime"
 
+    private const val MIRROR_GZ_CACHE_FILE = "cloudflare_mirror_cache_v6.json.gz"
     private const val CATALOG_CACHE_FILE = "supabase_catalog_ultralite_v5.json"
+    private const val AUTHORS_CACHE_FILE = "supabase_authors_cache.json"
     private const val FRANCHISES_CACHE_FILE = "supabase_franchises_cache.json"
 
     private val JUNK_MEDIA_REGEX = Regex(
-        "(?i)(commentary|watch[\\s._-]*along|walkthrough|longplay|gameplay|playthrough|speedrun|" +
+        "(?i)(commentary|watch[\s._-]*along|walkthrough|longplay|gameplay|playthrough|speedrun|" +
             "trailer|teaser|preview|review|reaction|reacts|ps2|ps3|ps4|gamecube|xbox|nintendo|wii|pcsx2|dolphin|emulator)"
     )
 
@@ -170,11 +186,47 @@ object SupabaseRepository {
         }
     }
 
+    private fun openAutoDecompressStream(rawStream: InputStream, forceGzipHint: Boolean = false): InputStream {
+        val buffered = BufferedInputStream(rawStream, 32 * 1024)
+        buffered.mark(2)
+        val b1 = buffered.read()
+        val b2 = buffered.read()
+        buffered.reset()
+        val isGzip = (b1 == 0x1f && b2 == 0x8b) || forceGzipHint
+        return if (isGzip) GZIPInputStream(buffered, 32 * 1024) else buffered
+    }
+
     private fun loadFromDiskCache() {
-        readCacheFile(CATALOG_CACHE_FILE)?.let { jsonStr ->
-            try { updateCatalogMemory(parseCatalogArray(JSONArray(jsonStr))) } catch (_: Exception) { }
+        val dir = filesDirRef ?: return
+        val mirrorGzFile = File(dir, MIRROR_GZ_CACHE_FILE)
+        if (mirrorGzFile.exists() && mirrorGzFile.length() > 16L) {
+            try {
+                FileInputStream(mirrorGzFile).use { fis ->
+                    val stream = openAutoDecompressStream(fis, forceGzipHint = false)
+                    val bundle = parseMirrorStream(stream)
+                    if (bundle.catalog.isNotEmpty()) {
+                        applyParsedMirrorBundle(bundle)
+                        return
+                    }
+                }
+            } catch (_: Exception) {
+                try { mirrorGzFile.delete() } catch (_: Exception) { }
+            }
         }
-        readCacheFile("supabase_authors_cache.json")?.let { jsonStr ->
+
+        val legacyCatalogFile = File(dir, CATALOG_CACHE_FILE)
+        if (legacyCatalogFile.exists() && legacyCatalogFile.length() > 2L) {
+            try {
+                FileInputStream(legacyCatalogFile).use { fis ->
+                    JsonReader(InputStreamReader(BufferedInputStream(fis, 32 * 1024), Charsets.UTF_8)).use { reader ->
+                        reader.isLenient = true
+                        updateCatalogMemory(readCatalogArrayStream(reader))
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        readCacheFile(AUTHORS_CACHE_FILE)?.let { jsonStr ->
             try { authors = parseAuthorsArray(JSONArray(jsonStr)) } catch (_: Exception) { }
         }
         readCacheFile(FRANCHISES_CACHE_FILE)?.let { jsonStr ->
@@ -182,112 +234,564 @@ object SupabaseRepository {
         }
     }
 
-    private fun fetchMirrorJsonObject(): JSONObject? {
+    private fun applyParsedMirrorBundle(bundle: ParsedMirrorBundle) {
+        updateCatalogMemory(bundle.catalog)
+
+        if (bundle.authors.isNotEmpty()) {
+            authors = bundle.authors
+        }
+        if (bundle.franchises.isNotEmpty()) {
+            franchises = bundle.franchises
+        }
+        if (bundle.authorMovies.isNotEmpty()) {
+            authorMoviesByAuthorId.clear()
+            authorMovieByStreamUrl.clear()
+            bundle.authorMovies.groupBy { it.authorId }.forEach { (aId, list) ->
+                authorMoviesByAuthorId[aId] = list
+            }
+            for (m in bundle.authorMovies) {
+                if (m.streamUrl.isNotBlank()) authorMovieByStreamUrl[m.streamUrl] = m
+                if (m.posterUrl.isNotBlank()) {
+                    val lowerTitle = m.title.lowercase().trim()
+                    posterByTitle[lowerTitle] = m.posterUrl
+                    posterByTitle[lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()] = m.posterUrl
+                }
+            }
+        }
+        if (bundle.franchiseMovies.isNotEmpty()) {
+            franchiseMoviesByFranchiseId.clear()
+            franchiseMovieByStreamUrl.clear()
+            bundle.franchiseMovies.groupBy { it.franchiseId }.forEach { (fId, list) ->
+                franchiseMoviesByFranchiseId[fId] = list
+            }
+            for (m in bundle.franchiseMovies) {
+                if (m.streamUrl.isNotBlank()) franchiseMovieByStreamUrl[m.streamUrl] = m
+                if (m.posterUrl.isNotBlank()) {
+                    val lowerTitle = m.title.lowercase().trim()
+                    posterByTitle[lowerTitle] = m.posterUrl
+                    posterByTitle[lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()] = m.posterUrl
+                }
+            }
+        }
+    }
+
+    private fun trySyncFromCloudflareMirror(): Boolean {
         val mirrorUrl = BuildConfig.MIRROR_URL.trim()
         val mirrorKey = BuildConfig.MIRROR_API_KEY.trim()
-        if (mirrorUrl.isBlank() || mirrorKey.isBlank()) return null
+        if (mirrorUrl.isBlank() || mirrorKey.isBlank()) return false
 
+        val dir = filesDirRef
+        val tempFile = if (dir != null) File(dir, "$MIRROR_GZ_CACHE_FILE.tmp") else null
         var conn: HttpURLConnection? = null
+
         return try {
             conn = (URL(mirrorUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 5_000
-                readTimeout = 10_000
+                connectTimeout = 6_000
+                readTimeout = 15_000
                 setRequestProperty("X-App-Key", mirrorKey)
                 setRequestProperty("Accept", "application/json, application/gzip, */*")
             }
             val code = conn.responseCode
             if (code !in 200..299) {
-                return null
+                return false
             }
-            val buffered = conn.inputStream.buffered()
-            buffered.mark(2)
-            val b1 = buffered.read()
-            val b2 = buffered.read()
-            buffered.reset()
 
-            val isGzipMagic = (b1 == 0x1f && b2 == 0x8b) ||
-                (conn.contentEncoding?.contains("gzip", ignoreCase = true) == true) ||
-                mirrorUrl.endsWith(".gz", ignoreCase = true)
-
-            val stream = if (isGzipMagic) {
-                GZIPInputStream(buffered)
+            if (tempFile != null) {
+                conn.inputStream.use { netIn ->
+                    FileOutputStream(tempFile).use { fileOut ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = netIn.read(buf)
+                            if (n <= 0) break
+                            fileOut.write(buf, 0, n)
+                        }
+                        fileOut.flush()
+                    }
+                }
+                if (!tempFile.exists() || tempFile.length() < 16L) {
+                    try { tempFile.delete() } catch (_: Exception) { }
+                    return false
+                }
+                val bundle = FileInputStream(tempFile).use { fis ->
+                    val stream = openAutoDecompressStream(fis, forceGzipHint = false)
+                    parseMirrorStream(stream)
+                }
+                if (bundle.catalog.isEmpty()) {
+                    try { tempFile.delete() } catch (_: Exception) { }
+                    return false
+                }
+                val targetFile = File(dir, MIRROR_GZ_CACHE_FILE)
+                if (targetFile.exists()) {
+                    try { targetFile.delete() } catch (_: Exception) { }
+                }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    try { tempFile.delete() } catch (_: Exception) { }
+                }
+                try { File(dir, CATALOG_CACHE_FILE).delete() } catch (_: Exception) { }
+                applyParsedMirrorBundle(bundle)
+                true
             } else {
-                buffered
+                val hasGzipHeader = conn.contentEncoding?.contains("gzip", ignoreCase = true) == true
+                val stream = openAutoDecompressStream(conn.inputStream, forceGzipHint = hasGzipHeader)
+                val bundle = parseMirrorStream(stream)
+                if (bundle.catalog.isEmpty()) return false
+                applyParsedMirrorBundle(bundle)
+                true
             }
-            val body = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            JSONObject(body)
         } catch (_: Exception) {
-            null
+            try { tempFile?.delete() } catch (_: Exception) { }
+            false
         } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
+            try { conn?.disconnect() } catch (_: Exception) { }
         }
     }
 
-    private fun trySyncFromCloudflareMirror(): Boolean {
-        val mirrorObj = fetchMirrorJsonObject() ?: return false
-        val mCatalog = mirrorObj.optJSONArray("catalog_items")
-        if (mCatalog == null || mCatalog.length() == 0) return false
+    private fun parseMirrorStream(stream: InputStream): ParsedMirrorBundle {
+        var catalogList: List<SupabaseCatalogItem> = emptyList()
+        var authorsList: List<SupabaseAuthor> = emptyList()
+        var franchisesList: List<SupabaseFranchise> = emptyList()
+        var authorMoviesList: List<SupabaseAuthorMovie> = emptyList()
+        var franchiseMoviesList: List<SupabaseFranchiseMovie> = emptyList()
 
-        val parsedCatalog = parseCatalogArray(mCatalog)
-        if (parsedCatalog.isEmpty()) return false
-
-        writeCacheFile(CATALOG_CACHE_FILE, mCatalog.toString())
-        updateCatalogMemory(parsedCatalog)
-
-        mirrorObj.optJSONArray("authors")?.let { mAuthors ->
-            if (mAuthors.length() > 0) {
-                writeCacheFile("supabase_authors_cache.json", mAuthors.toString())
-                authors = parseAuthorsArray(mAuthors)
-            }
-        }
-
-        mirrorObj.optJSONArray("franchises")?.let { mFranchises ->
-            if (mFranchises.length() > 0) {
-                writeCacheFile(FRANCHISES_CACHE_FILE, mFranchises.toString())
-                franchises = parseFranchisesArray(mFranchises)
-            }
-        }
-
-        mirrorObj.optJSONArray("author_movies")?.let { mAuthorMovies ->
-            if (mAuthorMovies.length() > 0) {
-                val parsed = parseAuthorMoviesArray(mAuthorMovies)
-                authorMoviesByAuthorId.clear()
-                authorMovieByStreamUrl.clear()
-                parsed.groupBy { it.authorId }.forEach { (aId, list) ->
-                    authorMoviesByAuthorId[aId] = list
-                }
-                for (m in parsed) {
-                    if (m.streamUrl.isNotBlank()) authorMovieByStreamUrl[m.streamUrl] = m
-                    if (m.posterUrl.isNotBlank()) {
-                        val lowerTitle = m.title.lowercase().trim()
-                        posterByTitle[lowerTitle] = m.posterUrl
-                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
+        JsonReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+            reader.isLenient = true
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "catalog_items" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            catalogList = readCatalogArrayStream(reader)
+                        } else {
+                            reader.skipValue()
+                        }
                     }
-                }
-            }
-        }
-
-        mirrorObj.optJSONArray("franchise_movies")?.let { mFranchiseMovies ->
-            if (mFranchiseMovies.length() > 0) {
-                val parsed = parseFranchiseMoviesArray(mFranchiseMovies)
-                franchiseMoviesByFranchiseId.clear()
-                franchiseMovieByStreamUrl.clear()
-                parsed.groupBy { it.franchiseId }.forEach { (fId, list) ->
-                    franchiseMoviesByFranchiseId[fId] = list
-                }
-                for (m in parsed) {
-                    if (m.streamUrl.isNotBlank()) franchiseMovieByStreamUrl[m.streamUrl] = m
-                    if (m.posterUrl.isNotBlank()) {
-                        val lowerTitle = m.title.lowercase().trim()
-                        posterByTitle[lowerTitle] = m.posterUrl
-                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
+                    "authors" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            authorsList = readAuthorsArrayStream(reader)
+                        } else {
+                            reader.skipValue()
+                        }
                     }
+                    "franchises" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            franchisesList = readFranchisesArrayStream(reader)
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "author_movies" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            authorMoviesList = readAuthorMoviesArrayStream(reader)
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "franchise_movies" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            franchiseMoviesList = readFranchiseMoviesArrayStream(reader)
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    else -> reader.skipValue()
                 }
             }
+            reader.endObject()
         }
 
-        return true
+        return ParsedMirrorBundle(
+            catalog = catalogList,
+            authors = authorsList,
+            franchises = franchisesList,
+            authorMovies = authorMoviesList,
+            franchiseMovies = franchiseMoviesList
+        )
+    }
+
+    private fun JsonReader.nextStringSafe(defaultVal: String = ""): String {
+        return when (peek()) {
+            JsonToken.NULL -> {
+                nextNull()
+                defaultVal
+            }
+            JsonToken.STRING -> nextString()
+            JsonToken.NUMBER -> nextString()
+            JsonToken.BOOLEAN -> nextBoolean().toString()
+            else -> {
+                skipValue()
+                defaultVal
+            }
+        }
+    }
+
+    private fun JsonReader.nextIntSafe(defaultVal: Int = 0): Int {
+        return when (peek()) {
+            JsonToken.NULL -> {
+                nextNull()
+                defaultVal
+            }
+            JsonToken.NUMBER -> try { nextInt() } catch (_: Exception) { nextDouble().toInt() }
+            JsonToken.STRING -> nextString().toDoubleOrNull()?.toInt() ?: defaultVal
+            else -> {
+                skipValue()
+                defaultVal
+            }
+        }
+    }
+
+    private fun JsonReader.nextLongSafe(defaultVal: Long = 0L): Long {
+        return when (peek()) {
+            JsonToken.NULL -> {
+                nextNull()
+                defaultVal
+            }
+            JsonToken.NUMBER -> try { nextLong() } catch (_: Exception) { nextDouble().toLong() }
+            JsonToken.STRING -> nextString().toDoubleOrNull()?.toLong() ?: defaultVal
+            else -> {
+                skipValue()
+                defaultVal
+            }
+        }
+    }
+
+    private fun JsonReader.nextDoubleSafe(defaultVal: Double = 0.0): Double {
+        return when (peek()) {
+            JsonToken.NULL -> {
+                nextNull()
+                defaultVal
+            }
+            JsonToken.NUMBER -> nextDouble()
+            JsonToken.STRING -> nextString().toDoubleOrNull() ?: defaultVal
+            else -> {
+                skipValue()
+                defaultVal
+            }
+        }
+    }
+
+    private fun JsonReader.nextBooleanSafe(defaultVal: Boolean = false): Boolean {
+        return when (peek()) {
+            JsonToken.NULL -> {
+                nextNull()
+                defaultVal
+            }
+            JsonToken.BOOLEAN -> nextBoolean()
+            JsonToken.NUMBER -> nextInt() != 0
+            JsonToken.STRING -> nextString().equals("true", ignoreCase = true)
+            else -> {
+                skipValue()
+                defaultVal
+            }
+        }
+    }
+
+    private fun readCatalogArrayStream(reader: JsonReader): List<SupabaseCatalogItem> {
+        val list = ArrayList<SupabaseCatalogItem>(16384)
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            var id = 0L
+            var archiveId = ""
+            var tmdbId = 0
+            var title = ""
+            var mediaType = "movie"
+            var genres: List<String> = emptyList()
+            var releaseYear = 0
+            var rating = 0.0
+            var popularityScore = 0.0
+            var descriptionHr = ""
+            var posterUrl = ""
+            var backdropUrl = ""
+            var streamUrl = ""
+            var episodes: List<SupabaseEpisodeItem> = emptyList()
+            var isFeatured = false
+            var isValid = true
+            var tmdbRuntime = 0
+            var archiveRuntime = 0
+
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "id" -> id = reader.nextLongSafe()
+                    "archive_id" -> archiveId = reader.nextStringSafe()
+                    "tmdb_id" -> tmdbId = reader.nextIntSafe()
+                    "title" -> title = reader.nextStringSafe()
+                    "media_type" -> mediaType = reader.nextStringSafe("movie")
+                    "genres" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            val gList = ArrayList<String>(4)
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                val g = reader.nextStringSafe()
+                                if (g.isNotBlank()) gList.add(g)
+                            }
+                            reader.endArray()
+                            genres = gList
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "release_year" -> releaseYear = reader.nextIntSafe()
+                    "rating" -> rating = reader.nextDoubleSafe()
+                    "popularity_score" -> popularityScore = reader.nextDoubleSafe()
+                    "description_hr" -> descriptionHr = reader.nextStringSafe()
+                    "poster_url" -> posterUrl = reader.nextStringSafe()
+                    "backdrop_url" -> backdropUrl = reader.nextStringSafe()
+                    "stream_url" -> streamUrl = reader.nextStringSafe()
+                    "episodes" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            episodes = readEpisodesArrayStream(reader)
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "is_featured" -> isFeatured = reader.nextBooleanSafe(false)
+                    "is_valid" -> isValid = reader.nextBooleanSafe(true)
+                    "tmdb_runtime" -> tmdbRuntime = reader.nextIntSafe()
+                    "archive_runtime" -> archiveRuntime = reader.nextIntSafe()
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+
+            if (!isValid) continue
+            val item = SupabaseCatalogItem(
+                id = id,
+                archiveId = archiveId,
+                tmdbId = tmdbId,
+                title = title,
+                mediaType = mediaType,
+                genres = genres,
+                releaseYear = releaseYear,
+                rating = rating,
+                popularityScore = popularityScore,
+                descriptionHr = descriptionHr,
+                posterUrl = posterUrl,
+                backdropUrl = backdropUrl,
+                streamUrl = streamUrl,
+                episodes = episodes,
+                isFeatured = isFeatured,
+                isValid = isValid,
+                tmdbRuntime = tmdbRuntime,
+                archiveRuntime = archiveRuntime
+            )
+            if (isFalsePositiveCatalogItem(item)) continue
+            list.add(item)
+        }
+        reader.endArray()
+        return list
+    }
+
+    private fun readEpisodesArrayStream(reader: JsonReader): List<SupabaseEpisodeItem> {
+        val list = ArrayList<SupabaseEpisodeItem>()
+        var idx = 0
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            idx++
+            var season = 1
+            var episode = idx
+            var title = "Epizoda $idx"
+            var url = ""
+            var duration = ""
+            var fallbackUrl = ""
+
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "season" -> season = reader.nextIntSafe(1).coerceAtLeast(1)
+                    "episode" -> episode = reader.nextIntSafe(idx)
+                    "title" -> title = reader.nextStringSafe("Epizoda $idx")
+                    "url" -> url = reader.nextStringSafe()
+                    "duration" -> duration = reader.nextStringSafe()
+                    "fallback_url" -> fallbackUrl = reader.nextStringSafe()
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+
+            if (url.isNotBlank()) {
+                list.add(
+                    SupabaseEpisodeItem(
+                        season = season,
+                        episode = episode,
+                        title = title,
+                        url = url,
+                        duration = duration,
+                        fallbackUrl = fallbackUrl
+                    )
+                )
+            }
+        }
+        reader.endArray()
+        return list
+    }
+
+    private fun readAuthorsArrayStream(reader: JsonReader): List<SupabaseAuthor> {
+        val list = ArrayList<SupabaseAuthor>(128)
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            var id = 0L
+            var name = ""
+            var archiveId = ""
+            var bioHr = ""
+            var photoUrl = ""
+            var sortOrder = 999
+
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "id" -> id = reader.nextLongSafe()
+                    "name" -> name = reader.nextStringSafe()
+                    "archive_id" -> archiveId = reader.nextStringSafe()
+                    "bio_hr" -> bioHr = reader.nextStringSafe()
+                    "photo_url" -> photoUrl = reader.nextStringSafe()
+                    "sort_order" -> sortOrder = reader.nextIntSafe(999)
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            list.add(SupabaseAuthor(id, name, archiveId, bioHr, photoUrl, sortOrder))
+        }
+        reader.endArray()
+        return list
+    }
+
+    private fun readAuthorMoviesArrayStream(reader: JsonReader): List<SupabaseAuthorMovie> {
+        val list = ArrayList<SupabaseAuthorMovie>(1024)
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            var id = 0L
+            var authorId = 0L
+            var title = ""
+            var releaseYear = 0
+            var streamUrl = ""
+            var posterUrl = ""
+            var descriptionHr = ""
+
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "id" -> id = reader.nextLongSafe()
+                    "author_id" -> authorId = reader.nextLongSafe()
+                    "title" -> title = reader.nextStringSafe()
+                    "release_year" -> releaseYear = reader.nextIntSafe()
+                    "stream_url" -> streamUrl = reader.nextStringSafe()
+                    "poster_url" -> posterUrl = reader.nextStringSafe()
+                    "description_hr" -> descriptionHr = reader.nextStringSafe()
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            list.add(SupabaseAuthorMovie(id, authorId, title, releaseYear, streamUrl, posterUrl, descriptionHr))
+        }
+        reader.endArray()
+        return list
+    }
+
+    private fun readFranchisesArrayStream(reader: JsonReader): List<SupabaseFranchise> {
+        val list = ArrayList<SupabaseFranchise>(128)
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            var id = 0L
+            var tmdbCollectionId = 0L
+            var name = ""
+            var descriptionHr = ""
+            var posterUrl = ""
+            var backdropUrl = ""
+            var movieCount = 0
+            var sortOrder = 999
+
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "id" -> id = reader.nextLongSafe()
+                    "tmdb_collection_id" -> tmdbCollectionId = reader.nextLongSafe()
+                    "name" -> name = reader.nextStringSafe()
+                    "description_hr" -> descriptionHr = reader.nextStringSafe()
+                    "poster_url" -> posterUrl = reader.nextStringSafe()
+                    "backdrop_url" -> backdropUrl = reader.nextStringSafe()
+                    "movie_count" -> movieCount = reader.nextIntSafe()
+                    "sort_order" -> sortOrder = reader.nextIntSafe(999)
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            list.add(SupabaseFranchise(id, tmdbCollectionId, name, descriptionHr, posterUrl, backdropUrl, movieCount, sortOrder))
+        }
+        reader.endArray()
+        return list
+    }
+
+    private fun readFranchiseMoviesArrayStream(reader: JsonReader): List<SupabaseFranchiseMovie> {
+        val list = ArrayList<SupabaseFranchiseMovie>(512)
+        var idx = 0
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            idx++
+            var id = 0L
+            var franchiseId = 0L
+            var tmdbId = 0
+            var title = ""
+            var releaseYear = 0
+            var streamUrl = ""
+            var posterUrl = ""
+            var backdropUrl = ""
+            var descriptionHr = ""
+            var rating = 0.0
+            var chronologicalOrder = idx
+
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "id" -> id = reader.nextLongSafe()
+                    "franchise_id" -> franchiseId = reader.nextLongSafe()
+                    "tmdb_id" -> tmdbId = reader.nextIntSafe()
+                    "title" -> title = reader.nextStringSafe()
+                    "release_year" -> releaseYear = reader.nextIntSafe()
+                    "stream_url" -> streamUrl = reader.nextStringSafe()
+                    "poster_url" -> posterUrl = reader.nextStringSafe()
+                    "backdrop_url" -> backdropUrl = reader.nextStringSafe()
+                    "description_hr" -> descriptionHr = reader.nextStringSafe()
+                    "rating" -> rating = reader.nextDoubleSafe()
+                    "chronological_order" -> chronologicalOrder = reader.nextIntSafe(idx)
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            list.add(
+                SupabaseFranchiseMovie(
+                    id, franchiseId, tmdbId, title, releaseYear, streamUrl,
+                    posterUrl, backdropUrl, descriptionHr, rating, chronologicalOrder
+                )
+            )
+        }
+        reader.endArray()
+        return list
     }
 
     suspend fun syncFromSupabase(): Boolean = withContext(Dispatchers.IO) {
@@ -308,7 +812,7 @@ object SupabaseRepository {
 
         val authorsArr = fetchAllPaginated("authors?select=*&order=sort_order.asc")
         if (authorsArr != null && authorsArr.length() > 0) {
-            writeCacheFile("supabase_authors_cache.json", authorsArr.toString())
+            writeCacheFile(AUTHORS_CACHE_FILE, authorsArr.toString())
             authors = parseAuthorsArray(authorsArr)
             anySuccess = true
         }
@@ -365,7 +869,7 @@ object SupabaseRepository {
                     if (m.posterUrl.isNotBlank()) {
                         val lowerTitle = m.title.lowercase().trim()
                         posterByTitle[lowerTitle] = m.posterUrl
-                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
+                        posterByTitle[lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()] = m.posterUrl
                     }
                 }
             }
@@ -395,7 +899,7 @@ object SupabaseRepository {
                     if (m.posterUrl.isNotBlank()) {
                         val lowerTitle = m.title.lowercase().trim()
                         posterByTitle[lowerTitle] = m.posterUrl
-                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
+                        posterByTitle[lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()] = m.posterUrl
                     }
                 }
             }
@@ -485,7 +989,7 @@ object SupabaseRepository {
                 }
                 val lowerTitle = item.title.lowercase().trim()
                 posterByTitle[lowerTitle] = item.posterUrl
-                val strippedTitle = lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()
+                val strippedTitle = lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()
                 if (strippedTitle.isNotEmpty()) {
                     posterByTitle[strippedTitle] = item.posterUrl
                 }
@@ -591,7 +1095,7 @@ object SupabaseRepository {
         val lowerTitle = title.lowercase().trim()
         posterByTitle[lowerTitle]?.takeIf { it.isNotBlank() }?.let { return it }
 
-        val cleanTitle = lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()
+        val cleanTitle = lowerTitle.replace(Regex("\(\d{4}\)"), "").trim()
         posterByTitle[cleanTitle]?.takeIf { it.isNotBlank() }?.let { return it }
 
         return null
@@ -639,8 +1143,8 @@ object SupabaseRepository {
             conn.setRequestProperty("Accept-Encoding", "gzip")
             conn.setRequestProperty("Range-Unit", "items")
             conn.setRequestProperty("Range", "$rangeStart-$rangeEnd")
-            conn.connectTimeout = 10000
-            conn.readTimeout = 18000
+            conn.connectTimeout = 8000
+            conn.readTimeout = 12000
 
             val code = conn.responseCode
             if (code == 200 || code == 206) {
