@@ -191,9 +191,10 @@ RADAR_PROBES = [
         "name": "Sonda-5: Grindhouse / Adult / Sexploitation / Pinku (downloads desc)",
         "q": (
             "(collection:adultvhs OR collection:adultfilm OR collection:pinku-eiga-society "
-            "OR collection:mensmagazines_post70s OR collection:erotica OR collection:sexploitation "
+            "OR collection:erotica OR collection:sexploitation "
             "OR collection:grindhouse OR collection:frank-moore-archives "
             "OR subject:erotic OR subject:sexploitation OR subject:softcore OR subject:adult) "
+            "AND -collection:mensmagazines_post70s AND -collection:magazine_rack "
             "AND item_size:[330000000 TO 50000000000]"
         ),
         "sort": "downloads desc",
@@ -694,7 +695,7 @@ def run_archive_radar_sniffer():
                     coll_low = {str(c).strip().lower() for c in item_colls}
                     trusted_18_colls = {
                         "adultvhs", "adultfilm", "pinku-eiga-society", "sexploitation",
-                        "erotica", "mensmagazines_post70s", "frank-moore-archives",
+                        "erotica", "grindhouse", "frank-moore-archives",
                     }
                     raw_cand = (title_cands[0] if title_cands else clean_raw_title).strip()
                     if (coll_low & trusted_18_colls) and len(raw_cand) >= 4 and not JUNK_NOISE_RE.search(raw_cand):
