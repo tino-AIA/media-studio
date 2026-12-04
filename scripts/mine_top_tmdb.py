@@ -116,7 +116,7 @@ def load_tmdb_miner_state():
             f"{SUPABASE_URL}/rest/v1/catalog_items",
             headers={
                 "apikey": SUPABASE_SERVICE_KEY,
-                "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
             },
             params={
                 "select": "description_hr",
