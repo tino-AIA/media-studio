@@ -745,10 +745,18 @@ def fetch_existing_catalog_state(media_type_filter=None):
 
 def is_ex_yu_content(orig_lang="", countries=None, *texts):
     blob = " ".join(str(t) for t in texts if t).lower()
-    if re.search(r"(?i)(?:leon\s+profesionalac|l[eé]on:?\s+the\s+professional|pod\s+zelenim\s+zastavama|under\s+ten\s+flags)", blob):
+    if re.search(
+        r"(?i)(?:leon\s+profesionalac|l[eé]on:?\s+the\s+professional|pod\s+zelenim\s+zastavama|under\s+ten\s+flags|"
+        r"the\s+she\s+beast|thor\s+i\s+amazonke|the\s+one\s+eyed\s+soldiers|samsonov\s+sin|the\s+magic\s+snowman|robin\s+hood)",
+        blob,
+    ):
         return False
-    if orig_lang and orig_lang.lower() in EX_YU_LANGUAGES:
+    ol = (orig_lang or "").lower().strip()
+    if ol in EX_YU_LANGUAGES:
         return True
+    # Strane koprodukcije snimane u Jugoslaviji/Hrvatskoj na engleskom/talijanskom/njemačkom nisu Ex-Yu filmovi
+    if ol and ol not in EX_YU_LANGUAGES and ol not in {"xx", "und"}:
+        return False
     if countries:
         for c in countries:
             if str(c).upper() in EX_YU_COUNTRIES:
