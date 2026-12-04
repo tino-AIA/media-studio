@@ -199,6 +199,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val nonMainstreamRegionalRegex = Regex(
         "(?i)(?:\\b(?:japanese|jap|jpn|korean|kor|chinese|chi|mandarin|cantonese|greek|gre|ell|turkish|tur|thai|tha|vietnamese|vie|russian|rus|polish|pol|hungarian|hun|czech|ces|romanian|ron|toho|toei|shochiku|kadokawa|daiei|nikkatsu|twn|hkg|chn|tokusatsu|kamen\\s+rider|ultraman|super\\s+sentai|gundam|doraemon)\\b|[\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF\\u0370-\\u03FF\\u0400-\\u04FF])"
     )
+    private val nonLatinTitleRegex = Regex("[\\u0400-\\u04FF\\u0370-\\u03FF\\u0600-\\u06FF\\u0900-\\u0D7F\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF]")
     private val yearParenRegex = Regex("\\(\\d{4}\\)")
     private val nonAlnumTitleRegex = Regex("[^a-z0-9čćžšđ]")
     private val nonSearchCharRegex = Regex("[^a-z0-9čćžšđ\\s]")
@@ -1024,7 +1025,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (blockedRegionalWordRegex.containsMatchIn(blob.lowercase())) return false
         if (allowedTop10RegionRegex.containsMatchIn(blob)) return true
         // Za naslove bez eksplicitne oznake studija/jezika u metapodacima dopusti samo ako imaju čisti latinični naslov i TMDB ocjenu >= 7.0
-        return item.tmdbId > 0 && item.rating >= 7.0 && !NON_LATIN_TITLE_RE.containsMatchIn(item.title)
+        return item.tmdbId > 0 && item.rating >= 7.0 && !nonLatinTitleRegex.containsMatchIn(item.title)
     }
 
     private fun computeConcertPriorityScore(item: SupabaseCatalogItem): Double {
