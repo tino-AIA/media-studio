@@ -10,7 +10,7 @@ from sync_common import SUPABASE_URL, SUPABASE_SERVICE_KEY, supabase_patch_row
 
 HEADERS = {
     "apikey": SUPABASE_SERVICE_KEY,
-    "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+    **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
 }
 
 session = requests.Session()
