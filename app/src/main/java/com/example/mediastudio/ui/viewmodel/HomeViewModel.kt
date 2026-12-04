@@ -317,7 +317,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private val exYuExactWordRegex = Regex(
-        "(?i)\b(?:izbavitelj|povratak\s+otpisanih|otpisani)\b"
+        "(?i)\\b(?:izbavitelj|povratak\\s+otpisanih|otpisani)\\b"
     )
 
     private val exYuAnimatedStrictKeywords = listOf(
