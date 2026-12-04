@@ -96,6 +96,7 @@ fun HomeScreen(
     val heroMovies by viewModel.heroMovies.collectAsState()
     val activeHeroIndex by viewModel.activeHeroIndex.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    val loadingStatusMessage by viewModel.loadingStatusMessage.collectAsState()
     val lastFocusedMovieId by viewModel.lastFocusedMovieId.collectAsState()
     val lastFocusedRowTitle by viewModel.lastFocusedRowTitle.collectAsState()
 
@@ -640,7 +641,19 @@ fun HomeScreen(
             ) { paddingValues ->
                 if (isLoading && selectedTab != ContentTab.FAVORITES) {
                     Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color.Red, modifier = Modifier.size(36.dp))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        ) {
+                            CircularProgressIndicator(color = Color.Red, modifier = Modifier.size(36.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = loadingStatusMessage,
+                                color = Color.LightGray,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 } else if (selectedTab == ContentTab.FAVORITES) {
                     if (favoriteMovies.isEmpty()) {
