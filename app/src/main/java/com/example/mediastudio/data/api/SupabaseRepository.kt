@@ -129,6 +129,21 @@ object SupabaseRepository {
     private var cacheDirRef: File? = null
 
     @Volatile
+    var lastSyncDiagnostic: String = "Inicijalizacija..."
+        private set
+
+    @Volatile
+    var onSyncStatusChanged: ((String) -> Unit)? = null
+
+    private fun reportSyncStatus(msg: String) {
+        lastSyncDiagnostic = msg
+        try {
+            onSyncStatusChanged?.invoke(msg)
+        } catch (_: Exception) {
+        }
+    }
+
+    @Volatile
     private var catalogItems: List<SupabaseCatalogItem> = emptyList()
 
     @Volatile
@@ -275,10 +290,30 @@ object SupabaseRepository {
         }
     }
 
+    private fun resolveEffectiveMirrorUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isBlank()) return ""
+        return if (trimmed.endsWith(".json") || trimmed.endsWith(".json.gz")) {
+            trimmed
+        } else {
+            "$trimmed/catalog.json.gz"
+        }
+    }
+
     private fun trySyncFromCloudflareMirror(): Boolean {
-        val mirrorUrl = BuildConfig.MIRROR_URL.trim()
+        val rawMirrorUrl = BuildConfig.MIRROR_URL.trim()
         val mirrorKey = BuildConfig.MIRROR_API_KEY.trim()
-        if (mirrorUrl.isBlank() || mirrorKey.isBlank()) return false
+        if (rawMirrorUrl.isBlank()) {
+            reportSyncStatus("R2 greška: MIRROR_URL nije upisan u APK")
+            return false
+        }
+        if (mirrorKey.isBlank()) {
+            reportSyncStatus("R2 greška: MIRROR_API_KEY nije upisan u APK")
+            return false
+        }
+
+        val mirrorUrl = resolveEffectiveMirrorUrl(rawMirrorUrl)
+        reportSyncStatus("Spajanje na Cloudflare R2 mirror...")
 
         val dir = filesDirRef
         val tempFile = if (dir != null) File(dir, "$MIRROR_GZ_CACHE_FILE.tmp") else null
@@ -287,17 +322,24 @@ object SupabaseRepository {
         return try {
             conn = (URL(mirrorUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 6_000
-                readTimeout = 15_000
+                connectTimeout = 5_000
+                readTimeout = 12_000
                 setRequestProperty("X-App-Key", mirrorKey)
                 setRequestProperty("Accept", "application/json, application/gzip, */*")
             }
             val code = conn.responseCode
             if (code !in 200..299) {
+                val errBody = try {
+                    conn.errorStream?.bufferedReader()?.use { it.readText() }?.take(60)?.trim().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                reportSyncStatus("R2 HTTP $code ${if (errBody.isNotBlank()) "($errBody)" else ""} — brzi fallback...")
                 return false
             }
 
             if (tempFile != null) {
+                reportSyncStatus("Preuzimanje R2 kataloga...")
                 conn.inputStream.use { netIn ->
                     FileOutputStream(tempFile).use { fileOut ->
                         val buf = ByteArray(32 * 1024)
@@ -311,14 +353,18 @@ object SupabaseRepository {
                 }
                 if (!tempFile.exists() || tempFile.length() < 16L) {
                     try { tempFile.delete() } catch (_: Exception) { }
+                    reportSyncStatus("R2 datoteka je prazna — brzi fallback...")
                     return false
                 }
+                val sizeKb = tempFile.length() / 1024L
+                reportSyncStatus("Otvaranje R2 kataloga (${sizeKb} KB)...")
                 val bundle = FileInputStream(tempFile).use { fis ->
                     val stream = openAutoDecompressStream(fis, forceGzipHint = false)
                     parseMirrorStream(stream)
                 }
                 if (bundle.catalog.isEmpty()) {
                     try { tempFile.delete() } catch (_: Exception) { }
+                    reportSyncStatus("R2 katalog ima 0 stavki — brzi fallback...")
                     return false
                 }
                 val targetFile = File(dir, MIRROR_GZ_CACHE_FILE)
@@ -331,17 +377,23 @@ object SupabaseRepository {
                 }
                 try { File(dir, CATALOG_CACHE_FILE).delete() } catch (_: Exception) { }
                 applyParsedMirrorBundle(bundle)
+                reportSyncStatus("R2 spreman (${bundle.catalog.size} naslova)")
                 true
             } else {
                 val hasGzipHeader = conn.contentEncoding?.contains("gzip", ignoreCase = true) == true
                 val stream = openAutoDecompressStream(conn.inputStream, forceGzipHint = hasGzipHeader)
                 val bundle = parseMirrorStream(stream)
-                if (bundle.catalog.isEmpty()) return false
+                if (bundle.catalog.isEmpty()) {
+                    reportSyncStatus("R2 katalog ima 0 stavki — brzi fallback...")
+                    return false
+                }
                 applyParsedMirrorBundle(bundle)
+                reportSyncStatus("R2 spreman (${bundle.catalog.size} naslova)")
                 true
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             try { tempFile?.delete() } catch (_: Exception) { }
+            reportSyncStatus("R2 mreža: ${e.javaClass.simpleName} — brzi fallback...")
             false
         } finally {
             try { conn?.disconnect() } catch (_: Exception) { }
@@ -801,8 +853,10 @@ object SupabaseRepository {
 
         var anySuccess = false
 
-        val catalogArr = fetchAllPaginated(
-            "catalog_items?select=$CATALOG_ULTRA_LITE_COLUMNS&is_valid=eq.true&order=popularity_score.desc"
+        val catalogArr = fetchJsonArrayPage(
+            "catalog_items?select=$CATALOG_ULTRA_LITE_COLUMNS&is_valid=eq.true&order=popularity_score.desc",
+            0,
+            999
         )
         if (catalogArr != null && catalogArr.length() > 0) {
             writeCacheFile(CATALOG_CACHE_FILE, catalogArr.toString())
@@ -810,14 +864,14 @@ object SupabaseRepository {
             anySuccess = true
         }
 
-        val authorsArr = fetchAllPaginated("authors?select=*&order=sort_order.asc")
+        val authorsArr = fetchJsonArrayPage("authors?select=*&order=sort_order.asc", 0, 199)
         if (authorsArr != null && authorsArr.length() > 0) {
             writeCacheFile(AUTHORS_CACHE_FILE, authorsArr.toString())
             authors = parseAuthorsArray(authorsArr)
             anySuccess = true
         }
 
-        val franchisesArr = fetchAllPaginated("franchises?select=*&order=sort_order.asc")
+        val franchisesArr = fetchJsonArrayPage("franchises?select=*&order=sort_order.asc", 0, 199)
         if (franchisesArr != null && franchisesArr.length() > 0) {
             writeCacheFile(FRANCHISES_CACHE_FILE, franchisesArr.toString())
             franchises = parseFranchisesArray(franchisesArr)
@@ -1143,8 +1197,8 @@ object SupabaseRepository {
             conn.setRequestProperty("Accept-Encoding", "gzip")
             conn.setRequestProperty("Range-Unit", "items")
             conn.setRequestProperty("Range", "$rangeStart-$rangeEnd")
-            conn.connectTimeout = 8000
-            conn.readTimeout = 12000
+            conn.connectTimeout = 4000
+            conn.readTimeout = 6000
 
             val code = conn.responseCode
             if (code == 200 || code == 206) {
