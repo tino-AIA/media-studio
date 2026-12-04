@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    EX_YU_ISO_639_2,
     EX_YU_LANGUAGES,
     ISO_639_1_TO_2,
     MAINSTREAM_PRODUCTION_LANGS,
@@ -274,11 +275,19 @@ def audit_and_upgrade_catalog():
         if mid > 0:
             by_tmdb.setdefault(mid, []).append(row)
 
+    _dub_hint_re = re.compile(
+        r"(?i)(?:dublado|doblado|latino|castellano|espanol|español|conejo|pelicula|truefrench|vostfr|lektor|ozvuchka|дубляж|german|deutsch|italiano|french|spanish|portuguese|russian)"
+    )
+
     def has_priority_issue(m):
         for r in by_tmdb[m]:
             gs = set(r.get("genres") or [])
             if any(str(g).lower() in ("18+ soft", "18+ hard", "18+") for g in gs):
                 return False
+            s_url = unquote(str(r.get("stream_url") or ""))
+            aid = str(r.get("archive_id") or "")
+            if _dub_hint_re.search(f"{aid} {s_url}"):
+                return True
             rt = float(r.get("_cur_rating") or 0.0)
             pop = float(r.get("popularity_score") or 0.0)
             if rt >= 7.5 and pop < 6500.0:
@@ -328,11 +337,10 @@ def audit_and_upgrade_catalog():
         if not rows:
             return True
 
-        # Zaštiti 18+ katalog, istaknute klasike (is_featured) i autorske/vremeplov kolekcije
+        # Zaštiti isključivo 18+ katalog (featured, Disney/Pixar i Vremeplov također prolaze provjeru audio trake!)
         is_protected_row = any(
-            bool(r.get("_cur_featured", False))
-            or any(
-                str(g).lower() in ("18+ soft", "18+ hard", "18+", "disney i pixar klasici", "vremeplov")
+            any(
+                str(g).lower() in ("18+ soft", "18+ hard", "18+")
                 for g in (r.get("genres") or [])
             )
             for r in rows
@@ -364,7 +372,7 @@ def audit_and_upgrade_catalog():
             return True
 
         orig_lang = (details.get("original_language") or "").lower()
-        allowed_iso = {"eng", "und", "zxx"} | ISO_639_1_TO_2.get(orig_lang, set())
+        allowed_iso = {"eng", "und", "zxx"} | EX_YU_ISO_639_2 | ISO_639_1_TO_2.get(orig_lang, set())
         rel_year = extract_year_from_text(details.get("release_date") or "") or int(rows[0].get("release_year") or 0)
         hr_title = (details.get("hr_title") or "").strip()
         hr_overview = (details.get("overview_hr") or "").strip()
@@ -418,8 +426,8 @@ def audit_and_upgrade_catalog():
                     is_bad_dub = True
 
             videos, arch_md = get_archive_item_details(base_ident, min_size_mb=100, allow_mkv=True)
-            if not is_bad_dub and arch_md:
-                if is_foreign_dub_without_english(arch_md, base_ident, s_url, orig_lang):
+            if not is_bad_dub:
+                if is_foreign_dub_without_english(arch_md or {}, base_ident, s_url, orig_lang):
                     is_bad_dub = True
 
             if is_bad_dub:
