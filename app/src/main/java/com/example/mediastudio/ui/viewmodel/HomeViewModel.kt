@@ -666,6 +666,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading
 
+    private val _loadingStatusMessage = MutableStateFlow("Pokretanje kataloga...")
+    val loadingStatusMessage: StateFlow<String> = _loadingStatusMessage
+
     private val _globalSearchResults = MutableStateFlow<List<RatedMovie>>(emptyList())
     val globalSearchResults: StateFlow<List<RatedMovie>> = _globalSearchResults
 
@@ -785,7 +788,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     init {
         loadFavorites()
 
+        SupabaseRepository.onSyncStatusChanged = { msg ->
+            _loadingStatusMessage.value = msg
+        }
+
         viewModelScope.launch {
+            _loadingStatusMessage.value = "Čitanje lokalnog spremnika..."
             withContext(Dispatchers.IO) {
                 SupabaseRepository.init(application)
             }
@@ -1137,10 +1145,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val ok = SupabaseRepository.syncFromSupabase()
             if (!ok && SupabaseRepository.getCatalogItems().isEmpty()) {
-                delay(1500L)
+                delay(800L)
                 SupabaseRepository.syncFromSupabase()
             }
             if (SupabaseRepository.getCatalogItems().isNotEmpty()) {
+                _loadingStatusMessage.value = "Priprema kategorija..."
                 rebuildCategoriesFromSupabase()
             }
         } catch (e: Exception) {
