@@ -27,7 +27,7 @@ def rollback_mass_restored_movies():
     print("=== [PONIŠTAVANJE MASOVNOG VRAĆANJA v2 - BRZO] Čišćenje preostalih TV/opskurnih filmova ===", flush=True)
     headers = {
         "apikey": SUPABASE_SERVICE_KEY,
-        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
     }
     all_valid = []
     offset = 0
