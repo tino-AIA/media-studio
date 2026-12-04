@@ -1269,12 +1269,19 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
         if not valid_consecutive_eps:
             old_count = len(raw_eps)
             new_count = len(all_collected_eps)
-            if row.get("is_valid", True) or new_count > old_count or meta_patch:
+            # Ako je Archive.org privremeno nedostupan/spor i nije vratio nijednu novu epizodu, nemoj brisati postojeće epizode niti gasiti aktivnu seriju
+            if row.get("is_valid", True) and old_count > 0 and new_count <= old_count:
+                if meta_patch:
+                    supabase_patch_row("catalog_items", row["id"], meta_patch)
+                    return f"  ↻ Ažuriran opis/metapodaci serije (zadržane postojeće ep.): {desired_title}"
+                return None
+            if (row.get("is_valid", True) and new_count == 0 and old_count == 0) or new_count > old_count or meta_patch:
                 patch_payload = dict(meta_patch)
-                patch_payload["episodes"] = all_collected_eps
-                if all_collected_eps:
+                if new_count > 0:
+                    patch_payload["episodes"] = all_collected_eps
                     patch_payload["stream_url"] = all_collected_eps[0]["url"]
-                patch_payload["is_valid"] = False
+                if not row.get("is_valid", True) or new_count == 0:
+                    patch_payload["is_valid"] = False
                 supabase_patch_row("catalog_items", row["id"], patch_payload)
                 if new_count > old_count:
                     with mem_lock:
@@ -1282,7 +1289,7 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                     s1_req = aired_eps_by_season.get(1) or set()
                     s1_have = sum(1 for ep in all_collected_eps if int(ep.get("season") or 0) == 1 and int(ep.get("episode") or 0) in s1_req)
                     return f"  ⏳ Nadopunjena serija u pripremi: {desired_title} (S01: {s1_have}/{len(s1_req)} ep., ukupno: {new_count} ep.)"
-                if row.get("is_valid", True):
+                if row.get("is_valid", True) and new_count == 0:
                     return f"  ✕ Skrivena nepotpuna serija (nedostaje cijela 1. sezona): {desired_title}"
             return None
 
