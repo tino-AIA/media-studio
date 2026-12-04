@@ -1054,9 +1054,12 @@ def audit_and_restore_short_cartoons(all_movie_rows, deadline_ts):
     ]
 
     # Prvo ukloni sve TV serije koje su ranije pogrešno ušle u Klasične / Disney kratke crtiće
+    # (Nikad ne diraj Disney / Looney Tunes / Ex-Yu kratke crtiće osim ako imaju izričiti S01E01/Season marker)
     misclassified_series = [
         r for r in cartoon_rows
-        if r.get("is_valid", True) and SERIES_IN_CARTOON_CLOTHING_RE.search(str(r.get("title") or ""))
+        if r.get("is_valid", True)
+        and int(r.get("archive_runtime") or 0) > 35
+        and SERIES_IN_CARTOON_CLOTHING_RE.search(str(r.get("title") or ""))
     ]
     if misclassified_series:
         for r in misclassified_series:
@@ -1090,7 +1093,10 @@ def audit_and_restore_short_cartoons(all_movie_rows, deadline_ts):
         if not r.get("is_valid", True)
         and (r.get("stream_url") or "").startswith("http")
         and not str(r.get("archive_id") or "").lower().startswith(("youtube-", "yt-"))
-        and not SERIES_IN_CARTOON_CLOTHING_RE.search(str(r.get("title") or ""))
+        and (
+            int(r.get("archive_runtime") or 0) <= 35
+            or not SERIES_IN_CARTOON_CLOTHING_RE.search(str(r.get("title") or ""))
+        )
     ]
     if not hidden_cartoons:
         return
@@ -1104,9 +1110,16 @@ def audit_and_restore_short_cartoons(all_movie_rows, deadline_ts):
         url = row.get("stream_url") or ""
         if not verify_stream_url_playable(url):
             return
+        cur_genres = list(row.get("genres") or [])
+        blob_r = f"{row.get('title') or ''} {row.get('archive_id') or ''}".lower()
+        if any(g.lower() == "ex-yu crtići" for g in cur_genres) and not is_ex_yu_content("", None, blob_r):
+            cur_genres = [g for g in cur_genres if g.lower() != "ex-yu crtići"]
+            if "Animirani klasici" not in cur_genres:
+                cur_genres.insert(0, "Animirani klasici")
         patch = {
             "is_valid": True,
             "tmdb_id": 0,
+            "genres": cur_genres,
             "popularity_score": max(2500.0, float(row.get("popularity_score") or 0.0)),
         }
         desc = (row.get("description_hr") or "").strip()
