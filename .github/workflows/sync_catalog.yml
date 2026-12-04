@@ -564,7 +564,7 @@ jobs:
   rollback-mass-restore:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'rollback_mass_restore'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
