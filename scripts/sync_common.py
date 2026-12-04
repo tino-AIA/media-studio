@@ -85,26 +85,27 @@ ISO_639_1_TO_2 = {
 
 EX_YU_KEYWORDS = [
     "yugoslavia", "jugoslavija", "jugoslavenski", "jugoslovenski",
-    "hrvatski", "srpski", "bosanski", "slovenski", "makedonski",
     "zagreb film", "avala film", "jadran film", "centar film",
     "sutjeska film", "bosna film", "viba film", "vardar film",
     "zeta film", "kosovo film", "croatia film", "rtv zagreb", "rtv beograd",
     "tv zagreb", "tv beograd", "tv sarajevo", "tv ljubljana",
     "profesor baltazar", "professor balthazar", "šegrt hlapić", "segrt hlapic",
     "čudesna šuma", "cudesna suma", "čarobnjakov šešir", "carobnjakov sesir",
-    "dušan vukotić", "dusan vukotic", "surogat", "mali leteći medvjedići",
-    "mali leteci medvjedici", "cipelići", "cipelici", "inspektor maska",
-    "ko to tamo peva", "maratonci", "balkanski špijun", "tko pjeva zlo ne misli",
+    "cvrčak i mravica", "dušan vukotić", "dusan vukotic", "surogat",
+    "mali leteći medvjedići", "mali leteci medvjedici", "cipelići", "cipelici", "inspektor maska",
+    "ko to tamo peva", "maratonci trče", "maratonci trce", "balkanski špijun", "tko pjeva zlo ne misli",
     "vlak u snijegu", "družba pere kvržice", "bitka na neretvi", "sutjeska",
     "valter brani sarajevo", "kozara", "kapetan leši", "gosti iz galaksije",
-    "dom za vešanje", "underground", "podzemlje", "crna mačka, beli mačor",
+    "dom za vešanje", "crna mačka, beli mačor",
     "otac na službenom putu", "sjećaš li se dolly bell", "variola vera",
     "lepa sela lepo gore", "mi nismo anđeli", "bure baruta", "sabirni centar",
     "nacionalna klasa", "varljivo leto", "davitelj protiv davitelja",
     "specijalno vaspitanje", "kuduz", "ničija zemlja", "quo vadis, aida",
     "banović strahinja", "kiklop", "sokol ga nije volio", "skupljači perja",
     "žikina dinastija", "tesna koža", "montevideo", "južni vetar",
-    "metastaze", "kako je počeo rat na mom otoku", "svećenikova djeca"
+    "metastaze", "kako je počeo rat na mom otoku", "svećenikova djeca",
+    "glembajevi", "u raljama života", "samo jednom se ljubi", "okupacija u 26 slika",
+    "povratak otpisanih", "izbavitelj"
 ]
 
 BLOCKED_ORIGINAL_LANGS = {
