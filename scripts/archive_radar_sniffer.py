@@ -694,11 +694,12 @@ def run_archive_radar_sniffer():
                             )
                             continue
 
-                # Put B: Verificirani 18+ film iz pouzdane 18+ kolekcije bez TMDB zapisa
+                # Put B: Verificirani 18+ film iz pouzdane 18+ kolekcije bez TMDB zapisa (uključujući zapise gdje arch_rt==0 uz >=360MB)
+                eff_rt = arch_rt if arch_rt >= 35 else (65 if (arch_rt == 0 and sz_mb >= 360) else arch_rt)
                 ok_xxx, xxx_title = is_verified_non_tmdb_xxx(
-                    ident, doc, arch_md, title_cands, max(arch_rt, 48) if arch_rt >= 35 else arch_rt, best
+                    ident, doc, arch_md, title_cands, max(eff_rt, 48) if eff_rt >= 35 else eff_rt, best
                 )
-                if not ok_xxx and arch_rt >= 35:
+                if not ok_xxx and eff_rt >= 35:
                     item_colls = arch_md.get("collection") or doc.get("collection") or []
                     if isinstance(item_colls, str):
                         item_colls = [item_colls]
@@ -808,6 +809,8 @@ def run_archive_radar_sniffer():
             if contains_hentai_or_adult(full_text_blob):
                 continue
 
+            if re.search(r"(?i)\b(?:x-rated|adult\s+movies|mario\s+warfare|greatest\s+adult)\b", full_text_blob):
+                continue
             concert_mtype, concert_genres = classify_concert_route(details, arch_md, ident, clean_fn, clean_raw_title)
             if concert_mtype == "concert" and concert_genres:
                 save_cid = ident if len(movie_groups) == 1 else f"{ident},tmdb-{mid}"
@@ -889,6 +892,8 @@ def run_archive_radar_sniffer():
             if has_non_original_dub_audio(arch_md, ident, clean_fn, clean_raw_title, details.get("original_language", "")):
                 continue
 
+            if not isinstance(details, dict):
+                continue
             g_ids = set(details.get("genre_ids") or [])
             if not (g_ids & NARRATIVE_GENRE_IDS):
                 continue
