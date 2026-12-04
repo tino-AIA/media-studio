@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Što sinkronizirati (all, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams, tag_christmas_movies)'
+        description: 'Što sinkronizirati (all, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams, tag_christmas_movies, clean_exyu_cartoons)'
         required: true
         default: 'all'
         type: choice
@@ -35,6 +35,7 @@ on:
           - disguised_videos
           - check_dead_streams
           - tag_christmas_movies
+          - clean_exyu_cartoons
 
 concurrency:
   group: sync-catalog-${{ github.event.schedule || github.event.inputs.target || 'default' }}
@@ -539,9 +540,29 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -u scripts/tag_christmas_movies.py
 
+  clean-exyu-cartoons:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'clean_exyu_cartoons'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Clean Ex-Yu Movies & Separate Short Cartoon Series
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -u scripts/clean_exyu_and_cartoons.py
+
   keep-repo-alive:
     if: always()
-    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers, check-dead-streams, tag-christmas-movies]
+    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers, check-dead-streams, tag-christmas-movies, clean-exyu-cartoons]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
