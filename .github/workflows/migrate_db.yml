@@ -1,0 +1,28 @@
+name: Migrate Supabase DB
+
+on:
+  workflow_dispatch:
+    inputs:
+      new_supabase_url:
+        description: 'Novi Supabase Project URL'
+        required: true
+      new_supabase_service_key:
+        description: 'Novi Supabase secret key'
+        required: true
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests
+      - name: Run DB Migration
+        env:
+          OLD_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          OLD_SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          NEW_SUPABASE_URL: ${{ inputs.new_supabase_url }}
+          NEW_SUPABASE_KEY: ${{ inputs.new_supabase_service_key }}
+        run: python -u scripts/migrate_supabase.py
