@@ -129,6 +129,20 @@ def fetch_tmdb_concert_poster(query_title, year, used_urls):
     return ""
 
 
+def wiki_get(url, params):
+    for attempt in range(2):
+        try:
+            r = requests.get(url, params=params, timeout=(4, 8))
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code in (429, 502, 503, 504) and attempt == 0:
+                time.sleep(0.8)
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.4)
+    return None
+
+
 def fetch_wikipedia_page_images(search_queries, used_urls):
     """Searches English Wikipedia pages and collects main pageimage + page gallery images."""
     candidates = []
@@ -137,7 +151,7 @@ def fetch_wikipedia_page_images(search_queries, used_urls):
     for q in search_queries:
         if not q or len(q) < 3:
             continue
-        search_data = safe_get(
+        search_data = wiki_get(
             "https://en.wikipedia.org/w/api.php",
             params={
                 "action": "query",
@@ -146,7 +160,6 @@ def fetch_wikipedia_page_images(search_queries, used_urls):
                 "srlimit": 3,
                 "format": "json",
             },
-            headers=WIKI_HEADERS,
         )
         for hit in (search_data or {}).get("query", {}).get("search", []):
             p_title = hit.get("title") or ""
@@ -155,7 +168,7 @@ def fetch_wikipedia_page_images(search_queries, used_urls):
             seen_titles.add(p_title)
 
             # 1) Page thumbnail (official poster/cover/photo)
-            pi_data = safe_get(
+            pi_data = wiki_get(
                 "https://en.wikipedia.org/w/api.php",
                 params={
                     "action": "query",
@@ -166,7 +179,6 @@ def fetch_wikipedia_page_images(search_queries, used_urls):
                     "format": "json",
                     "redirects": 1,
                 },
-                headers=WIKI_HEADERS,
             )
             pages = (pi_data or {}).get("query", {}).get("pages", {})
             for page_obj in pages.values():
@@ -181,7 +193,7 @@ def fetch_wikipedia_page_images(search_queries, used_urls):
                     if im.get("title") and is_valid_image_candidate(im.get("title"))
                 ][:8]
                 if img_titles:
-                    ii_data = safe_get(
+                    ii_data = wiki_get(
                         "https://en.wikipedia.org/w/api.php",
                         params={
                             "action": "query",
@@ -191,7 +203,6 @@ def fetch_wikipedia_page_images(search_queries, used_urls):
                             "iiurlwidth": 600,
                             "format": "json",
                         },
-                        headers=WIKI_HEADERS,
                     )
                     for i_page in (ii_data or {}).get("query", {}).get("pages", {}).values():
                         ii_list = i_page.get("imageinfo") or []
@@ -219,7 +230,7 @@ def fetch_wikimedia_commons_photos(artist_or_event, used_urls):
     if not artist_or_event or len(artist_or_event) < 3:
         return []
     out = []
-    data = safe_get(
+    data = wiki_get(
         "https://commons.wikimedia.org/w/api.php",
         params={
             "action": "query",
@@ -232,7 +243,6 @@ def fetch_wikimedia_commons_photos(artist_or_event, used_urls):
             "iiurlwidth": 600,
             "format": "json",
         },
-        headers=WIKI_HEADERS,
     )
     pages = (data or {}).get("query", {}).get("pages", {})
     for p in pages.values():
@@ -298,7 +308,9 @@ def find_unique_concert_poster(title, year, used_urls, artist_pool_cache):
 
 
 def is_clean_full_concert(row):
-    title = str(row.get("title") or "").strip()
+    raw_title = str(row.get("title") or "").strip()
+    # Prvo očisti vodeće zagrade/zareze (npr. ") VH1 Divas Live" -> "VH1 Divas Live")
+    title = re.sub(r"^[\s,.\-–—:;)\]]+", "", raw_title).strip()
     ident = str(row.get("archive_id") or "").strip()
     stream_url = str(row.get("stream_url") or "").strip()
     dur = int(row.get("archive_runtime") or 0)
@@ -309,14 +321,24 @@ def is_clean_full_concert(row):
         return False, "neispravan naziv"
     if SINGLE_SONG_CLIP_RE.search(title):
         return False, "pojedinačna pjesma / najava"
-    if CONCERT_JUNK_RE.search(f"{ident} {title}"):
-        return False, "junk/intervju/trailer"
     if contains_hentai_or_adult(ident, title) or contains_blocked_regional_or_arabic(ident, title):
         return False, "18+ ili blokirana regija"
+
+    matched_artist, _, _ = extract_artist_and_event(title)
+    is_live_event = bool(re.search(r"(?i)\b(live|concert|koncert|tour|unplugged|festival|wembley|budokan|montreux|ritz|scala|divas)\b", f"{ident} {title}"))
+
+    # Poznati svjetski/Ex-Yu izvođači na koncertima ne brišu se zbog "Tokyo/Japanese/Russian" u opisu ili "+ Interview"
+    if matched_artist and is_live_event:
+        if 0 < dur < 10:
+            return False, f"prekratko ({dur} min < 10 min)"
+        return True, ""
+
+    if CONCERT_JUNK_RE.search(f"{ident} {title}"):
+        return False, "junk/intervju/trailer"
     if NON_MAINSTREAM_CONCERT_RE.search(f"{ident} {title}"):
         return False, "ne-mainstream jezik/regija"
-    if dur > 0 and dur < 22:
-        return False, f"prekratko ({dur} min < 22 min)"
+    if 0 < dur < 18:
+        return False, f"prekratko ({dur} min < 18 min)"
     return True, ""
 
 
@@ -325,6 +347,17 @@ def run_concerts_audit():
     print("=== [CONCERT AUDIT & UNIQUE POSTERS] Čišćenje koncerata i dohvat jedinstvenih plakata ===", flush=True)
 
     _, _, _, all_rows = fetch_existing_catalog_state("concert")
+    restored_count = 0
+    for r in all_rows:
+        if not r.get("is_valid", True):
+            ok, _ = is_clean_full_concert(r)
+            if ok:
+                r["is_valid"] = True
+                supabase_patch_row("catalog_items", r["id"], {"is_valid": True})
+                restored_count += 1
+    if restored_count:
+        print(f"  ↺ Vraćeno {restored_count} dobrih koncerata koji su bili greškom ugašeni.", flush=True)
+
     active_rows = [r for r in all_rows if r.get("is_valid", True)]
     print(f"  Ukupno koncerata u bazi: {len(all_rows)} | Aktivnih: {len(active_rows)}", flush=True)
 
