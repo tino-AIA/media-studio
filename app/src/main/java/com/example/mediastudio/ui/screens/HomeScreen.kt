@@ -161,7 +161,7 @@ fun HomeScreen(
             val genresText = sbItem?.genres?.take(2)?.joinToString(" • ").orEmpty()
             if (genresText.isNotBlank()) parts.add(genresText)
 
-            currentHeroMetaLine = parts.joinToString("   •   ").ifBlank { "Istaknuto na Media Studiju" }
+            currentHeroMetaLine = parts.joinToString("   •   ").ifBlank { "Istaknuto u Moje Kino" }
             currentHeroOverview = sbItem?.descriptionHr?.takeIf { it.isNotBlank() }
                 ?: movie.description.orEmpty()
         }
@@ -441,12 +441,24 @@ fun HomeScreen(
                                 )
                             }
 
-                            Text(
-                                text = "Media Studio",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp
-                            )
+                            Column(
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "Moje Kino",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                    lineHeight = 20.sp
+                                )
+                                Text(
+                                    text = "by Tino",
+                                    color = Color(0xFFB0B0B0),
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp
+                                )
+                            }
 
                             Spacer(modifier = Modifier.width(6.dp))
 
@@ -1027,7 +1039,7 @@ fun HomeScreen(
             },
             text = {
                 Text(
-                    text = "Da li ste sigurni da želite izaći iz aplikacije Media Studio?",
+                    text = "Da li ste sigurni da želite izaći iz aplikacije Moje Kino?",
                     color = Color.LightGray,
                     fontSize = 14.sp
                 )
