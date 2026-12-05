@@ -946,7 +946,9 @@ def run_authors_sync():
             "is_featured": tmdb_det["vote_average"] >= 8.0 and 16 not in tmdb_det["genre_ids"],
             "is_valid": True,
             "tmdb_runtime": tmdb_det["runtime"],
-            "archive_runtime": file_rt
+            "archive_runtime": file_rt,
+            "original_language": str(tmdb_det.get("original_language") or "").lower().strip(),
+            "production_countries": sorted({str(c).upper().strip() for c in (tmdb_det.get("countries") or []) if c})
         }
         supabase_upsert("catalog_items", [cat_row], "archive_id")
 
