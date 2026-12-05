@@ -16,15 +16,18 @@ android {
     namespace = "com.example.mediastudio"
     compileSdk = 34
 
-    val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 260
-    val appVersionCode = (runNumber - 259).coerceAtLeast(1)
+    val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 280
+    val baseRun = System.getenv("VERSION_BASE_RUN")?.toIntOrNull() ?: runNumber
+    val buildIndex = (runNumber - baseRun).coerceAtLeast(0)
+    val appVersionCode = 100 + buildIndex
+    val appVersionName = String.format(java.util.Locale.US, "%d.%02d", appVersionCode / 100, appVersionCode % 100)
 
     defaultConfig {
         applicationId = "com.example.mediastudio"
         minSdk = 24
         targetSdk = 34
         versionCode = appVersionCode
-        versionName = "1.$appVersionCode"
+        versionName = appVersionName
 
         val mirrorUrl = (localProperties.getProperty("MIRROR_URL") ?: System.getenv("MIRROR_URL") ?: "").trim()
         val mirrorApiKey = (localProperties.getProperty("MIRROR_API_KEY") ?: System.getenv("MIRROR_API_KEY") ?: "").trim()
