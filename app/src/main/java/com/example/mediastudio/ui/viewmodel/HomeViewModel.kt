@@ -929,7 +929,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val countries = item.productionCountries.map { it.trim().uppercase() }.toSet()
 
         // Isključi brazilski portugalac (BR bez PT)
-        if (lang == "pt" && "BR" in countries && "PT" not in countries) return false
+        if (lang == "pt" && "BR" in countries && "PT" !in countries) return false
 
         val langOk = lang in allowedLanguagesSet
         val countryOk = countries.any { it in allowedCountriesSet }
