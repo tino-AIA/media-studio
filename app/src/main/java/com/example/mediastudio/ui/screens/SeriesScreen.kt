@@ -131,12 +131,10 @@ private suspend fun translateSeriesDescriptionToCroatian(text: String): String =
     }
     try {
         val limitedText = trimmedInput
-            .replace("
-", "
-")
-            .replace(Regex("\n+"), ". ")
+            .replace("\r\n", "\n")
+            .replace(Regex("\\n+"), ". ")
             .take(1600)
-        val sentences = limitedText.split(Regex("(?<=[.!?])\s+"))
+        val sentences = limitedText.split(Regex("(?<=[.!?])\\s+"))
         val translatedBuilder = StringBuilder()
 
         for (sentence in sentences) {
@@ -177,7 +175,7 @@ private fun extractSeriesAwardsHr(text: String): String {
         "emmy", "oscar", "zlatni globus", "golden globe", "bafta",
         "nagrada", "nagradu", "nagrađen", "nagrađena", "award"
     )
-    return text.split(Regex("(?<=[.!?])\s+"))
+    return text.split(Regex("(?<=[.!?])\\s+"))
         .filter { s -> keys.any { k -> s.lowercase().contains(k) } }
         .map { it.trim() }
         .distinct()
@@ -186,7 +184,7 @@ private fun extractSeriesAwardsHr(text: String): String {
 }
 
 private fun extractSeriesCastHr(text: String): String {
-    val m = Regex("(?i)(?:glavne uloge|glavni glumci|uloge|glume|starring|cast)\s*[:\-–]?\s*([^\n.]{4,160})").find(text)
+    val m = Regex("(?i)(?:glavne uloge|glavni glumci|uloge|glume|starring|cast)\\s*[:\\-–]?\\s*([^\\n.]{4,160})").find(text)
     return m?.groupValues?.get(1)?.trim().orEmpty()
 }
 
@@ -194,7 +192,7 @@ private suspend fun fetchTmdbSeriesDetailsHr(tmdbId: Int, title: String): TmdbSe
     try {
         var resolvedId = tmdbId
         if (resolvedId <= 0) {
-            val cleanTitle = title.replace(Regex("\(\d{4}\)"), "").trim()
+            val cleanTitle = title.replace(Regex("\\(\\d{4}\\)"), "").trim()
             if (cleanTitle.length >= 2) {
                 val encodedQ = URLEncoder.encode(cleanTitle, "UTF-8")
                 val searchUrl = "https://api.themoviedb.org/3/search/tv?api_key=$SERIES_TMDB_API_KEY&query=$encodedQ&language=hr-HR"
@@ -263,7 +261,7 @@ private suspend fun fetchTmdbSeriesDetailsHr(tmdbId: Int, title: String): TmdbSe
 
 private suspend fun fetchSeriesWikiHr(titlesToTry: List<String>): String = withContext(Dispatchers.IO) {
     val cleanTitles = titlesToTry
-        .map { it.replace(Regex("\(\d{4}\)"), "").trim() }
+        .map { it.replace(Regex("\\(\\d{4}\\)"), "").trim() }
         .filter { it.isNotBlank() }
         .distinct()
 
@@ -323,7 +321,7 @@ fun SeriesScreen(
     val resolvedYear = remember(series.identifier, series.year, series.title) {
         series.year?.takeIf { it.isNotBlank() && it != "0" }
             ?: sbItem?.releaseYear?.takeIf { it > 0 }?.toString()
-            ?: Regex("\(\s*(19\d{2}|20\d{2})\s*\)").find(series.title)?.groupValues?.get(1)
+            ?: Regex("\\(\\s*(19\\d{2}|20\\d{2})\\s*\\)").find(series.title)?.groupValues?.get(1)
             ?: ""
     }
 
@@ -379,8 +377,7 @@ fun SeriesScreen(
 
         val combinedText = listOf(finalHrDesc, wikiHr, dbDescHr, archiveDescHr)
             .filter { it.isNotBlank() }
-            .joinToString("
-")
+            .joinToString("\n")
         seriesDirectorHr = tmdbSeries.creators
         seriesCastHr = tmdbSeries.cast.ifBlank { extractSeriesCastHr(combinedText) }
         seriesAwardsHr = extractSeriesAwardsHr(combinedText)
