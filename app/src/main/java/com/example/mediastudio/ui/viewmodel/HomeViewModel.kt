@@ -919,19 +919,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             return true
         }
 
-        if (mainstreamStudioOrLangRegex.containsMatchIn(blob)) return false
-        return item.backdropUrl.isBlank() || item.descriptionHr.length < 60
+        return false
     }
 
     private fun computeDisplaySortScore(item: SupabaseCatalogItem): Double {
         val isNiche = isNonMainstreamRegionalItem(item)
-        if (isNiche) {
-            return (item.rating * 10.0) - 500_000.0
-        }
         val isJpLandmark = isJapaneseIndustryLandmark(item)
-        val cinemaOriginBonus = if (isJpLandmark) 800.0 else 3000.0
-        // Primarno ukupna TMDB ocjena (rating), uz mainstream Hollywood/EU/Ex-Yu prednost i blagi utjecaj popularnosti
-        return (item.rating * 2500.0) + cinemaOriginBonus + (item.popularityScore * 0.15)
+        val cinemaOriginBonus = when {
+            isNiche -> -4000.0
+            isJpLandmark -> 900.0
+            else -> 2500.0
+        }
+        // Primarno ukupna TMDB ocjena (rating), uz prednost mainstream produkcije i utjecaj popularnosti
+        return (item.rating * 2200.0) + cinemaOriginBonus + (item.popularityScore * 0.35)
     }
 
     private fun rankCatalogItemsForDisplay(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
@@ -1987,7 +1987,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val isModernOrClassic = item.releaseYear == 0 ||
                         item.releaseYear >= 1970 ||
                         (item.rating in 7.7..9.2)
-                    matchesGenre && isModernOrClassic && !isNonMainstreamRegionalItem(item)
+                    matchesGenre && isModernOrClassic
                 }
             )
         }
