@@ -10,13 +10,21 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    TMDB_IMG_BACKDROP,
+    TMDB_IMG_POSTER,
     clean_filename_to_title,
     compute_aspect_tier,
+    compute_hollywood_popularity_score,
     contains_blocked_regional_or_arabic,
     contains_hentai_or_adult,
+    determine_primary_genres,
+    extract_year_from_text,
     fetch_existing_catalog_state,
+    get_tmdb_movie_details,
+    is_allowed_mainstream_production,
     normalize_for_exact_title_compare,
     safe_get,
+    sanitize_tmdb_rating,
     state_lock,
     supabase_patch_row,
 )
@@ -342,10 +350,149 @@ def is_clean_full_concert(row):
     return True, ""
 
 
+
+TRUE_CONCERT_EVENT_RE = re.compile(
+    r"(?i)(?:\b(?:live|concert|koncert|tour|turneja|unplugged|mtv\s+unplugged|vh1|"
+    r"wembley|budokan|montreux|woodstock|glastonbury|rock\s+in\s+rio|live\s+aid|"
+    r"farm\s+aid|usa\s+for\s+africa|madison\s+square\s+garden|royal\s+albert\s+hall|"
+    r"red\s+rocks|opera|symphony|philharmonic|orchestra|recital|classic\s+albums|"
+    r"in\s+concert|world\s+tour|live\s+at|live\s+in|live\s+from|divas\s+live|"
+    r"acoustic\s+session|ballet|requiem|concerto|sonata)\b)"
+)
+
+AMBIGUOUS_SINGLE_WORD_BANDS = {
+    "kiss", "queen", "yes", "rush", "cream", "bread", "america", "chicago",
+    "boston", "kansas", "europe", "journey", "heart", "police", "doors",
+    "blur", "oasis", "muse", "tool", "korn", "ghost", "train", "sia", "pink",
+    "bush", "live", "cake", "hole", "garbage", "sleeper", "pulp", "suede",
+    "travis", "keane", "elbow", "doves", "athlete", "starsailor", "razorlight",
+    "brandy", "monica", "ashanti", "ciara", "usher", "drake", "prince", "madonna",
+    "cher", "adele", "seal", "moby", "beck", "styx", "toto", "abba", "aqua", "steps"
+}
+
+
+def search_tmdb_movie_for_misplaced_concert(title, year):
+    if not TMDB_API_KEY or not title or len(title) < 3:
+        return 0
+    clean_q = re.sub(r"\(\d{4}\)", "", title).strip()
+    params = {
+        "api_key": TMDB_API_KEY,
+        "query": clean_q,
+        "include_adult": "false",
+    }
+    if year and 1920 <= year <= 2026:
+        params["year"] = str(year)
+    data = safe_get("https://api.themoviedb.org/3/search/movie", params=params)
+    target_norm = normalize_for_exact_title_compare(clean_q)
+    for res in (data or {}).get("results", [])[:5]:
+        cand_titles = [res.get("title") or "", res.get("original_title") or ""]
+        if any(normalize_for_exact_title_compare(ct) == target_norm for ct in cand_titles if ct):
+            cand_y = extract_year_from_text(res.get("release_date") or "")
+            if not year or not cand_y or abs(cand_y - year) <= 1:
+                return int(res.get("id") or 0)
+    return 0
+
+
+def check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
+    """Detektira igrane i animirane filmove koji su greškom završili u koncertima
+    (npr. zbog riječi Kiss, Queen, Rock, Heavy Metal, Sing, Barbie) i vraća ih u filmove/crtiće."""
+    title = str(row.get("title") or "").strip()
+    ident = str(row.get("archive_id") or "").strip()
+    rel_year = int(row.get("release_year") or 0)
+    tmdb_id = int(row.get("tmdb_id") or 0)
+
+    has_concert_word = bool(TRUE_CONCERT_EVENT_RE.search(f"{title} {ident}"))
+
+    # Ako nema tmdb_id, provjeri samo ako nema koncertnu riječ u naslovu i izgleda kao igrani/animirani film
+    if tmdb_id <= 0 and not has_concert_word:
+        if re.search(r"(?i)\b(?:kiss|queen|rock|barbie|sing|heavy\s+metal|romeo|juliet|strangers|mystery|killer|deadly|dragon|butcher|hearts|school)\b", title):
+            tmdb_id = search_tmdb_movie_for_misplaced_concert(title, rel_year)
+
+    if tmdb_id <= 0:
+        return False
+
+    details = get_tmdb_movie_details(tmdb_id)
+    if not details:
+        return False
+
+    genre_ids = set(details.get("genre_ids") or [])
+    orig_t = details.get("orig_title") or ""
+    hr_t = details.get("hr_title") or ""
+    overview = details.get("overview_hr") or ""
+
+    # Pravi koncertni/glazbeni filmovi na TMDB-u imaju žanr Music (10402) ili su glazbeni dokumentarci (99) s koncertnim signalom
+    is_music_genre = 10402 in genre_ids
+    is_music_doc = (99 in genre_ids) and (
+        has_concert_word
+        or bool(re.search(r"(?i)\b(?:band|bend|glazb|rock|punk|metal|jazz|blues|singer|pjevač|turnej|album|koncert|festival|woodstock|pink\s+floyd|queen|metallica|nirvana|beatles|stones|bowie)\b", f"{orig_t} {hr_t} {overview}"))
+    )
+
+    if is_music_genre or is_music_doc:
+        return False
+
+    # Ako u naslovu ima izričitu koncertnu riječ (npr. "Queen: Live at Wembley", "Kiss: Animalize Live"), ostavi kao koncert
+    if has_concert_word and 16 not in genre_ids:
+        return False
+
+    # Ovo NIJE koncert nego igrani ili animirani film!
+    if tmdb_id in existing_movie_tmdb_ids:
+        supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+        print(f"  ↪ [PREBAČENO - VEĆ U FILMOVIMA] {title} ({rel_year}) [tmdb:{tmdb_id}]", flush=True)
+        return True
+
+    if not is_allowed_mainstream_production(details):
+        supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+        print(f"  ✕ [UKLONJEN NE-MAINSTREAM FILM IZ KONCERATA] {title} ({rel_year}) [tmdb:{tmdb_id}]", flush=True)
+        return True
+
+    orig_lang = (details.get("original_language") or "").lower()
+    resolved_year = extract_year_from_text(details.get("release_date") or "") or rel_year
+    vote_avg = float(details.get("vote_average") or 0.0)
+    clean_genres = determine_primary_genres(
+        details["genre_ids"],
+        details["companies"],
+        orig_t,
+        hr_t,
+        overview,
+        None,
+        orig_lang=orig_lang,
+        countries=details.get("countries"),
+        rel_year=resolved_year,
+        vote_average=vote_avg,
+        has_backdrop=bool(details.get("backdrop_path")),
+    )[:3]
+
+    new_pop = compute_hollywood_popularity_score(details, resolved_year, 55)
+    patch = {
+        "tmdb_id": tmdb_id,
+        "media_type": "movie",
+        "genres": clean_genres,
+        "rating": sanitize_tmdb_rating(details),
+        "popularity_score": new_pop,
+        "original_language": orig_lang,
+        "production_countries": sorted({str(c).upper().strip() for c in (details.get("countries") or []) if c}),
+    }
+    if hr_t and orig_lang != "en":
+        patch["title"] = hr_t
+    if overview:
+        patch["description_hr"] = overview
+    if details.get("poster_path"):
+        patch["poster_url"] = f"{TMDB_IMG_POSTER}{details['poster_path']}"
+    if details.get("backdrop_path"):
+        patch["backdrop_url"] = f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}"
+
+    supabase_patch_row("catalog_items", row["id"], patch)
+    existing_movie_tmdb_ids.add(tmdb_id)
+    cat_label = "CRTIĆE" if 16 in genre_ids else "FILMOVE"
+    print(f"  ↪ [PREBAČENO U {cat_label}] {hr_t or title} ({resolved_year}) -> {clean_genres}", flush=True)
+    return True
+
+
 def run_concerts_audit():
     start_ts = time.monotonic()
     print("=== [CONCERT AUDIT & UNIQUE POSTERS] Čišćenje koncerata i dohvat jedinstvenih plakata ===", flush=True)
 
+    _, existing_movie_tmdb_ids, _, _ = fetch_existing_catalog_state("movie")
     _, _, _, all_rows = fetch_existing_catalog_state("concert")
     restored_count = 0
     for r in all_rows:
@@ -362,9 +509,13 @@ def run_concerts_audit():
     print(f"  Ukupno koncerata u bazi: {len(all_rows)} | Aktivnih: {len(active_rows)}", flush=True)
 
     disabled_count = 0
+    reclassified_count = 0
     kept_candidates = []
 
     for row in active_rows:
+        if check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
+            reclassified_count += 1
+            continue
         ok, reason = is_clean_full_concert(row)
         if not ok:
             supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
@@ -405,7 +556,7 @@ def run_concerts_audit():
                 dup_disabled += 1
 
     print(
-        f"  Čišćenje završeno: ugašeno {disabled_count} nekvalitetnih/kratkih + {dup_disabled} duplikata | "
+        f"  Čišćenje završeno: prebačeno u filmove/crtiće {reclassified_count}, ugašeno {disabled_count} nekvalitetnih/kratkih + {dup_disabled} duplikata | "
         f"Ostalo {len(final_kept)} čistih koncerata.",
         flush=True,
     )
