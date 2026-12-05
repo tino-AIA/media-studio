@@ -89,7 +89,7 @@ def extract_artist_and_event(title):
 
     matched_artist = ""
     for artist in ALL_KNOWN_ARTISTS:
-        if len(artist) >= 3 and re.search(rf"(?i){re.escape(artist.lower())}", low):
+        if len(artist) >= 3 and re.search(rf"(?i)\b{re.escape(artist.lower())}\b", low):
             matched_artist = artist
             break
 
@@ -99,7 +99,7 @@ def extract_artist_and_event(title):
         r"mtv\s+unplugged[^(\[\-|]*|live\s+aid[^(\[\-|]*|usa\s+for\s+africa[^(\[\-|]*|"
         r"woodstock[^(\[\-|]*|rock\s+in\s+rio[^(\[\-|]*|wembley[^(\[\-|]*|"
         r"madison\s+square\s+garden[^(\[\-|]*|royal\s+albert\s+hall[^(\[\-|]*|"
-        r"use\s+your\s+illusion[^(\[\-|]*|pulse|delicate\s+sound\s+of\s+thunder)",
+        r"use\s+your\s+illusion[^(\[\-|]*|pulse\b|delicate\s+sound\s+of\s+thunder)",
         clean,
     )
     event_phrase = event_match.group(0).strip(" -:|,.") if event_match else ""
@@ -402,6 +402,15 @@ def check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
     tmdb_id = int(row.get("tmdb_id") or 0)
 
     has_concert_word = bool(TRUE_CONCERT_EVENT_RE.search(f"{title} {ident}"))
+    matched_artist, _, _ = extract_artist_and_event(title)
+
+    # Ako je u naslovu poznati glazbeni izvođač (npr. "Megadeth: Rusted Pieces", "Metallica: Cliff 'Em All"),
+    # i nije riječ o animiranom filmu ni dvosmislenoj riječi (poput "Kiss" ili "Queen" bez dvotočke), ostavi u koncertima!
+    if matched_artist:
+        is_ambiguous = matched_artist.lower() in AMBIGUOUS_SINGLE_WORD_BANDS
+        has_artist_prefix = bool(re.match(rf"(?i)^{re.escape(matched_artist.lower())}\s*[:\-–—]", title))
+        if (not is_ambiguous or has_artist_prefix or has_concert_word):
+            return False
 
     # Ako nema tmdb_id, provjeri samo ako nema koncertnu riječ u naslovu i izgleda kao igrani/animirani film
     if tmdb_id <= 0 and not has_concert_word:
@@ -424,7 +433,7 @@ def check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
     is_music_genre = 10402 in genre_ids
     is_music_doc = (99 in genre_ids) and (
         has_concert_word
-        or bool(re.search(r"(?i)\b(?:band|bend|glazb|rock|punk|metal|jazz|blues|singer|pjevač|turnej|album|koncert|festival|woodstock|pink\s+floyd|queen|metallica|nirvana|beatles|stones|bowie)\b", f"{orig_t} {hr_t} {overview}"))
+        or bool(re.search(r"(?i)\b(?:band|bend|glazb|rock|punk|metal|jazz|blues|singer|pjevač|turnej|album|koncert|festival|woodstock|pink\s+floyd|queen|metallica|nirvana|beatles|stones|bowie|megadeth|iron\s+maiden|ac/dc)\b", f"{orig_t} {hr_t} {overview}"))
     )
 
     if is_music_genre or is_music_doc:
@@ -497,8 +506,14 @@ def run_concerts_audit():
     restored_count = 0
     for r in all_rows:
         if not r.get("is_valid", True):
+            t_str = str(r.get("title") or "").strip()
+            m_art, _, _ = extract_artist_and_event(t_str)
+            is_known_band_release = bool(m_art) and (
+                m_art.lower() not in AMBIGUOUS_SINGLE_WORD_BANDS
+                or bool(re.match(rf"(?i)^{re.escape(m_art.lower())}\s*[:\-–—]", t_str))
+            )
             ok, _ = is_clean_full_concert(r)
-            if ok:
+            if ok or is_known_band_release:
                 r["is_valid"] = True
                 supabase_patch_row("catalog_items", r["id"], {"is_valid": True})
                 restored_count += 1
