@@ -1008,60 +1008,77 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "(?i)\\b(fat\\s+burner|fitness|workout|aerobics|yoga|diet\\s+and|tv\\s+burp|sing-?alongs?|" +
             "sesame\\s+street|fraggle\\s+rock|thomas\\s*&\\s*friends|my\\s+little\\s+pony\\s+live|" +
             "tv\\s+globinho|live!|the\\s+world'?s\\s+biggest|classic\\s+collection|limited\\s+gold|" +
-            "enchanted\\s+tales|behind\\s+the\\s+scenes|making\\s+of|documentary|special|episode|season|lemonade)\\b"
+            "enchanted\\s+tales|behind\\s+the\\s+scenes|making\\s+of|documentary|special|episode|season|" +
+            "lemonade|goldenrod|meet\\s+the\\s+wild|wizards\\s+of\\s+waverly|tri\\s+musketira|mouse|zamjena)\\b"
     )
 
-    private val allowedTop10RegionRegex = Regex(
+    private val allowedTop10StudioOrRegionRegex = Regex(
         "(?i)\\b(hollywood|warner|universal|paramount|columbia|sony|20th\\s+century|disney|pixar|mgm|" +
             "lionsgate|new\\s+line|miramax|a24|dreamworks|bbc|itv|hbo|canal\\+|gaumont|pathe|" +
             "studio\\s+canal|tf1|zdf|ard|rai|cinecitta|medusa|atresmedia|rtve|telecinco|uk|usa|" +
             "american|british|french|italian|german|spanish|croatian|serbian|bosnian|slovenian|yugoslav)\\b"
     )
 
-    private fun isMainstreamWesternOrExYuTop10(item: SupabaseCatalogItem): Boolean {
-        if (isExYuItem(item)) return true
+    private fun isStrictTop10Eligible(item: SupabaseCatalogItem): Boolean {
+        // Isključivo stvarni TMDB zapisi s ocjenom (>= 7.0) — nikad zapisi bez TMDB ocjene ili s niskom ocjenom
+        if (item.tmdbId <= 0 || item.rating < 7.0) return false
+        if (nonLatinTitleRegex.containsMatchIn(item.title)) return false
+        if (top10NoisePenaltyRegex.containsMatchIn(item.title)) return false
+
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
         if (nonMainstreamRegionalRegex.containsMatchIn(blob)) return false
         if (blockedRegionalWordRegex.containsMatchIn(blob.lowercase())) return false
-        if (allowedTop10RegionRegex.containsMatchIn(blob)) return true
-        // Za naslove bez eksplicitne oznake studija/jezika u metapodacima dopusti samo ako imaju čisti latinični naslov i TMDB ocjenu >= 7.0
-        return item.tmdbId > 0 && item.rating >= 7.0 && !nonLatinTitleRegex.containsMatchIn(item.title)
+
+        if (isExYuItem(item)) return true
+        if (allowedTop10StudioOrRegionRegex.containsMatchIn(blob)) return true
+
+        // Ako u metapodacima nema eksplicitne oznake studija/zemlje, dopusti samo mainstream sadržaj s jakom TMDB ocjenom (>= 7.4) i pozadinom/opisom
+        return item.rating >= 7.4 && (item.backdropUrl.isNotBlank() || item.descriptionHr.length >= 40)
     }
 
     private fun computeConcertPriorityScore(item: SupabaseCatalogItem): Double {
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl}".lowercase()
-        val isAllowed = isMainstreamWesternOrExYuTop10(item)
-        var score = item.popularityScore + (item.rating * 350.0)
+        val eligible = isStrictTop10Eligible(item)
+        var score = item.rating * 1000.0 + item.popularityScore.coerceIn(0.0, 2500.0)
 
-        if (item.tmdbId > 0) score += 2600.0
-        if (item.isFeatured) score += 1600.0
-        if (officialConcertMarkersRegex.containsMatchIn(blob)) score += 2000.0
-        if (iconicConcertArtists.any { blob.contains(it) }) score += 3000.0
-        if (!isAllowed) score -= 5000.0 else score += 1500.0
+        if (item.isFeatured) score += 350.0
+        if (officialConcertMarkersRegex.containsMatchIn(blob)) score += 600.0
+        if (iconicConcertArtists.any { blob.contains(it) }) score += 800.0
+        if (!eligible) score -= 20000.0
 
         score += when (computeQualityTier(item)) {
-            2 -> 900.0
-            0 -> -400.0
+            2 -> 250.0
+            0 -> -1500.0
             else -> 0.0
         }
 
         if (bootlegConcertPenaltyRegex.containsMatchIn(blob)) {
-            score -= 4500.0
+            score -= 5000.0
         }
 
         return score
     }
 
     private fun rankConcertItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
-        if (items.size <= 1) return items
+        if (items.isEmpty()) return emptyList()
         val daySeed = System.currentTimeMillis() / 86_400_000L
-        val filtered = items.filter { isMainstreamWesternOrExYuTop10(it) }.ifEmpty { items }
-        val scored = filtered.map { item ->
-            val tmdbBonus = if (item.tmdbId > 0 && item.rating > 0.0) item.rating * 400.0 else 0.0
-            var h = (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor (daySeed * 2654435761L)
+        val eligiblePool = items.filter { isStrictTop10Eligible(it) }
+        val pool = if (eligiblePool.size >= 10) {
+            eligiblePool
+        } else {
+            items.filter { it.tmdbId > 0 && it.rating >= 6.8 && !nonLatinTitleRegex.containsMatchIn(it.title) && !top10NoisePenaltyRegex.containsMatchIn(it.title) }
+                .ifEmpty { items }
+        }
+
+        val scored = pool.map { item ->
+            var h = (item.tmdbId.toLong() * 6364136223846793005L) xor
+                (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor
+                (daySeed * 2654435761L)
             h = (h xor (h ushr 33)) * -49064778989728563L
-            val jitter = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) * 450.0
-            item to (computeConcertPriorityScore(item) + tmdbBonus + jitter)
+            val unit = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) // 0.0 .. 1.0
+            // Primarno ukupna TMDB ocjena; dnevna rotacija (do 0.35 ocjene) samo mijenja redoslijed vrhunskih naslova
+            val effectiveRating = item.rating + (unit * 0.35)
+            item to (computeConcertPriorityScore(item) + (effectiveRating * 1000.0))
         }.sortedWith(
             compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
                 .thenByDescending { it.first.rating }
@@ -1090,17 +1107,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return picked
     }
 
-    private fun isTop10QualityCandidate(item: SupabaseCatalogItem): Boolean {
-        if (item.tmdbId <= 0 || item.rating < 6.8) return false
-        if (!isMainstreamWesternOrExYuTop10(item)) return false
-        if (top10NoisePenaltyRegex.containsMatchIn(item.title)) return false
-        if (item.mediaType == "movie") {
-            val runtime = if (item.tmdbRuntime > 0) item.tmdbRuntime else item.archiveRuntime
-            if (runtime in 1..64) return false
-        }
-        return true
-    }
-
     private fun rankTop10Items(
         items: List<SupabaseCatalogItem>,
         minRating: Double = 7.0
@@ -1108,7 +1114,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (items.isEmpty()) return emptyList()
         val daySeed = System.currentTimeMillis() / 86_400_000L
 
-        fun dailyScore(item: SupabaseCatalogItem): Double {
+        fun generalTmdbDailyScore(item: SupabaseCatalogItem): Double {
             var h = (item.tmdbId.toLong() * 6364136223846793005L) xor
                 (item.archiveId.hashCode().toLong() * 1442695040888963407L) xor
                 (daySeed * 2654435761L)
@@ -1116,34 +1122,29 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             h = (h xor (h ushr 33)) * -4265267296055464877L
             h = h xor (h ushr 33)
             val unit = ((h ushr 11).toDouble() / (1L shl 53).toDouble()) // 0.0 .. 1.0
-            val popBoost = (item.popularityScore.coerceIn(0.0, 3000.0) / 3000.0) * 1.10
-            val featuredBoost = if (item.isFeatured) 0.40 else 0.0
-            // Primarno visoka TMDB ocjena + popularnost, uz svakodnevnu rotaciju (0.55) među najboljima
-            return item.rating + popBoost + featuredBoost + (unit * 0.55)
+            // Isključivo ukupna TMDB ocjena + blaga dnevna rotacija (0.35 boda) za svakodnevnu promjenu među vrhunskim naslovima
+            val popTieBreaker = (item.popularityScore.coerceIn(0.0, 2000.0) / 2000.0) * 0.15
+            return item.rating + popTieBreaker + (unit * 0.35)
         }
 
-        val strictPool = items.filter { isTop10QualityCandidate(it) && it.rating >= minRating }
+        val strictPool = items.filter { isStrictTop10Eligible(it) && it.rating >= minRating }
         val pool = when {
             strictPool.size >= 10 -> strictPool
-            items.count { isTop10QualityCandidate(it) } >= 10 -> items.filter { isTop10QualityCandidate(it) }
-            items.count { item ->
-                item.tmdbId > 0 && item.rating >= 6.5 && isMainstreamWesternOrExYuTop10(item) && !top10NoisePenaltyRegex.containsMatchIn(item.title)
-            } >= 10 -> items.filter { item ->
-                item.tmdbId > 0 && item.rating >= 6.5 && isMainstreamWesternOrExYuTop10(item) && !top10NoisePenaltyRegex.containsMatchIn(item.title)
-            }
-            else -> items.filter { it.tmdbId > 0 && isMainstreamWesternOrExYuTop10(it) && it.rating > 0.0 }
-                .ifEmpty { items.filter { isMainstreamWesternOrExYuTop10(it) } }
+            items.count { isStrictTop10Eligible(it) } >= 10 -> items.filter { isStrictTop10Eligible(it) }
+            items.count { it.tmdbId > 0 && it.rating >= 6.8 && !nonLatinTitleRegex.containsMatchIn(it.title) && !top10NoisePenaltyRegex.containsMatchIn(it.title) } >= 10 ->
+                items.filter { it.tmdbId > 0 && it.rating >= 6.8 && !nonLatinTitleRegex.containsMatchIn(it.title) && !top10NoisePenaltyRegex.containsMatchIn(it.title) }
+            else -> items.filter { it.tmdbId > 0 && it.rating > 0.0 && !nonLatinTitleRegex.containsMatchIn(it.title) }
         }
 
         val rankedAll = pool
-            .map { it to dailyScore(it) }
+            .map { it to generalTmdbDailyScore(it) }
             .sortedWith(
                 compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
                     .thenByDescending { it.first.rating }
             )
             .map { it.first }
 
-        // Rasporedi po žanrovima (round-robin: iz svakog žanra po malo najboljih TMDB naslova za taj dan)
+        // Raspodjela iz svakog žanra pomalo (round-robin) po ukupnoj TMDB ocjeni uz dnevnu rotaciju
         val genreGroups = LinkedHashMap<String, MutableList<SupabaseCatalogItem>>()
         for (item in rankedAll) {
             val primaryGenre = item.genres.firstOrNull { g ->
@@ -1334,7 +1335,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 genre.isAuthorCollection -> if (authorList.isNotEmpty()) genre to authorList else null
                 genre.isFranchiseCollection -> if (franchiseList.isNotEmpty()) genre to franchiseList else null
                 genre.title == "Top 10 danas" -> {
-                    val top10 = rankTop10Items(liveActionMovies, minRating = 6.0)
+                    val top10 = rankTop10Items(liveActionMovies, minRating = 7.0)
                         .take(10)
                         .map { it.toArchiveMovie() }
                     top10.forEach { usedMovieIdsOnHome.add(it.identifier) }
@@ -1388,7 +1389,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val builtAnimationCategories = animationGenreDefinitions.mapNotNull { genre ->
             when (genre.title) {
                 "Top 10 animiranih" -> {
-                    val top10 = rankTop10Items(featureAnimations, minRating = 6.0).take(10).map { it.toArchiveMovie() }
+                    val top10 = rankTop10Items(featureAnimations, minRating = 7.0).take(10).map { it.toArchiveMovie() }
                     if (top10.isNotEmpty()) genre to top10 else null
                 }
                 "Disney i Pixar klasici" -> {
@@ -1439,7 +1440,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val builtSeriesCategories = seriesGenreDefinitions.mapNotNull { genre ->
             when {
                 genre.title.startsWith("Top 10") -> {
-                    val top10 = rankTop10Items(liveActionSeries, minRating = 6.0).take(10).map { it.toArchiveMovie() }
+                    val top10 = rankTop10Items(liveActionSeries, minRating = 7.0).take(10).map { it.toArchiveMovie() }
                     if (top10.isNotEmpty()) genre to top10 else null
                 }
                 genre.title == "Ex-Yu serije" -> {
