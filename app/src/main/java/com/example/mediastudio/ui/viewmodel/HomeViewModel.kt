@@ -880,58 +880,50 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val strictBannedRegionRegex = Regex(
-        """(?i)(?:\b(?:korean|kor|chinese|chi|mandarin|cantonese|taiwan|taiwanese|hong\s*kong|hk|""" +
-            """hindi|bollywood|tollywood|kollywood|malay|malaysia|indonesian|indonesia|tagalog|bahasa|""" +
-            """thai|tha|vietnamese|vie|arabic|arab|turkish|tur|greek|gre|ell|russian|rus|polish|pol|""" +
-            """hungarian|hun|czech|ces|romanian|ron|sinetron|telenovela|anime|hentai|yaoi|yuri|""" +
-            """toho|toei|shochiku|kadokawa|daiei|nikkatsu|kamen\s+rider|ultraman|super\s+sentai)\b|""" +
-            """[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0370-\u03FF\u0400-\u04FF\u0600-\u06FF\u0900-\u0D7F])"""
+        """(?i)(?:\b(?:japanese|jap|jpn|korean|kor|chinese|chi|mandarin|cantonese|taiwan|taiwanese|hong\s*kong|hk|""" +
+            """hindi|bollywood|tollywood|kollywood|telugu|tamil|urdu|punjabi|bengali|malayalam|marathi|gujarati|kannada|""" +
+            """malay|malaysia|indonesian|indonesia|tagalog|bahasa|sinetron|telenovela|""" +
+            """thai|tha|vietnamese|vie|arabic|arab|islam|quran|muslim|sheikh|persian|farsi|""" +
+            """turkish|tur|greek|gre|ell|russian|rus|ukrainian|ukr|polish|pol|hungarian|hun|czech|ces|romanian|ron|""" +
+            """anime|hentai|ecchi|yaoi|yuri|toho|toei|shochiku|kadokawa|daiei|nikkatsu|""" +
+            """kamen\s+rider|ultraman|super\s+sentai|gundam|doraemon|kurosawa|miyazaki|ghibli)\b|""" +
+            """[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0370-\u03FF\u0400-\u04FF\u0600-\u06FF\u0750-\u077F\u0900-\u0D7F])"""
     )
 
-    private val iconicJapaneseCinemaRegex = Regex(
-        """(?i)\b(?:kurosawa|seven\s+samurai|sedam\s+samuraja|rashomon|yojimbo|ran|akira|""" +
-            """spirited\s+away|chihiro|princess\s+mononoke|princeza\s+mononoke|my\s+neighbor\s+totoro|""" +
-            """moj\s+susjed\s+totoro|howl'?s\s+moving\s+castle|pokretni\s+dvorac|grave\s+of\s+the\s+fireflies|""" +
-            """groblje\s+svitaca|nausicaa|laputa|kikis\s+delivery|porco\s+rosso|ponyo|the\s+wind\s+rises|""" +
-            """your\s+name|suzume|tokyo\s+story|tokijska\s+priča|harakiri|battle\s+royale)\b"""
+    private val allowedHollywoodEuEnglishRegex = Regex(
+        """(?i)\b(?:hollywood|warner|universal|paramount|columbia|sony|20th\s+century|disney|pixar|mgm|lionsgate|""" +
+            """new\s+line|miramax|a24|dreamworks|bbc|itv|hbo|canal\+|gaumont|pathe|studio\s+canal|tf1|zdf|ard|rai|""" +
+            """cinecitta|medusa|atresmedia|rtve|telecinco|usa|united\s+states|american|uk|united\s+kingdom|british|""" +
+            """canada|canadian|australia|australian|new\s+zealand|ireland|irish|""" +
+            """france|french|germany|german|italy|italian|spain|spanish|portugal|portuguese|""" +
+            """netherlands|dutch|belgium|belgian|sweden|swedish|denmark|danish|norway|norwegian|finland|finnish|""" +
+            """austria|austrian|switzerland|swiss|croatia|croatian|serbia|serbian|bosnia|bosnian|slovenia|slovenian|yugoslavia|yugoslav)\b"""
     )
-
-    private fun isJapaneseIndustryLandmark(item: SupabaseCatalogItem): Boolean {
-        val blob = "${item.title} ${item.archiveId} ${item.descriptionHr}"
-        val hasLandmarkTitle = iconicJapaneseCinemaRegex.containsMatchIn(blob)
-        val hasHighTmdbLandmark = item.tmdbId > 0 && item.rating >= 7.8 && item.popularityScore >= 2500.0 &&
-            (blob.contains("japanese", ignoreCase = true) || blob.contains("japan", ignoreCase = true))
-        return hasLandmarkTitle || hasHighTmdbLandmark
-    }
 
     private fun isNonMainstreamRegionalItem(item: SupabaseCatalogItem): Boolean {
         if (isExYuItem(item)) return false
+        if (nonLatinTitleRegex.containsMatchIn(item.title)) return true
 
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
         if (blockedRegionalWordRegex.containsMatchIn(blob.lowercase())) return true
-
-        val isJapanese = blob.contains("japanese", ignoreCase = true) ||
-            blob.contains("japan", ignoreCase = true) ||
-            blob.contains("jpn", ignoreCase = true)
-
-        if (strictBannedRegionRegex.containsMatchIn(blob)) {
-            if (isJapanese && isJapaneseIndustryLandmark(item)) return false
-            return true
-        }
+        if (strictBannedRegionRegex.containsMatchIn(blob)) return true
 
         return false
     }
 
     private fun computeDisplaySortScore(item: SupabaseCatalogItem): Double {
-        val isNiche = isNonMainstreamRegionalItem(item)
-        val isJpLandmark = isJapaneseIndustryLandmark(item)
-        val cinemaOriginBonus = when {
-            isNiche -> -100_000.0
-            isJpLandmark -> 900.0
-            else -> 2500.0
+        val isExYu = isExYuItem(item)
+        val isDisallowedRegion = isNonMainstreamRegionalItem(item)
+        val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
+        val hasAllowedStudioOrRegion = isExYu || allowedHollywoodEuEnglishRegex.containsMatchIn(blob)
+
+        val originBonus = when {
+            isDisallowedRegion -> -250_000.0
+            hasAllowedStudioOrRegion -> 4_000.0
+            else -> -15_000.0
         }
-        // Primarno ukupna TMDB ocjena (rating), uz prednost mainstream produkcije i utjecaj popularnosti
-        return (item.rating * 2200.0) + cinemaOriginBonus + (item.popularityScore * 0.35)
+        // Primarno ukupna TMDB ocjena (rating), uz prednost Hollywood / EU + englesko govorno područje / Ex-Yu i utjecaj popularnosti
+        return (item.rating * 2200.0) + originBonus + (item.popularityScore * 0.35)
     }
 
     private fun rankCatalogItemsForDisplay(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
