@@ -928,20 +928,31 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val lang = item.originalLanguage.trim().lowercase()
         val countries = item.productionCountries.map { it.trim().uppercase() }.toSet()
 
+        // Isključi brazilski portugalac (BR bez PT)
+        if (lang == "pt" && "BR" in countries && "PT" not in countries) return false
+
+        val langOk = lang in allowedLanguagesSet
+        val countryOk = countries.any { it in allowedCountriesSet }
+
         if (lang in bannedLanguagesSet) return false
-        if (countries.any { it in bannedCountriesSet }) return false
+        if (countries.any { it in bannedCountriesSet } && !(langOk && countryOk)) return false
 
         // Kad R2/baza ima popunjen jezik ili državu, zahtijevaj Hollywood / englesko govorno područje / relevantnu EU produkciju
         if (lang.isNotEmpty() || countries.isNotEmpty()) {
-            val langOk = lang.isEmpty() || lang in allowedLanguagesSet
-            val countryOk = countries.isEmpty() || countries.any { it in allowedCountriesSet }
-            return langOk && countryOk
+            val lPass = lang.isEmpty() || langOk
+            val cPass = countries.isEmpty() || countryOk
+            return lPass && cPass
         }
 
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
         if (blockedRegionalWordRegex.containsMatchIn(blob.lowercase())) return false
         if (strictBannedRegionRegex.containsMatchIn(blob)) return false
-        return true
+
+        // Kad original_language i production_countries još nisu upisani u bazu, pusti samo ako ima pozitivan signal mainstream zapadne produkcije
+        if (mainstreamStudioOrLangRegex.containsMatchIn(blob) || allowedHollywoodEuEnglishRegex.containsMatchIn(blob)) {
+            return true
+        }
+        return item.popularityScore >= 2500.0
     }
 
     private fun isNonMainstreamRegionalItem(item: SupabaseCatalogItem): Boolean {
@@ -1490,7 +1501,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val builtAnimationCategories = animationGenreDefinitions.mapNotNull { genre ->
             when (genre.title) {
                 "Top 10 animiranih" -> {
-                    val trueAnimatedPool = featureAnimations.filter { item -> isDisneyOrPixarItem(item) || item.genres.any { g -> g.lowercase() in animGenresSet } }
+                    val trueAnimatedPool = featureAnimations.filter { item ->
+                        !item.title.equals("Pi", ignoreCase = true) &&
+                            (isDisneyOrPixarItem(item) || item.genres.any { g ->
+                                g.equals("Disney i Pixar klasici", ignoreCase = true) ||
+                                    g.equals("Animirani filmovi", ignoreCase = true) ||
+                                    g.equals("Ex-Yu crtići", ignoreCase = true)
+                            })
+                    }
                     val top10 = rankTop10Items(trueAnimatedPool, minRating = 7.0, minYear = 1995, minPopularity = 900.0).take(10).map { it.toArchiveMovie() }
                     if (top10.isNotEmpty()) genre to top10 else null
                 }
@@ -1975,7 +1993,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val animSeries = snap.animatedSeries
 
             return when (genre.title) {
-                "Top 10 animiranih" -> rankTop10Items(featureAnim.filter { item -> isDisneyOrPixarItem(item) || item.genres.any { g -> g.lowercase() in animGenresSet } }, minRating = 7.0, minYear = 1995, minPopularity = 900.0)
+                "Top 10 animiranih" -> rankTop10Items(featureAnim.filter { item ->
+                    !item.title.equals("Pi", ignoreCase = true) &&
+                        (isDisneyOrPixarItem(item) || item.genres.any { g ->
+                            g.equals("Disney i Pixar klasici", ignoreCase = true) ||
+                                g.equals("Animirani filmovi", ignoreCase = true) ||
+                                g.equals("Ex-Yu crtići", ignoreCase = true)
+                        })
+                }, minRating = 7.0, minYear = 1995, minPopularity = 900.0)
                 "Disney i Pixar klasici" -> featureAnim.filter { isDisneyOrPixarItem(it) }.sortedWith(
                     compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
                 )
