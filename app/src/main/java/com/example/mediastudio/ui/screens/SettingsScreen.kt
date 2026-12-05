@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.mediastudio.data.api.SupabaseRepository
 import com.example.mediastudio.data.update.AppReleaseInfo
 import com.example.mediastudio.data.update.AppUpdateManager
 
@@ -154,6 +155,53 @@ fun SettingsScreen(
                     contentDescription = null,
                     tint = if (show18Plus) Color(0xFFFF5252) else Color.LightGray,
                     modifier = Modifier.size(26.dp)
+                )
+            }
+
+            // Kartica s verzijom aplikacije i statusom kataloga
+            val versionName = remember { AppUpdateManager.getCurrentVersionName() }
+            val versionCode = remember { AppUpdateManager.getCurrentVersionCode() }
+            val catalogCount = remember { SupabaseRepository.getCatalogItems().size }
+            val syncDiag = remember { SupabaseRepository.lastSyncDiagnostic }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        color = Color(0xFF161616),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .border(
+                        width = 0.8.dp,
+                        color = Color.White.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Verzija aplikacije",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v$versionName (build #$versionCode)",
+                        color = Color(0xFFFF5252),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                Text(
+                    text = "Katalog: $catalogCount aktivnih naslova • $syncDiag",
+                    color = Color.LightGray,
+                    fontSize = 12.sp
                 )
             }
         }
