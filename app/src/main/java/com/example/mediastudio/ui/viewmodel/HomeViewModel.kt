@@ -879,26 +879,59 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return blockedRegionalWordRegex.containsMatchIn(lower)
     }
 
+    private val strictBannedRegionRegex = Regex(
+        "(?i)(?:\b(?:korean|kor|chinese|chi|mandarin|cantonese|taiwan|taiwanese|hong\s*kong|hk|" +
+            "hindi|bollywood|tollywood|kollywood|malay|malaysia|indonesian|indonesia|tagalog|bahasa|" +
+            "thai|tha|vietnamese|vie|arabic|arab|turkish|tur|greek|gre|ell|russian|rus|polish|pol|" +
+            "hungarian|hun|czech|ces|romanian|ron|sinetron|telenovela|anime|hentai|yaoi|yuri|" +
+            "toho|toei|shochiku|kadokawa|daiei|nikkatsu|kamen\s+rider|ultraman|super\s+sentai)\b|" +
+            "[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0370-\u03FF\u0400-\u04FF\u0600-\u06FF\u0900-\u0D7F])"
+    )
+
+    private val iconicJapaneseCinemaRegex = Regex(
+        "(?i)\b(kurosawa|seven\s+samurai|sedam\s+samuraja|rashomon|yojimbo|ran\b|akira\b|" +
+            "spirited\s+away|chihiro|princess\s+mononoke|princeza\s+mononoke|my\s+neighbor\s+totoro|" +
+            "moj\s+susjed\s+totoro|howl'?s\s+moving\s+castle|pokretni\s+dvorac|grave\s+of\s+the\s+fireflies|" +
+            "groblje\s+svitaca|nausicaa|laputa|kikis\s+delivery|porco\s+rosso|ponyo|the\s+wind\s+rises|" +
+            "your\s+name|suzume|tokyo\s+story|tokijska\s+priča|harakiri|battle\s+royale)\b"
+    )
+
+    private fun isJapaneseIndustryLandmark(item: SupabaseCatalogItem): Boolean {
+        val blob = "${item.title} ${item.archiveId} ${item.descriptionHr}"
+        val hasLandmarkTitle = iconicJapaneseCinemaRegex.containsMatchIn(blob)
+        val hasHighTmdbLandmark = item.tmdbId > 0 && item.rating >= 7.8 && item.popularityScore >= 2500.0 &&
+            (blob.contains("japanese", ignoreCase = true) || blob.contains("japan", ignoreCase = true))
+        return hasLandmarkTitle || hasHighTmdbLandmark
+    }
+
     private fun isNonMainstreamRegionalItem(item: SupabaseCatalogItem): Boolean {
-        if (item.isFeatured || isExYuItem(item)) return false
+        if (isExYuItem(item)) return false
 
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
-        if (nonMainstreamRegionalRegex.containsMatchIn(blob)) return true
-        if (mainstreamStudioOrLangRegex.containsMatchIn(blob)) return false
+        if (blockedRegionalWordRegex.containsMatchIn(blob.lowercase())) return true
 
-        return item.backdropUrl.isBlank() || item.descriptionHr.length < 95
+        val isJapanese = blob.contains("japanese", ignoreCase = true) ||
+            blob.contains("japan", ignoreCase = true) ||
+            blob.contains("jpn", ignoreCase = true)
+
+        if (strictBannedRegionRegex.containsMatchIn(blob)) {
+            if (isJapanese && isJapaneseIndustryLandmark(item)) return false
+            return true
+        }
+
+        if (mainstreamStudioOrLangRegex.containsMatchIn(blob)) return false
+        return item.backdropUrl.isBlank() || item.descriptionHr.length < 60
     }
 
     private fun computeDisplaySortScore(item: SupabaseCatalogItem): Double {
         val isNiche = isNonMainstreamRegionalItem(item)
-        val eraBoost = when {
-            item.releaseYear >= 2005 -> 1800.0
-            item.releaseYear >= 1990 -> 1400.0
-            item.releaseYear >= 1975 -> 1000.0
-            else -> 0.0
+        if (isNiche) {
+            return (item.rating * 10.0) - 500_000.0
         }
-        val mainstreamBonus = if (isNiche) -2500.0 else 1200.0
-        return (item.rating * 650.0) + eraBoost + mainstreamBonus + item.popularityScore
+        val isJpLandmark = isJapaneseIndustryLandmark(item)
+        val cinemaOriginBonus = if (isJpLandmark) 800.0 else 3000.0
+        // Primarno ukupna TMDB ocjena (rating), uz mainstream Hollywood/EU/Ex-Yu prednost i blagi utjecaj popularnosti
+        return (item.rating * 2500.0) + cinemaOriginBonus + (item.popularityScore * 0.15)
     }
 
     private fun rankCatalogItemsForDisplay(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
@@ -1954,7 +1987,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val isModernOrClassic = item.releaseYear == 0 ||
                         item.releaseYear >= 1970 ||
                         (item.rating in 7.7..9.2)
-                    matchesGenre && isModernOrClassic
+                    matchesGenre && isModernOrClassic && !isNonMainstreamRegionalItem(item)
                 }
             )
         }
