@@ -624,7 +624,7 @@ def audit_and_upgrade_catalog():
 
         return True
 
-    pool = ThreadPoolExecutor(max_workers=18)
+    pool = ThreadPoolExecutor(max_workers=10)
     try:
         for start_i in range(0, len(batch_mids), 32):
             if time.monotonic() > deadline_ts:
@@ -643,7 +643,7 @@ def audit_and_upgrade_catalog():
                 for f in fut_map:
                     f.cancel()
 
-            if (start_i // 32 + 1) % 10 == 0:
+            if (start_i // 32 + 1) % 5 == 0:
                 save_audit_checkpoint(audited_ids)
                 print(
                     f"  ... Revidirano ukupno {len(audited_ids)}/{len(by_tmdb)} | "
