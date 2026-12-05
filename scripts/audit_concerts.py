@@ -1,0 +1,456 @@
+import os
+import re
+import sys
+import time
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from sync_common import (
+    clean_filename_to_title,
+    compute_aspect_tier,
+    contains_blocked_regional_or_arabic,
+    contains_hentai_or_adult,
+    fetch_existing_catalog_state,
+    normalize_for_exact_title_compare,
+    safe_get,
+    state_lock,
+    supabase_patch_row,
+)
+from sync_concerts import (
+    CLASSICAL_JAZZ_LOOKUP,
+    CONCERT_CLASSICAL_JAZZ_ARTISTS,
+    CONCERT_JUNK_RE,
+    CONCERT_POP_ARTISTS,
+    CONCERT_ROCK_METAL_ARTISTS,
+    GENERIC_CONCERT_TITLE_RE,
+    NON_MAINSTREAM_CONCERT_RE,
+    POP_LOOKUP,
+    ROCK_METAL_LOOKUP,
+    classify_concert_genre,
+    compute_concert_mainstream_bonus,
+    estimate_concert_quality_tier,
+)
+
+TMDB_API_KEY = (os.environ.get("TMDB_API_KEY") or "8265bd1679663a7ea12ac168da84d2e8").strip()
+
+ALL_KNOWN_ARTISTS = sorted(
+    set(CONCERT_ROCK_METAL_ARTISTS + CONCERT_POP_ARTISTS + CONCERT_CLASSICAL_JAZZ_ARTISTS + [
+        "USA for Africa", "Live Aid", "Farm Aid", "Woodstock", "Glastonbury",
+        "Ozzy Osbourne", "Iron Maiden", "Guns N' Roses", "Pink Floyd", "Led Zeppelin",
+        "Metallica", "Queen", "AC/DC", "Nirvana", "U2", "Rolling Stones", "The Beatles",
+        "Depeche Mode", "Dire Straits", "David Bowie", "Michael Jackson", "Madonna",
+        "Prince", "Luciano Pavarotti", "Three Tenors", "Andrea Bocelli", "Miles Davis",
+        "Azra", "Bijelo Dugme", "Parni Valjak", "Prljavo Kazalište", "Riblja Čorba",
+        "EKV", "Ekatarina Velika", "Haustor", "Leb i Sol", "Zabranjeno Pušenje",
+        "Bajaga", "Đorđe Balašević", "Oliver Dragojević", "Gibonni", "Dino Dvornik",
+        "Josipa Lisac", "Zdravko Čolić", "Crvena Jabuka", "Plavi Orkestar", "Indexi"
+    ]),
+    key=len,
+    reverse=True,
+)
+
+BROKEN_CONCERT_TITLE_RE = re.compile(
+    r"(?i)^(?:\(\s*(?:\d+\s*hours?|incomplete|woc|full|live|concert|part\s*\d+)\s*\)|"
+    r"[,.\-–—:;)\]]+\s*|[0-9]{1,4}\s*[-–]\s*[0-9]{1,4}$)"
+)
+
+SINGLE_SONG_CLIP_RE = re.compile(
+    r"(?i)(?:performed\s+by\s+.+\s+at\s+the\s+|here\s+without\s+you\s+live|"
+    r"pre-?concert\s+talk|soundcheck|promo\s+clip|tv\s+spot|commercial\s+break)"
+)
+
+WIKI_HEADERS = {
+    "User-Agent": "MojeKinoCatalogBot/1.0 (https://github.com/tino-AIA/media-studio; contact@mojekino.app)"
+}
+
+BAD_IMAGE_EXT_RE = re.compile(r"(?i)\.(?:svg|ogg|ogv|webm|mp3|wav|flac|pdf|djvu|tif|tiff)$")
+BAD_IMAGE_NAME_RE = re.compile(
+    r"(?i)(?:logo|icon|flag|map|signature|autograph|wordmark|coat_of_arms|diagram|"
+    r"commons-logo|wikidata|wikipedia|ambox|stub|disambig|question_book|padlock|edit-clear)"
+)
+
+
+def extract_artist_and_event(title):
+    clean = re.sub(r"\(\d{4}\)", "", str(title or "")).strip()
+    clean = re.sub(r"^[\s,.\-–—:;)\]]+", "", clean).strip()
+    low = clean.lower()
+
+    matched_artist = ""
+    for artist in ALL_KNOWN_ARTISTS:
+        if len(artist) >= 3 and re.search(rf"(?i){re.escape(artist.lower())}", low):
+            matched_artist = artist
+            break
+
+    # Extract event/tour/venue phrase if present
+    event_match = re.search(
+        r"(?i)(live\s+(?:at|in|from)\s+[^(\[\-|]+|world\s+tour[^(\[\-|]*|"
+        r"mtv\s+unplugged[^(\[\-|]*|live\s+aid[^(\[\-|]*|usa\s+for\s+africa[^(\[\-|]*|"
+        r"woodstock[^(\[\-|]*|rock\s+in\s+rio[^(\[\-|]*|wembley[^(\[\-|]*|"
+        r"madison\s+square\s+garden[^(\[\-|]*|royal\s+albert\s+hall[^(\[\-|]*|"
+        r"use\s+your\s+illusion[^(\[\-|]*|pulse|delicate\s+sound\s+of\s+thunder)",
+        clean,
+    )
+    event_phrase = event_match.group(0).strip(" -:|,.") if event_match else ""
+    return matched_artist, event_phrase, clean
+
+
+def is_valid_image_candidate(url):
+    if not url or not url.startswith("http"):
+        return False
+    low = url.lower()
+    if BAD_IMAGE_EXT_RE.search(low.split("?")[0]):
+        return False
+    if BAD_IMAGE_NAME_RE.search(low):
+        return False
+    return True
+
+
+def fetch_tmdb_concert_poster(query_title, year, used_urls):
+    if not TMDB_API_KEY or not query_title or len(query_title) < 3:
+        return ""
+    params = {
+        "api_key": TMDB_API_KEY,
+        "query": query_title,
+        "include_adult": "false",
+    }
+    if year and 1950 <= year <= 2026:
+        params["year"] = str(year)
+    data = safe_get("https://api.themoviedb.org/3/search/multi", params=params)
+    for res in (data or {}).get("results", [])[:6]:
+        p_path = res.get("poster_path") or ""
+        if p_path:
+            full_url = f"https://image.tmdb.org/t/p/w500{p_path}"
+            if full_url not in used_urls:
+                return full_url
+    return ""
+
+
+def fetch_wikipedia_page_images(search_queries, used_urls):
+    """Searches English Wikipedia pages and collects main pageimage + page gallery images."""
+    candidates = []
+    seen_titles = set()
+
+    for q in search_queries:
+        if not q or len(q) < 3:
+            continue
+        search_data = safe_get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": q,
+                "srlimit": 3,
+                "format": "json",
+            },
+            headers=WIKI_HEADERS,
+        )
+        for hit in (search_data or {}).get("query", {}).get("search", []):
+            p_title = hit.get("title") or ""
+            if not p_title or p_title in seen_titles:
+                continue
+            seen_titles.add(p_title)
+
+            # 1) Page thumbnail (official poster/cover/photo)
+            pi_data = safe_get(
+                "https://en.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "titles": p_title,
+                    "prop": "pageimages|images",
+                    "pithumbsize": 600,
+                    "imlimit": 15,
+                    "format": "json",
+                    "redirects": 1,
+                },
+                headers=WIKI_HEADERS,
+            )
+            pages = (pi_data or {}).get("query", {}).get("pages", {})
+            for page_obj in pages.values():
+                thumb = (page_obj.get("thumbnail") or {}).get("source") or ""
+                if is_valid_image_candidate(thumb) and thumb not in used_urls and thumb not in candidates:
+                    candidates.append(thumb)
+
+                # 2) Additional images embedded in that Wikipedia article
+                img_titles = [
+                    im.get("title")
+                    for im in page_obj.get("images", [])
+                    if im.get("title") and is_valid_image_candidate(im.get("title"))
+                ][:8]
+                if img_titles:
+                    ii_data = safe_get(
+                        "https://en.wikipedia.org/w/api.php",
+                        params={
+                            "action": "query",
+                            "titles": "|".join(img_titles),
+                            "prop": "imageinfo",
+                            "iiprop": "url|size",
+                            "iiurlwidth": 600,
+                            "format": "json",
+                        },
+                        headers=WIKI_HEADERS,
+                    )
+                    for i_page in (ii_data or {}).get("query", {}).get("pages", {}).values():
+                        ii_list = i_page.get("imageinfo") or []
+                        if not ii_list:
+                            continue
+                        ii = ii_list[0]
+                        w = int(ii.get("width") or 0)
+                        h = int(ii.get("height") or 0)
+                        if w < 220 or h < 220:
+                            continue
+                        u = ii.get("thumburl") or ii.get("url") or ""
+                        if is_valid_image_candidate(u) and u not in used_urls and u not in candidates:
+                            candidates.append(u)
+
+            if len(candidates) >= 12:
+                break
+        if len(candidates) >= 12:
+            break
+
+    return candidates
+
+
+def fetch_wikimedia_commons_photos(artist_or_event, used_urls):
+    """Fetches distinct live concert photos from Wikimedia Commons when an artist has multiple concerts."""
+    if not artist_or_event or len(artist_or_event) < 3:
+        return []
+    out = []
+    data = safe_get(
+        "https://commons.wikimedia.org/w/api.php",
+        params={
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": f'filetype:bitmap "{artist_or_event}" live OR concert',
+            "gsrnamespace": 6,
+            "gsrlimit": 15,
+            "prop": "imageinfo",
+            "iiprop": "url|size",
+            "iiurlwidth": 600,
+            "format": "json",
+        },
+        headers=WIKI_HEADERS,
+    )
+    pages = (data or {}).get("query", {}).get("pages", {})
+    for p in pages.values():
+        ii_list = p.get("imageinfo") or []
+        if not ii_list:
+            continue
+        ii = ii_list[0]
+        w = int(ii.get("width") or 0)
+        h = int(ii.get("height") or 0)
+        if w < 250 or h < 250:
+            continue
+        u = ii.get("thumburl") or ii.get("url") or ""
+        if is_valid_image_candidate(u) and u not in used_urls and u not in out:
+            out.append(u)
+    return out
+
+
+def find_unique_concert_poster(title, year, used_urls, artist_pool_cache):
+    artist, event_phrase, clean_title = extract_artist_and_event(title)
+
+    # 1. TMDB official concert release poster (e.g. "Guns N' Roses: Use Your Illusion", "USA for Africa")
+    tmdb_queries = []
+    if artist and event_phrase:
+        tmdb_queries.append(f"{artist} {event_phrase}")
+    tmdb_queries.append(clean_title)
+    for tq in dict.fromkeys(tmdb_queries):
+        u = fetch_tmdb_concert_poster(tq, year, used_urls)
+        if u:
+            return u
+
+    # 2. Wikipedia event / tour / album article poster (e.g. "USA for Africa", "Live Aid", "Pulse (Pink Floyd album)")
+    wiki_queries = []
+    if artist and event_phrase:
+        wiki_queries.append(f"{artist} {event_phrase}")
+    if event_phrase:
+        wiki_queries.append(event_phrase)
+    wiki_queries.append(clean_title)
+    if artist:
+        wiki_queries.append(f"{artist} live concert")
+
+    wiki_imgs = fetch_wikipedia_page_images(list(dict.fromkeys(wiki_queries)), used_urls)
+    for u in wiki_imgs:
+        if u not in used_urls:
+            return u
+
+    # 3. Distinct artist concert photos pool from Wikipedia + Wikimedia Commons
+    #    Ensures 6 Guns N' Roses concerts receive 6 DIFFERENT images!
+    if artist:
+        key = artist.lower()
+        if key not in artist_pool_cache:
+            pool = []
+            pool.extend(fetch_wikipedia_page_images([artist, f"{artist} band"], set()))
+            pool.extend(fetch_wikimedia_commons_photos(artist, set()))
+            # Deduplicate preserving order
+            dedup_pool = list(dict.fromkeys(pool))
+            artist_pool_cache[key] = dedup_pool
+
+        for u in artist_pool_cache.get(key, []):
+            if u not in used_urls:
+                return u
+
+    return ""
+
+
+def is_clean_full_concert(row):
+    title = str(row.get("title") or "").strip()
+    ident = str(row.get("archive_id") or "").strip()
+    stream_url = str(row.get("stream_url") or "").strip()
+    dur = int(row.get("archive_runtime") or 0)
+
+    if not title or len(title) < 4 or not stream_url:
+        return False, "prazan naslov ili stream"
+    if BROKEN_CONCERT_TITLE_RE.search(title) or GENERIC_CONCERT_TITLE_RE.match(title):
+        return False, "neispravan naziv"
+    if SINGLE_SONG_CLIP_RE.search(title):
+        return False, "pojedinačna pjesma / najava"
+    if CONCERT_JUNK_RE.search(f"{ident} {title}"):
+        return False, "junk/intervju/trailer"
+    if contains_hentai_or_adult(ident, title) or contains_blocked_regional_or_arabic(ident, title):
+        return False, "18+ ili blokirana regija"
+    if NON_MAINSTREAM_CONCERT_RE.search(f"{ident} {title}"):
+        return False, "ne-mainstream jezik/regija"
+    if dur > 0 and dur < 22:
+        return False, f"prekratko ({dur} min < 22 min)"
+    return True, ""
+
+
+def run_concerts_audit():
+    start_ts = time.monotonic()
+    print("=== [CONCERT AUDIT & UNIQUE POSTERS] Čišćenje koncerata i dohvat jedinstvenih plakata ===", flush=True)
+
+    _, _, _, all_rows = fetch_existing_catalog_state("concert")
+    active_rows = [r for r in all_rows if r.get("is_valid", True)]
+    print(f"  Ukupno koncerata u bazi: {len(all_rows)} | Aktivnih: {len(active_rows)}", flush=True)
+
+    disabled_count = 0
+    kept_candidates = []
+
+    for row in active_rows:
+        ok, reason = is_clean_full_concert(row)
+        if not ok:
+            supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+            disabled_count += 1
+            if disabled_count <= 40 or disabled_count % 100 == 0:
+                print(f"  ✕ Ugašen koncert ({reason}): {row.get('title')}", flush=True)
+        else:
+            kept_candidates.append(row)
+
+    # Deduplicate same concert title -> keep max 2 best copies
+    groups = {}
+    for row in kept_candidates:
+        clean_t, parsed_y = clean_filename_to_title(row.get("title") or "")
+        norm = normalize_for_exact_title_compare(clean_t or row.get("title") or "")
+        if not norm:
+            norm = (row.get("archive_id") or str(row.get("id"))).lower()
+        groups.setdefault(norm, []).append((row, clean_t, parsed_y))
+
+    final_kept = []
+    dup_disabled = 0
+    for norm, items in groups.items():
+        items.sort(
+            key=lambda x: (
+                -estimate_concert_quality_tier(
+                    x[0].get("archive_id") or "",
+                    x[0].get("stream_url") or "",
+                    x[0].get("title") or "",
+                ),
+                -float(x[0].get("popularity_score") or 0),
+                -int(x[0].get("archive_runtime") or 0),
+            )
+        )
+        for idx, (row, clean_t, parsed_y) in enumerate(items):
+            if idx < 2:
+                final_kept.append((row, clean_t, parsed_y))
+            else:
+                supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+                dup_disabled += 1
+
+    print(
+        f"  Čišćenje završeno: ugašeno {disabled_count} nekvalitetnih/kratkih + {dup_disabled} duplikata | "
+        f"Ostalo {len(final_kept)} čistih koncerata.",
+        flush=True,
+    )
+
+    # Sort best concerts first so top concerts get best posters first
+    final_kept.sort(
+        key=lambda x: (
+            -compute_concert_mainstream_bonus(x[0].get("archive_id") or "", x[0].get("title") or ""),
+            -float(x[0].get("popularity_score") or 0),
+        )
+    )
+
+    # Track all currently used non-generic posters so every concert gets a distinct image
+    used_poster_urls = set()
+    for row, _, _ in final_kept:
+        p = (row.get("poster_url") or "").strip()
+        if p and "archive.org/services/img/" not in p:
+            used_poster_urls.add(p)
+
+    artist_pool_cache = {}
+    updated_count = 0
+    posters_found = 0
+
+    for idx, (row, clean_t, parsed_y) in enumerate(final_kept, 1):
+        row_id = row["id"]
+        orig_title = (row.get("title") or "").strip()
+        # Clean leading punctuation if any (e.g. ") VH1 Divas Live" -> "VH1 Divas Live")
+        fixed_title = re.sub(r"^[\s,.\-–—:;)\]]+", "", orig_title).strip()
+        if len(fixed_title) < 4:
+            fixed_title = clean_t or orig_title
+
+        rel_year = int(row.get("release_year") or 0) or parsed_y
+        cur_genres = row.get("genres") or []
+        hint_g = cur_genres[0] if cur_genres else None
+        new_genre = classify_concert_genre(fixed_title, "", "", hint_g)
+
+        bonus = compute_concert_mainstream_bonus(row.get("archive_id") or "", fixed_title)
+        tier = estimate_concert_quality_tier(row.get("archive_id") or "", row.get("stream_url") or "", fixed_title)
+        new_pop = max(200.0, float(row.get("popularity_score") or 300.0) + (bonus if bonus > 0 else 0.0) + (tier * 250.0))
+
+        cur_poster = (row.get("poster_url") or "").strip()
+        needs_poster = (not cur_poster) or ("archive.org/services/img/" in cur_poster)
+
+        new_poster = cur_poster
+        if needs_poster:
+            found_u = find_unique_concert_poster(fixed_title, rel_year, used_poster_urls, artist_pool_cache)
+            if found_u and found_u not in used_poster_urls:
+                used_poster_urls.add(found_u)
+                new_poster = found_u
+                posters_found += 1
+
+        patch = {}
+        if fixed_title != orig_title:
+            patch["title"] = fixed_title
+        if cur_genres != [new_genre]:
+            patch["genres"] = [new_genre]
+        if new_poster != cur_poster:
+            patch["poster_url"] = new_poster
+        if abs(new_pop - float(row.get("popularity_score") or 0)) > 1.0:
+            patch["popularity_score"] = new_pop
+
+        if patch:
+            supabase_patch_row("catalog_items", row_id, patch)
+            updated_count += 1
+
+        if idx % 100 == 0:
+            print(
+                f"  ... Obrađeno {idx}/{len(final_kept)} koncerata | Ažurirano: {updated_count}, novih jedinstvenih plakata: {posters_found}",
+                flush=True,
+            )
+
+    elapsed = (time.monotonic() - start_ts) / 60.0
+    print(
+        f"=== [CONCERT AUDIT ZAVRŠEN za {elapsed:.1f} min] Aktivno koncerata: {len(final_kept)} | "
+        f"Ažurirano: {updated_count} | Novih jedinstvenih plakata: {posters_found} ===",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    run_concerts_audit()
