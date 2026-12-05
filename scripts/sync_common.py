@@ -305,9 +305,18 @@ TMDB_MOVIE_GENRE_MAP = {
 }
 
 
+_STRICT_BANNED_LANGS = {
+    "ko", "zh", "cn", "hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "ur",
+    "ms", "id", "tl", "th", "vi", "ar", "fa", "tr", "el", "ru", "uk", "pl", "cs", "hu", "ro"
+}
+_STRICT_BANNED_COUNTRIES = {
+    "KR", "CN", "TW", "HK", "IN", "MY", "ID", "PH", "TH", "VN", "SA", "AE", "EG", "TR", "GR", "RU", "PL", "CZ", "HU", "RO"
+}
+
+
 def is_allowed_mainstream_production(details):
-    """Dopušta isključivo Hollywood (US/CA/AU/NZ), UK, IT, DE, ES, FR i Ex-Yu,
-    te all-time blockbustere izvan tih zemalja (vote_count >= 3500 i vote_average >= 7.8)."""
+    """Dopušta primarno Hollywood (US/CA/AU/NZ), UK, IT, DE, ES, FR i Ex-Yu,
+    uz iznimku samo za značajne/visokoocijenjene japanske filmove (JP/ja) i iznimne svjetske klasike."""
     if not details:
         return False
     orig_lang = str(details.get("original_language") or "").lower().strip()
@@ -324,19 +333,19 @@ def is_allowed_mainstream_production(details):
     ):
         return True
 
+    if orig_lang in _STRICT_BANNED_LANGS or bool(countries & _STRICT_BANNED_COUNTRIES):
+        return vote_cnt >= 4500 and vote_avg >= 8.0
+
+    if orig_lang == "ja" or "JP" in countries:
+        return vote_avg >= 7.5 and vote_cnt >= 350
+
     is_mainstream_lang = orig_lang in MAINSTREAM_PRODUCTION_LANGS
     is_mainstream_country = bool(countries & MAINSTREAM_PRODUCTION_COUNTRIES)
 
     if is_mainstream_lang and (not countries or is_mainstream_country):
         return vote_cnt >= 35 or (vote_avg >= 6.2 and vote_cnt >= 20)
 
-    rel_y = extract_year_from_text(details.get("release_date") or "")
-    if rel_y > 0 and rel_y <= 1995 and vote_avg >= 7.3 and vote_cnt >= 250:
-        return True
-    if vote_avg >= 7.4 and vote_cnt >= 450:
-        return True
-
-    return vote_cnt >= 3500 and vote_avg >= 7.8
+    return vote_cnt >= 4000 and vote_avg >= 8.0
 
 
 def sanitize_tmdb_rating(details):
