@@ -16,11 +16,11 @@ android {
     namespace = "com.example.mediastudio"
     compileSdk = 34
 
-    val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 280
+    val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 421
     val baseRun = System.getenv("VERSION_BASE_RUN")?.toIntOrNull() ?: runNumber
     val buildIndex = (runNumber - baseRun).coerceAtLeast(0)
     val appVersionCode = 100 + buildIndex
-    val appVersionName = String.format(java.util.Locale.US, "%d.%02d", appVersionCode / 100, appVersionCode % 100)
+    val appVersionName = "${appVersionCode / 100}.${(appVersionCode % 100).toString().padStart(2, '0')}"
 
     defaultConfig {
         applicationId = "com.example.mediastudio"
