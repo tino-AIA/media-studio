@@ -280,22 +280,29 @@ def audit_and_upgrade_catalog():
         r"(?i)(?:dublado|doblado|latino|castellano|espanol|español|conejo|pelicula|truefrench|vostfr|lektor|ozvuchka|дубляж|german|deutsch|italiano|french|spanish|portuguese|russian)"
     )
 
+    def is_author_collection_row(r):
+        aid_low = str(r.get("archive_id") or "").lower()
+        return (
+            "filmography" in aid_low
+            or "andy-warhol-complete-films" in aid_low
+            or aid_low.split(",")[0] in {
+                "dune-david-lynch-1984",
+                "dune-1984-alternative-edition-redux-fanedit-mkv-flac-subs",
+                "dune-1984-alternative-edition-redux-fanedit",
+                "dunethecompletesagavimeo",
+            }
+        )
+
     def has_priority_issue(m):
         rows = by_tmdb[m]
         if len(rows) > MAX_COPIES_PER_MOVIE:
             return True
         for r in rows:
+            if is_author_collection_row(r):
+                return False
             gs = set(r.get("genres") or [])
             if any(str(g).lower() in ("18+ soft", "18+ hard", "18+") for g in gs):
                 return False
-            s_url = unquote(str(r.get("stream_url") or ""))
-            aid = str(r.get("archive_id") or "")
-            if _dub_hint_re.search(f"{aid} {s_url}"):
-                return True
-            rt = float(r.get("_cur_rating") or 0.0)
-            pop = float(r.get("popularity_score") or 0.0)
-            if rt >= 7.5 and pop < 6500.0:
-                return True
             if "Sci-Fi klasici" in gs and "Akcija i avantura" in gs:
                 return True
         return False
@@ -359,13 +366,20 @@ def audit_and_upgrade_catalog():
         if details.get("adult"):
             return True
 
-        if not is_allowed_mainstream_production(details):
+        has_author_protected = any(is_author_collection_row(r) for r in rows)
+        if not has_author_protected and not is_allowed_mainstream_production(details):
             orig_lang_blk = (details.get("original_language") or "").lower()
-            countries_blk = ",".join(str(c) for c in (details.get("countries") or []) if c) or "?"
+            countries_blk = sorted({str(c).upper().strip() for c in (details.get("countries") or []) if c})
+            countries_str = ",".join(countries_blk) or "?"
             for r in rows:
-                supabase_patch_row("catalog_items", r["id"], {"is_valid": False})
+                blk_patch = {"is_valid": False}
+                if orig_lang_blk:
+                    blk_patch["original_language"] = orig_lang_blk
+                if countries_blk:
+                    blk_patch["production_countries"] = countries_blk
+                supabase_patch_row("catalog_items", r["id"], blk_patch)
                 print(
-                    f"  ✕ [BLOKIRANO | lang:{orig_lang_blk or '?'} | zemlje:{countries_blk} | "
+                    f"  ✕ [BLOKIRANO | lang:{orig_lang_blk or '?'} | zemlje:{countries_str} | "
                     f"TMDB {details.get('vote_average', 0)}/10 ({details.get('vote_count', 0)} glas.)] "
                     f"{r.get('title') or details.get('hr_title')} ({r.get('release_year') or ''}) [{r.get('archive_id')}]",
                     flush=True,
@@ -585,6 +599,8 @@ def audit_and_upgrade_catalog():
                         "is_valid": True,
                         "tmdb_runtime": int(details.get("runtime") or 0),
                         "archive_runtime": arch_rt,
+                        "original_language": orig_lang,
+                        "production_countries": sorted({str(c).upper().strip() for c in (details.get("countries") or []) if c}),
                     }],
                     "archive_id",
                 )
