@@ -1203,6 +1203,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return picked
     }
 
+    private fun rankConcertGenreItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
+        if (items.isEmpty()) return emptyList()
+        return items
+            .filter { !nonLatinTitleRegex.containsMatchIn(it.title) }
+            .sortedWith(
+                compareByDescending<SupabaseCatalogItem> { item ->
+                    val blob = "${item.title} ${item.archiveId}".lowercase()
+                    var s = item.popularityScore.coerceIn(0.0, 5000.0) + (item.rating * 600.0)
+                    if (iconicConcertArtists.any { blob.contains(it) }) s += 1500.0
+                    if (officialConcertMarkersRegex.containsMatchIn(blob)) s += 800.0
+                    if (item.posterUrl.isNotBlank() && !item.posterUrl.contains("archive.org/services/img/")) s += 400.0
+                    if (bootlegConcertPenaltyRegex.containsMatchIn(blob)) s -= 3000.0
+                    s
+                }.thenByDescending { it.popularityScore }
+            )
+    }
+
     private fun rankTop10Items(
         items: List<SupabaseCatalogItem>,
         minRating: Double = 7.0,
@@ -1582,15 +1599,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val rankedConcerts = rankConcertItems(concerts)
+        val rankedTop10Concerts = rankConcertItems(concerts)
         val builtConcertCategories = concertGenreDefinitions.mapNotNull { genre ->
             if (genre.title.startsWith("Top 10")) {
-                val top10 = rankedConcerts.take(10).map { it.toArchiveMovie() }
+                val top10 = rankedTop10Concerts.take(10).map { it.toArchiveMovie() }
                 if (top10.isNotEmpty()) genre to top10 else null
             } else {
-                val matching = rankedConcerts.filter { item ->
-                    item.genres.any { it.equals(genre.title, ignoreCase = true) }
-                }.take(20).map { it.toArchiveMovie() }
+                val matching = rankConcertGenreItems(
+                    concerts.filter { item ->
+                        item.genres.any { it.equals(genre.title, ignoreCase = true) }
+                    }
+                ).take(30).map { it.toArchiveMovie() }
                 if (matching.isNotEmpty()) genre to matching else null
             }
         }
@@ -2069,7 +2088,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 compareByDescending<SupabaseCatalogItem> { it.popularityScore }
                     .thenByDescending { it.rating }
             )
-            genre.isConcertCategory -> rankConcertItems(
+            genre.isConcertCategory -> rankConcertGenreItems(
                 typedItems.filter { item -> item.genres.any { it.equals(genre.title, ignoreCase = true) } }
             )
             genre.isSeriesCategory -> rankCatalogItemsForDisplay(
