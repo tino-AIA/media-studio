@@ -880,20 +880,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val strictBannedRegionRegex = Regex(
-        "(?i)(?:\b(?:korean|kor|chinese|chi|mandarin|cantonese|taiwan|taiwanese|hong\s*kong|hk|" +
+        "(?i)(?:\b(?:korean|kor|chinese|chi|mandarin|cantonese|taiwan|taiwanese|hong\\s*kong|hk|" +
             "hindi|bollywood|tollywood|kollywood|malay|malaysia|indonesian|indonesia|tagalog|bahasa|" +
             "thai|tha|vietnamese|vie|arabic|arab|turkish|tur|greek|gre|ell|russian|rus|polish|pol|" +
             "hungarian|hun|czech|ces|romanian|ron|sinetron|telenovela|anime|hentai|yaoi|yuri|" +
-            "toho|toei|shochiku|kadokawa|daiei|nikkatsu|kamen\s+rider|ultraman|super\s+sentai)\b|" +
+            "toho|toei|shochiku|kadokawa|daiei|nikkatsu|kamen\\s+rider|ultraman|super\\s+sentai)\b|" +
             "[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0370-\u03FF\u0400-\u04FF\u0600-\u06FF\u0900-\u0D7F])"
     )
 
     private val iconicJapaneseCinemaRegex = Regex(
-        "(?i)\b(kurosawa|seven\s+samurai|sedam\s+samuraja|rashomon|yojimbo|ran\b|akira\b|" +
-            "spirited\s+away|chihiro|princess\s+mononoke|princeza\s+mononoke|my\s+neighbor\s+totoro|" +
-            "moj\s+susjed\s+totoro|howl'?s\s+moving\s+castle|pokretni\s+dvorac|grave\s+of\s+the\s+fireflies|" +
-            "groblje\s+svitaca|nausicaa|laputa|kikis\s+delivery|porco\s+rosso|ponyo|the\s+wind\s+rises|" +
-            "your\s+name|suzume|tokyo\s+story|tokijska\s+priča|harakiri|battle\s+royale)\b"
+        "(?i)\b(kurosawa|seven\\s+samurai|sedam\\s+samuraja|rashomon|yojimbo|ran\b|akira\b|" +
+            "spirited\\s+away|chihiro|princess\\s+mononoke|princeza\\s+mononoke|my\\s+neighbor\\s+totoro|" +
+            "moj\\s+susjed\\s+totoro|howl'?s\\s+moving\\s+castle|pokretni\\s+dvorac|grave\\s+of\\s+the\\s+fireflies|" +
+            "groblje\\s+svitaca|nausicaa|laputa|kikis\\s+delivery|porco\\s+rosso|ponyo|the\\s+wind\\s+rises|" +
+            "your\\s+name|suzume|tokyo\\s+story|tokijska\\s+priča|harakiri|battle\\s+royale)\b"
     )
 
     private fun isJapaneseIndustryLandmark(item: SupabaseCatalogItem): Boolean {
