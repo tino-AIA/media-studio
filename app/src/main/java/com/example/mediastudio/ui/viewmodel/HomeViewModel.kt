@@ -907,23 +907,37 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
         if (blockedRegionalWordRegex.containsMatchIn(blob.lowercase())) return true
         if (strictBannedRegionRegex.containsMatchIn(blob)) return true
+        if (mainstreamStudioOrLangRegex.containsMatchIn(blob) || allowedHollywoodEuEnglishRegex.containsMatchIn(blob)) {
+            return false
+        }
 
-        return false
+        // Kao u repo (1): ako nema eksplicitne oznake studija/regije, tretiraj kao nišni zapis ako nema pozadinu ili bogat opis
+        return item.backdropUrl.isBlank() || item.descriptionHr.length < 95
     }
 
     private fun computeDisplaySortScore(item: SupabaseCatalogItem): Double {
         val isExYu = isExYuItem(item)
-        val isDisallowedRegion = isNonMainstreamRegionalItem(item)
         val blob = "${item.title} ${item.archiveId} ${item.streamUrl} ${item.descriptionHr}"
-        val hasAllowedStudioOrRegion = isExYu || allowedHollywoodEuEnglishRegex.containsMatchIn(blob)
-
-        val originBonus = when {
-            isDisallowedRegion -> -250_000.0
-            hasAllowedStudioOrRegion -> 4_000.0
-            else -> -15_000.0
+        val isHardBanned = !isExYu && (
+            nonLatinTitleRegex.containsMatchIn(item.title) ||
+                blockedRegionalWordRegex.containsMatchIn(blob.lowercase()) ||
+                strictBannedRegionRegex.containsMatchIn(blob)
+            )
+        if (isHardBanned) {
+            return -250_000.0 + (item.rating * 100.0)
         }
-        // Primarno ukupna TMDB ocjena (rating), uz prednost Hollywood / EU + englesko govorno područje / Ex-Yu i utjecaj popularnosti
-        return (item.rating * 2200.0) + originBonus + (item.popularityScore * 0.35)
+
+        val isNiche = isNonMainstreamRegionalItem(item)
+        val eraBoost = when {
+            item.releaseYear >= 2012 -> 2_200.0
+            item.releaseYear >= 2000 -> 1_700.0
+            item.releaseYear >= 1985 -> 1_100.0
+            item.releaseYear >= 1970 -> 550.0
+            else -> 0.0
+        }
+        val mainstreamBonus = if (isNiche) -3_200.0 else 1_800.0
+        // Ravnoteža iz repo (1): TMDB ocjena + prednost novijim godinama + mainstream bonus + puna TMDB/Hollywood popularnost
+        return (item.rating * 1_150.0) + eraBoost + mainstreamBonus + (item.popularityScore * 1.15)
     }
 
     private fun rankCatalogItemsForDisplay(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
@@ -933,6 +947,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             .sortedWith(
                 compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
                     .thenByDescending { it.first.rating }
+                    .thenByDescending { it.first.releaseYear }
             )
             .map { it.first }
     }
