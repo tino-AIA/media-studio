@@ -89,7 +89,7 @@ def _create_fresh_http_session():
 _HTTP_SESSION = _create_fresh_http_session()
 
 MAX_AUDIT_DURATION_SECONDS = 48 * 60
-BATCH_MOVIES_PER_RUN = 2500
+BATCH_MOVIES_PER_RUN = 6500
 MAX_COPIES_PER_MOVIE = 3
 CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v3"
 
@@ -434,15 +434,26 @@ def audit_and_upgrade_catalog():
             old_featured = bool(r.get("_cur_featured", False))
             old_genres = list(r.get("genres") or [])
 
-            track_cnt, track_langs = inspect_stream_audio_tracks(s_url)
-            is_multi = track_cnt >= 2
+            has_dub_hint = bool(_dub_hint_re.search(f"{arch_id} {fn_from_url}"))
+            needs_deep_archive_check = (
+                len(rows) > 1
+                or has_dub_hint
+                or not s_url.startswith("http")
+                or int(r.get("archive_runtime") or 0) <= 0
+            )
 
+            track_cnt, track_langs = (0, set())
+            videos, arch_md = ([], {})
+            if needs_deep_archive_check:
+                track_cnt, track_langs = inspect_stream_audio_tracks(s_url)
+                videos, arch_md = get_archive_item_details(base_ident, min_size_mb=100, allow_mkv=True)
+
+            is_multi = track_cnt >= 2
             is_bad_dub = False
             if track_cnt >= 1 and track_langs and not (track_langs & {"und", "zxx"}):
                 if not (track_langs & allowed_iso):
                     is_bad_dub = True
 
-            videos, arch_md = get_archive_item_details(base_ident, min_size_mb=100, allow_mkv=True)
             if not is_bad_dub and arch_md:
                 if is_foreign_dub_without_english(arch_md, base_ident, s_url, orig_lang):
                     is_bad_dub = True
@@ -613,12 +624,12 @@ def audit_and_upgrade_catalog():
 
         return True
 
-    pool = ThreadPoolExecutor(max_workers=12)
+    pool = ThreadPoolExecutor(max_workers=18)
     try:
-        for start_i in range(0, len(batch_mids), 16):
+        for start_i in range(0, len(batch_mids), 32):
             if time.monotonic() > deadline_ts:
                 break
-            chunk = batch_mids[start_i:start_i + 16]
+            chunk = batch_mids[start_i:start_i + 32]
             fut_map = {pool.submit(audit_single_movie, m): m for m in chunk}
             try:
                 for fut in as_completed(fut_map, timeout=min(45, max(2.0, deadline_ts - time.monotonic()))):
@@ -632,7 +643,7 @@ def audit_and_upgrade_catalog():
                 for f in fut_map:
                     f.cancel()
 
-            if (start_i // 16 + 1) % 10 == 0:
+            if (start_i // 32 + 1) % 10 == 0:
                 save_audit_checkpoint(audited_ids)
                 print(
                     f"  ... Revidirano ukupno {len(audited_ids)}/{len(by_tmdb)} | "
