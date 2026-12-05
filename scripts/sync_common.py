@@ -44,11 +44,16 @@ EX_YU_ISO_639_2 = {"hrv", "scr", "srp", "scc", "bos", "slv", "mac", "mkd", "hbs"
 EX_YU_DUB_ALLOW_RE = re.compile(
     r"(?i)(?:^|[\W_])(?:hr|hrv|cro|croatian|hrvatski|sr|srp|serbian|srpski|bs|bos|bosnian|bosanski|sl|slv|slovenian|slovenski|ex[\s._-]*yu|sinkronizirano|sinhronizovano)(?:$|[\W_])"
 )
-MAINSTREAM_PRODUCTION_LANGS = {"en", "es", "fr", "it", "de"} | EX_YU_LANGUAGES
+MAINSTREAM_PRODUCTION_LANGS = {
+    "en", "es", "fr", "it", "de", "pt", "nl", "sv", "da", "no", "fi", "is",
+    "cs", "sk", "pl", "hu", "lv", "lt", "et", "ee",
+} | EX_YU_LANGUAGES
 EX_YU_COUNTRIES = {"YU", "HR", "RS", "BA", "SI", "MK", "ME"}
 MAINSTREAM_PRODUCTION_COUNTRIES = {
-    "US", "GB", "UK", "CA", "AU", "NZ",
-    "IT", "DE", "ES", "FR",
+    "US", "GB", "UK", "CA", "AU", "NZ", "IE",
+    "IT", "DE", "ES", "FR", "PT", "NL", "BE",
+    "SE", "DK", "NO", "FI", "IS", "AT", "CH",
+    "CZ", "SK", "XC", "PL", "HU", "LV", "LT", "EE",
 } | EX_YU_COUNTRIES
 
 ISO_639_1_TO_2 = {
@@ -315,8 +320,8 @@ _STRICT_BANNED_COUNTRIES = {
 
 
 def is_allowed_mainstream_production(details):
-    """Dopušta primarno Hollywood (US/CA/AU/NZ), UK, IT, DE, ES, FR i Ex-Yu,
-    bez japanskih i istočnjačkih izuzetaka (uz prag samo za iznimne svjetske klasike)."""
+    """Dopušta Hollywood (US/CA/AU/NZ/IE), relevantnu EU produkciju i Ex-Yu,
+    uz blokiranje čistih azijskih, turskih, indijskih, arapskih, ruskih i brazilskih naslova."""
     if not details:
         return False
     orig_lang = str(details.get("original_language") or "").lower().strip()
@@ -333,16 +338,26 @@ def is_allowed_mainstream_production(details):
     ):
         return True
 
-    if orig_lang in _STRICT_BANNED_LANGS or bool(countries & _STRICT_BANNED_COUNTRIES):
-        return vote_cnt >= 4500 and vote_avg >= 8.0
+    # Isključi brazilski portugalac (BR bez PT)
+    if orig_lang == "pt" and "BR" in countries and "PT" not in countries:
+        return False
 
     is_mainstream_lang = orig_lang in MAINSTREAM_PRODUCTION_LANGS
     is_mainstream_country = bool(countries & MAINSTREAM_PRODUCTION_COUNTRIES)
 
-    if is_mainstream_lang and (not countries or is_mainstream_country):
-        return vote_cnt >= 35 or (vote_avg >= 6.2 and vote_cnt >= 20)
+    # Koprodukcije poput US,KR ili IS,RO,US prolaze ako je jezik/glavna zemlja Hollywood ili EU
+    if orig_lang in _STRICT_BANNED_LANGS:
+        return False
+    if bool(countries & _STRICT_BANNED_COUNTRIES) and not (is_mainstream_lang and is_mainstream_country):
+        return False
 
-    return vote_cnt >= 4000 and vote_avg >= 8.0
+    if is_mainstream_lang and (not countries or is_mainstream_country):
+        return vote_cnt >= 1
+
+    if is_mainstream_country and not orig_lang:
+        return vote_cnt >= 1
+
+    return False
 
 
 def sanitize_tmdb_rating(details):
