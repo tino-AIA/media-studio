@@ -671,12 +671,21 @@ def supabase_patch_row(table, row_id, payload):
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
     url = f"{SUPABASE_URL}/rest/v1/{table}?id=eq.{row_id}"
-    try:
-        r = session.patch(url, headers=SB_HEADERS, json=payload, timeout=(3, 6))
-        if r.status_code not in (200, 204):
+    for attempt in range(3):
+        try:
+            r = session.patch(url, headers=SB_HEADERS, json=payload, timeout=(4, 15))
+            if r.status_code in (200, 204):
+                return
+            if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(1.0 * (attempt + 1))
+                continue
             print(f"[Supabase PATCH greška {table} id={row_id}] {r.status_code}: {r.text}", flush=True)
-    except Exception as e:
-        print(f"[Supabase PATCH iznimka] {e}", flush=True)
+            return
+        except Exception as e:
+            if attempt < 2:
+                time.sleep(1.0 * (attempt + 1))
+            else:
+                print(f"[Supabase PATCH iznimka] {e}", flush=True)
 
 
 def supabase_deactivate_archive_id(archive_id):
@@ -717,7 +726,7 @@ def fetch_existing_catalog_state(media_type_filter=None, force_refresh=False):
             ("series", "id,archive_id,tmdb_id,title,media_type,release_year,popularity_score,genres,description_hr,stream_url,episodes,is_valid"),
         ]:
             offset = 0
-            page_size = 1000
+            page_size = 400
             while True:
                 headers = dict(SB_HEADERS)
                 headers["Range"] = f"{offset}-{offset + page_size - 1}"
@@ -725,19 +734,24 @@ def fetch_existing_catalog_state(media_type_filter=None, force_refresh=False):
                     f"{SUPABASE_URL}/rest/v1/catalog_items"
                     f"?select={cols}&media_type=eq.{mtype}&is_valid=eq.true&order=id.asc"
                 )
-                try:
-                    r = session.get(query_url, headers=headers, timeout=(4, 12))
-                    if r.status_code not in (200, 206):
-                        break
-                    batch = r.json()
-                    if not batch:
-                        break
-                    all_rows.extend(batch)
-                    if len(batch) < page_size:
-                        break
-                    offset += page_size
-                except Exception:
+                batch = None
+                for attempt in range(3):
+                    try:
+                        r = session.get(query_url, headers=headers, timeout=(5, 20))
+                        if r.status_code in (200, 206):
+                            batch = r.json()
+                            break
+                        if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                            time.sleep(1.2 * (attempt + 1))
+                    except Exception:
+                        if attempt < 2:
+                            time.sleep(1.2 * (attempt + 1))
+                if not batch:
                     break
+                all_rows.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += page_size
 
         # 2) Neaktivni zapisi (is_valid=eq.false) — ultra-lagani upit samo za archive_id i staging serije/crtiće
         offset = 0
