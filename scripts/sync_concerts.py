@@ -670,8 +670,16 @@ def run_concerts_sync():
             return ([], task[1])
         artist, hint_genre = task
         clean_artist = artist.replace('"', "").strip()
-        if len(clean_artist) <= 3:
-            q = f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND title:"{clean_artist}" AND (title:(live OR concert OR tour OR wembley) OR collection:concerts OR collection:vhsconcerts_music OR subject:concert) AND -subject:trailer'
+        ambiguous_single = {
+            "kiss", "queen", "yes", "rush", "cream", "bread", "america", "chicago",
+            "boston", "kansas", "europe", "journey", "heart", "police", "doors",
+            "blur", "oasis", "muse", "tool", "korn", "ghost", "train", "sia", "pink",
+            "bush", "live", "cake", "hole", "garbage", "pulp", "suede", "travis",
+            "keane", "usher", "drake", "prince", "madonna", "cher", "adele", "seal",
+            "moby", "beck", "styx", "toto", "abba", "aqua", "steps"
+        }
+        if len(clean_artist) <= 4 or clean_artist.lower() in ambiguous_single:
+            q = f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND title:"{clean_artist}" AND title:(live OR concert OR tour OR unplugged OR wembley OR budokan OR montreux OR "in concert") AND -subject:trailer AND -subject:interview'
         else:
             q = f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND title:"{clean_artist}" AND (title:(live OR concert OR tour OR unplugged OR wembley OR budokan OR arena OR stadium) OR collection:live_music_video OR collection:concerts OR collection:vhsconcerts_music OR subject:concert) AND -subject:trailer AND -subject:interview'
         data = safe_get(
@@ -741,7 +749,7 @@ def run_concerts_sync():
             if len(raw_clean) > len(clean_t):
                 clean_t = raw_clean
 
-        has_event_signal = bool(CONCERT_EVENT_REQUIRED_RE.search(f"{ident} {raw_title} {subj}"))
+        has_event_signal = bool(CONCERT_EVENT_REQUIRED_RE.search(f"{ident} {raw_title}"))
         is_generic_name = (not clean_t or len(clean_t) < 3 or bool(GENERIC_CONCERT_TITLE_RE.match(clean_t)))
         if not has_event_signal and not is_generic_name:
             return
