@@ -46,7 +46,9 @@ data class SupabaseCatalogItem(
     val isFeatured: Boolean,
     val isValid: Boolean = true,
     val tmdbRuntime: Int = 0,
-    val archiveRuntime: Int = 0
+    val archiveRuntime: Int = 0,
+    val originalLanguage: String = "",
+    val productionCountries: List<String> = emptyList()
 )
 
 data class SupabaseAuthor(
@@ -107,9 +109,10 @@ object SupabaseRepository {
 
     private const val CATALOG_ULTRA_LITE_COLUMNS =
         "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,popularity_score," +
-            "poster_url,stream_url,is_featured,is_valid,tmdb_runtime,archive_runtime"
+            "poster_url,stream_url,is_featured,is_valid,tmdb_runtime,archive_runtime," +
+            "original_language,production_countries"
 
-    private const val MIRROR_GZ_CACHE_FILE = "cloudflare_mirror_cache_v6.json.gz"
+    private const val MIRROR_GZ_CACHE_FILE = "cloudflare_mirror_cache_v7.json.gz"
     private const val CATALOG_CACHE_FILE = "supabase_catalog_ultralite_v5.json"
     private const val AUTHORS_CACHE_FILE = "supabase_authors_cache.json"
     private const val FRANCHISES_CACHE_FILE = "supabase_franchises_cache.json"
@@ -565,6 +568,8 @@ object SupabaseRepository {
             var isValid = true
             var tmdbRuntime = 0
             var archiveRuntime = 0
+            var originalLanguage = ""
+            var productionCountries: List<String> = emptyList()
 
             reader.beginObject()
             while (reader.hasNext()) {
@@ -606,6 +611,21 @@ object SupabaseRepository {
                     "is_valid" -> isValid = reader.nextBooleanSafe(true)
                     "tmdb_runtime" -> tmdbRuntime = reader.nextIntSafe()
                     "archive_runtime" -> archiveRuntime = reader.nextIntSafe()
+                    "original_language" -> originalLanguage = reader.nextStringSafe().trim().lowercase()
+                    "production_countries" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            val cList = ArrayList<String>(3)
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                val c = reader.nextStringSafe().trim().uppercase()
+                                if (c.isNotBlank()) cList.add(c)
+                            }
+                            reader.endArray()
+                            productionCountries = cList
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
                     else -> reader.skipValue()
                 }
             }
@@ -630,7 +650,9 @@ object SupabaseRepository {
                 isFeatured = isFeatured,
                 isValid = isValid,
                 tmdbRuntime = tmdbRuntime,
-                archiveRuntime = archiveRuntime
+                archiveRuntime = archiveRuntime,
+                originalLanguage = originalLanguage,
+                productionCountries = productionCountries
             )
             if (isFalsePositiveCatalogItem(item)) continue
             list.add(item)
@@ -1276,7 +1298,13 @@ object SupabaseRepository {
                 isFeatured = obj.optBoolean("is_featured", false),
                 isValid = isValid,
                 tmdbRuntime = obj.optInt("tmdb_runtime", 0),
-                archiveRuntime = obj.optInt("archive_runtime", 0)
+                archiveRuntime = obj.optInt("archive_runtime", 0),
+                originalLanguage = obj.optString("original_language", "").trim().lowercase(),
+                productionCountries = obj.optJSONArray("production_countries")?.let { cArr ->
+                    (0 until cArr.length()).mapNotNull { idx ->
+                        cArr.optString(idx, "").trim().uppercase().takeIf { it.isNotBlank() }
+                    }
+                } ?: emptyList()
             )
             if (isFalsePositiveCatalogItem(item)) continue
             list.add(item)
