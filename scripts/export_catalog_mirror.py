@@ -61,7 +61,8 @@ def main():
     # 1. Aktivni zapisi kataloga (lagana verzija bez teškog description_hr i episodes koje se učitavaju po potrebi)
     catalog_cols = (
         "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,"
-        "popularity_score,poster_url,backdrop_url,stream_url,is_featured"
+        "popularity_score,poster_url,backdrop_url,stream_url,is_featured,"
+        "original_language,production_countries"
     )
     catalog_items = fetch_paginated_small(
         f"catalog_items?select={catalog_cols}&is_valid=eq.true&order=popularity_score.desc",
