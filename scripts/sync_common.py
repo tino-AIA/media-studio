@@ -316,7 +316,7 @@ _STRICT_BANNED_COUNTRIES = {
 
 def is_allowed_mainstream_production(details):
     """Dopušta primarno Hollywood (US/CA/AU/NZ), UK, IT, DE, ES, FR i Ex-Yu,
-    uz iznimku samo za značajne/visokoocijenjene japanske filmove (JP/ja) i iznimne svjetske klasike."""
+    bez japanskih i istočnjačkih izuzetaka (uz prag samo za iznimne svjetske klasike)."""
     if not details:
         return False
     orig_lang = str(details.get("original_language") or "").lower().strip()
@@ -335,9 +335,6 @@ def is_allowed_mainstream_production(details):
 
     if orig_lang in _STRICT_BANNED_LANGS or bool(countries & _STRICT_BANNED_COUNTRIES):
         return vote_cnt >= 4500 and vote_avg >= 8.0
-
-    if orig_lang == "ja" or "JP" in countries:
-        return vote_avg >= 7.5 and vote_cnt >= 350
 
     is_mainstream_lang = orig_lang in MAINSTREAM_PRODUCTION_LANGS
     is_mainstream_country = bool(countries & MAINSTREAM_PRODUCTION_COUNTRIES)
