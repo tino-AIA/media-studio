@@ -1307,7 +1307,9 @@ def sync_curated_movie_exceptions(
             "is_featured": False,
             "is_valid": True,
             "tmdb_runtime": details["runtime"],
-            "archive_runtime": best["duration_mins"]
+            "archive_runtime": best["duration_mins"],
+            "original_language": str(details.get("original_language") or "").lower().strip(),
+            "production_countries": sorted({str(c).upper().strip() for c in (details.get("countries") or []) if c})
         }
         supabase_upsert("catalog_items", [row], "archive_id")
         existing_archive_ids.add(resolved_ident)
