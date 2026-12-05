@@ -356,7 +356,7 @@ jobs:
   # =========================================================================
 
   export-catalog-mirror:
-    needs: [audit-and-upgrade-catalog, sync-franchises]
+    needs: [audit-and-upgrade-catalog, audit-concerts, sync-franchises]
     if: >-
       always() && (
         (github.event_name == 'schedule' && (github.event.schedule == '0 3 */4 * *' || github.event.schedule == '0 5 */10 * *')) ||
