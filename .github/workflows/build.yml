@@ -43,27 +43,8 @@ jobs:
           gradle-version: '8.5'
 
       - name: Calculate auto-incrementing version (1.00+)
-        id: ver
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          ANCHOR_TS="2026-12-05T21:00:00Z"
-          BASE_RUN=$(python3 -c '
-import json, os, urllib.request
-repo = os.environ.get("GITHUB_REPOSITORY", "")
-token = os.environ.get("GH_TOKEN", "")
-cur = int(os.environ.get("GITHUB_RUN_NUMBER", "280"))
-anchor = "'"$ANCHOR_TS"'"
-try:
-    url = f"https://api.github.com/repos/{repo}/actions/workflows/build.yml/runs?per_page=100"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    runs = [int(r["run_number"]) for r in data.get("workflow_runs", []) if r.get("created_at", "") >= anchor]
-    print(min(runs) if runs else cur)
-except Exception:
-    print(cur)
-')
+          BASE_RUN=421
           CUR_RUN=${{ github.run_number }}
           IDX=$((CUR_RUN - BASE_RUN))
           if [ "$IDX" -lt 0 ]; then IDX=0; fi
@@ -71,7 +52,7 @@ except Exception:
           VNAME=$(printf "%d.%02d" $((VCODE / 100)) $((VCODE % 100)))
           echo "VERSION_BASE_RUN=$BASE_RUN" >> "$GITHUB_ENV"
           echo "APP_VERSION_NAME=$VNAME" >> "$GITHUB_ENV"
-          echo "Build verzija: v$VNAME (versionCode=$VCODE, baseRun=$BASE_RUN, curRun=$CUR_RUN)"
+          echo "Build verzija: v$VNAME (versionCode=$VCODE, curRun=$CUR_RUN)"
 
       - name: Build Signed APK
         env:
