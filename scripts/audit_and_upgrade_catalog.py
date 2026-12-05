@@ -496,6 +496,15 @@ def audit_and_upgrade_catalog():
             if new_featured != old_featured:
                 patch_payload["is_featured"] = new_featured
 
+            old_orig_lang = str(r.get("original_language") or "").strip().lower()
+            if orig_lang and old_orig_lang != orig_lang:
+                patch_payload["original_language"] = orig_lang
+
+            new_countries = sorted({str(c).upper().strip() for c in (details.get("countries") or []) if c})
+            old_countries = sorted({str(c).upper().strip() for c in (r.get("production_countries") or []) if c})
+            if new_countries and old_countries != new_countries:
+                patch_payload["production_countries"] = new_countries
+
             title_updated = False
             old_has_hr_chars = bool(re.search(r"[čćžšđČĆŽŠĐ]", old_title))
             new_is_english_fallback = hr_title.lower() == (details.get("en_title") or "").strip().lower()
