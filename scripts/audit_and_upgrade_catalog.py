@@ -360,8 +360,16 @@ def audit_and_upgrade_catalog():
             return True
 
         if not is_allowed_mainstream_production(details):
+            orig_lang_blk = (details.get("original_language") or "").lower()
+            countries_blk = ",".join(str(c) for c in (details.get("countries") or []) if c) or "?"
             for r in rows:
                 supabase_patch_row("catalog_items", r["id"], {"is_valid": False})
+                print(
+                    f"  ✕ [BLOKIRANO | lang:{orig_lang_blk or '?'} | zemlje:{countries_blk} | "
+                    f"TMDB {details.get('vote_average', 0)}/10 ({details.get('vote_count', 0)} glas.)] "
+                    f"{r.get('title') or details.get('hr_title')} ({r.get('release_year') or ''}) [{r.get('archive_id')}]",
+                    flush=True,
+                )
             with mem_lock:
                 stats["non_mainstream_blocked"] += len(rows)
             return True
