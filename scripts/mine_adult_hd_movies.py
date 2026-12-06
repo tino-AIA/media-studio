@@ -265,7 +265,7 @@ ALLOWED_COLLECTION_FILTER = (
 
 ADULT_SIGNAL_FILTER = (
     '(collection:adultvhs OR XXX OR Porn OR Porno OR Erotica OR Erotic OR Softcore OR "Soft Core" '
-    'OR "Adult Film" OR "Adult Movie" OR "Adult Video" OR "Erotic Thriller" OR "Playboy TV" OR "Penthouse" OR "Playboy" '
+    'OR "Adult Film" OR "Adult Movie" OR "Adult Video" OR "Erotic Thriller" OR "Playboy TV" OR "Playboy" '
     'OR "Alpha France" OR "Marc Dorcel" OR Dorcel OR "Mario Salieri" OR "Joe D\'Amato" OR "Lasse Braun" '
     'OR "Gerard Kikoine" OR "Francis Leroi" OR Colmax OR Burdigala OR "Film X" OR "Vintage French" OR "Vintage Italian" '
     'OR "Classic XXX" OR Emmanuelle OR Emanuelle OR Vivamax OR "Andrew Blake" OR "Zalman King" OR "Tinto Brass" '
@@ -273,8 +273,8 @@ ADULT_SIGNAL_FILTER = (
     'OR "Vivid Entertainment" OR "Private Media" OR Brazzers '
     'OR "Wicked Pictures" OR "Digital Playground" OR "Naughty America" OR "Reality Kings" '
     'OR "Evil Angel" OR Hustler OR "Bluebird Films" OR "New Sensations" OR "Vixen" OR "Tushy" '
-    'OR "Blacked" OR "Deeper" OR "Jules Jordan" OR "Elegant Angel" OR "Zero Tolerance" '
-    'OR "Adam & Eve" OR "Sweet Sinner" OR "Pure Taboo" OR "Girlfriends Films" OR "Kink.com")'
+    'OR "Blacked" OR "Jules Jordan" OR "Elegant Angel" OR "Zero Tolerance" '
+    'OR "Adam & Eve" OR "Sweet Sinner" OR "Girlfriends Films" OR "Kink.com")'
 )
 
 IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
@@ -299,6 +299,10 @@ NOISE_RE = re.compile(
     r"flushyourmeds|scott[\s._-]*barry|modern[\s._-]*day[\s._-]*neanderthals|"
     r"hardcore[\s._-]*homecoming|ryuji[\s._-]*ito|king[\s._-]*of[\s._-]*hardcore|bjw|czw|deathmatch|"
     r"htvod|howard[\s._-]*stern|penthouse[\s._-]*pet[\s._-]*pageant|banned[\s._-]*from[\s._-]*television|"
+    r"horv[aá]th[\s._-]*martin|deeper[\s._-]*dive|velociraptor|sendung|scobel|daddy[\s._-]*ofive|"
+    r"gdc2013|mortal[\s._-]*kombat[\s._-]*full[\s._-]*score|48[\s._-]*hours|steeper[\s._-]*and[\s._-]*deeper|"
+    r"metomic[\s._-]*action|gakuen[\s._-]*hell[\s._-]*cat|vhsm|dv[\s._-]*-s|talk[\s._-]*overview|"
+    r"couteau[\s._-]*sous[\s._-]*la[\s._-]*gorge|ellery[\s._-]*queen|bold[\s._-]*caballero|"
     r"slamdunk|sakuragi|revilla[\s._-]*at[\s._-]*sotto|br[\s._-]*at[\s._-]*vs|xxxtentacion|"
     r"italian\s*\+|spanish\s*\+|german\s*\+|french\s*\+|doblado|dublado|lektor|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
