@@ -142,6 +142,10 @@ BLOCKED_NOISE_RE = re.compile(
     r"hardcore[\s._-]*homecoming|ryuji[\s._-]*ito|king[\s._-]*of[\s._-]*hardcore|bjw|czw|deathmatch|"
     r"htvod|howard[\s._-]*stern|penthouse[\s._-]*pet[\s._-]*pageant|banned[\s._-]*from[\s._-]*television|"
     r"slamdunk|sakuragi|revilla[\s._-]*at[\s._-]*sotto|br[\s._-]*at[\s._-]*vs|xxxtentacion|"
+    r"horv[aá]th[\s._-]*martin|deeper[\s._-]*dive|velociraptor|sendung|scobel|daddy[\s._-]*ofive|"
+    r"gdc2013|mortal[\s._-]*kombat[\s._-]*full[\s._-]*score|48[\s._-]*hours|steeper[\s._-]*and[\s._-]*deeper|"
+    r"metomic[\s._-]*action|gakuen[\s._-]*hell[\s._-]*cat|vhsm|dv[\s._-]*-s|talk[\s._-]*overview|"
+    r"couteau[\s._-]*sous[\s._-]*la[\s._-]*gorge|oldies|"
     r"italian\s*\+|spanish\s*\+|german\s*\+|french\s*\+|doblado|dublado|lektor|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
     r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana(?:\d{4,}|[\s._-]*dig))|"
@@ -231,6 +235,12 @@ NON_ADULT_GENRE_OVERRIDES = [
     (re.compile(r"(?i)\bvieni[\s._-]*avanti[\s._-]*cretino\b"), ["Komedija"]),
     (re.compile(r"(?i)\bw[\s._-]*la[\s._-]*foca\b"), ["Komedija"]),
     (re.compile(r"(?i)\bzombies?'?[\s._-]*lake\b"), ["Horor"]),
+    (re.compile(r"(?i)\bellery\s+queen'?s\s+penthouse\s+mystery\b"), ["Krimi", "Triler i misterija"]),
+    (re.compile(r"(?i)\bthe\s+bold\s+caballero\b"), ["Vestern", "Akcija i avantura"]),
+    (re.compile(r"(?i)\bspun\b"), ["Drama", "Krimi"]),
+    (re.compile(r"(?i)\ba\s+time\s+to\s+die\b"), ["Akcija i avantura", "Triler i misterija"]),
+    (re.compile(r"(?i)\btehran\s+taboo\b|\bteheran\s+tabu\b"), ["Animirani", "Drama"]),
+    (re.compile(r"(?i)\bblue\s+is\s+the\s+warmest\s+colo\w*\b|\bla\s+vie\s+d['’]ad[eè]le\b"), ["Drama", "Romantični"]),
 ]
 
 
@@ -581,12 +591,17 @@ def run_categorize_adult():
                 print(f"  ↩ Vraćen u pripadajuće žanrove: {title} -> {', '.join(override_genres)}", flush=True)
             continue
 
-        # 1. Izbaci šum, serije, crtiće i ne-18+ zapise
-        if BLOCKED_NOISE_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob):
+        arch_rt = int(row.get("archive_runtime") or 0)
+        tmdb_rt = int(row.get("tmdb_runtime") or 0)
+        eff_rt = arch_rt if arch_rt > 0 else tmdb_rt
+
+        # 1. Izbaci kratke klipove/spotove (< 35 min), šum, serije, crtiće i ne-18+ zapise
+        if (has_adult_tag and 0 < eff_rt < 35) or BLOCKED_NOISE_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob):
             if is_valid:
                 supabase_patch_row("catalog_items", row_id, {"is_valid": False})
                 disabled_junk += 1
-                print(f"  ✕ Ugašen uljez/šum iz 18+: {title} ({arch_id})", flush=True)
+                reason_rt = f"prekratak klip ({eff_rt} min)" if (0 < eff_rt < 35) else "uljez/šum"
+                print(f"  ✕ Ugašen {reason_rt} iz 18+: {title} ({arch_id})", flush=True)
             continue
 
         tmdb_det = None
@@ -595,10 +610,8 @@ def run_categorize_adult():
                 tmdb_cache[tmdb_id] = get_tmdb_movie_details(tmdb_id)
             tmdb_det = tmdb_cache[tmdb_id]
 
-        already_verified_subcat = any(g in ("18+ Soft", "18+ Hard") for g in genres) and stream_url.startswith("http")
-
-        # 2. Ako zapis nema nikakav pravi 18+ signal i nije već verificiran kao 18+ Soft/Hard, očisti ga
-        if has_adult_tag and not already_verified_subcat and not has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_det):
+        # 2. Ako zapis nema nikakav pravi 18+ signal (čak i ako ima staru 18+ Soft/Hard oznaku), očisti ga!
+        if has_adult_tag and not has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_det):
             if is_valid:
                 if tmdb_id <= 0:
                     supabase_patch_row("catalog_items", row_id, {"is_valid": False})
