@@ -645,7 +645,11 @@ def fetch_tmdb_series_guide(tmdb_id, season_numbers, tv_details=None):
     return episode_guide, aired_eps_by_season, avg_runtime, overview_hr, num_seasons
 
 
-def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season):
+# Serije za koje dopuštamo i tekuću (nepotpunu) sezonu nakon što su prethodne sezone kompletne (npr. Silos S03 iz 2026.)
+ONGOING_SEASON_ALLOW_TMDB_IDS = {125988}
+
+
+def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season, tmdb_id=0):
     s1_required = aired_eps_by_season.get(1) or set()
     if not s1_required:
         return []
@@ -658,14 +662,23 @@ def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season):
             by_season.setdefault(s, {})[e] = ep
 
     result = []
+    allow_ongoing = int(tmdb_id or 0) in ONGOING_SEASON_ALLOW_TMDB_IDS
     max_s = max(max(by_season.keys(), default=0), max(aired_eps_by_season.keys(), default=0))
     for s_num in range(1, max_s + 1):
         req_eps = aired_eps_by_season.get(s_num) or set()
         found_map = by_season.get(s_num) or {}
-        if not req_eps or not req_eps.issubset(set(found_map.keys())):
+        if not req_eps:
             break
-        for e_no in sorted(req_eps):
-            result.append(found_map[e_no])
+        if req_eps.issubset(set(found_map.keys())):
+            for e_no in sorted(req_eps):
+                result.append(found_map[e_no])
+        elif allow_ongoing and s_num >= 2 and found_map:
+            for e_no in sorted(found_map.keys()):
+                if e_no in req_eps:
+                    result.append(found_map[e_no])
+            break
+        else:
+            break
 
     return result
 
@@ -1019,7 +1032,7 @@ def aggregate_series_from_archive(
         sorted_episodes.append(ep_entry)
 
     if require_complete_s1:
-        sorted_episodes = filter_consecutive_complete_seasons(sorted_episodes, aired_eps_by_season)
+        sorted_episodes = filter_consecutive_complete_seasons(sorted_episodes, aired_eps_by_season, tmdb_id=tmdb_id)
         if not sorted_episodes:
             if reject_reason_out is not None:
                 reject_reason_out[0] = "incomplete_s1"
@@ -1270,7 +1283,7 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             merged_map[k]
             for k in sorted(merged_map.keys(), key=lambda item: (item[0], item[1]))
         ]
-        valid_consecutive_eps = filter_consecutive_complete_seasons(all_collected_eps, aired_eps_by_season)
+        valid_consecutive_eps = filter_consecutive_complete_seasons(all_collected_eps, aired_eps_by_season, tmdb_id=tmdb_id)
 
         if not valid_consecutive_eps:
             old_count = len(raw_eps)
