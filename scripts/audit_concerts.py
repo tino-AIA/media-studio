@@ -315,9 +315,55 @@ def find_unique_concert_poster(title, year, used_urls, artist_pool_cache):
     return ""
 
 
+
+STRICT_NON_CONCERT_JUNK_RE = re.compile(
+    r"(?i)(?:"
+    # Dječji i obiteljski programi / parkovi
+    r"\b(?:barney|wiggles|wiggledancing|abc\s+for\s+kids|play\s+school|raffi|disneymania|"
+    r"disneyland|california\s+adventure|geo\s+kids|big\s+bugs\s+band|silly\s+billies|"
+    r"sesame\s+street|muppet|peppa\s+pig|paw\s+patrol|teletubbies|kidz\s+bop|actimates)\b|"
+    # Sport, hrvanje, auto-utrke, gaming, e-sport, poker
+    r"\b(?:vs\.?|finalissima|tournament|arsenal|tottenham|bayern|can\s+am\s+racing|watkins\s+glen|"
+    r"nascar|indycar|formula\s+1|grand\s+prix|ajpw|giant\s+battle|revpro|czw|ultraviolent|"
+    r"xbox|warzone|codleague|subathon|dspgaming|poker\s+tournament|homestuck|giant\s+bomb|"
+    r"gdc\s+20\d\d|real-?time,?\s+animated\s+short)\b|"
+    # Politika, vijesti, prosvjedi, govori, podcasti, religija
+    r"\b(?:trump|stop\s+the\s+steal|jon\s+farina|roger\s+stone|alex\s+jones|capitol|"
+    r"bernie\s+sanders|washington\s+square\s+park|rescue\s+the\s+republic|curtis\s+yarvin|"
+    r"palestine|war\s+zone|vaccine\s+injury|letusworship|gospel\s+of\s+mark|twiv|"
+    r"bad\s+voltage|scale\s+15x|based\s+deleuze|critical\s+political|theta\s+tau|"
+    r"exploring\s+nevada|swiss\s+rail\s+journeys|land\s+and\s+live\s+in\s+the\s+jungle|"
+    r"people\s+who\s+live\s+in\s+the\s+desert|to\s+live\s+in\s+darkness|i\s+live\s+in\s+fear|"
+    r"the\s+house\s+i\s+live\s+in|live\s+in\s+(?:less\s+)?interesting\s+times|"
+    r"live\s+in\s+terror|live\s+in\s+your\s+living\s+room|live\s+from\s+the\s+library)\b|"
+    # Stand-up komičari, talk-showovi, vlogovi, izbori ljepote
+    r"\b(?:lee\s+evans|jack\s+dee|peter\s+kay|monty\s+python|league\s+of\s+gentlemen|"
+    r"victoria\s+wood|richard\s+pryor|zach\s+galifianakis|margaret\s+cho|tim\s+dillon|"
+    r"rt\s+podcast|he\s+said\s*/?\s*she\s+said|urban\s+mo'?s|live\s+from\s+canada|"
+    r"shave\s+my\s+legs|miss\s+universe|pee-?wee\s+herman|kath\s+&\s+kim|joe\s+bob\s+briggs|"
+    r"naked\s+trucker|sweet\s+talking\s+chans|max\s+fosh|francie\s+and\s+josie|"
+    r"don\s+lane\s+show|hugh\s+downs|tawny\s+little|alan\s+thicke|christwire|"
+    r"concord\s+profiles|god\s+awful\s+movies|butt\s+central|fat\s+man\s+kicks\s+cat)\b|"
+    # Paketi, ambijentalni zvukovi, komemoracije, isječci, probe
+    r"\[multi-pkg|10\s+hours\s+of\s+relaxing|earth\s+unplugged|\b(?:slideshow|memorial|"
+    r"opening\s+to|closing\s+to|1\s+song|rehearsal|soundcheck|behind\s+the\s+scenes|"
+    r"outtakes|unaired\s+songs|help\s+video|promo\s+screener)\b|"
+    # Istočnjački / japanski / korejski / kineski / tajlandski / armenski / indijski ne-mainstream izvođači i lokacije
+    r"\b(?:hoshino\s+gen|nhk|bsp4k|t-ara|illit|momoko|hiromi|riyu\s+kosaka|penpals|"
+    r"haruomi\s+hosono|haroumi\s+hosono|ryuichi\s+sakamoto|yellow\s+magic\s+orchestra|\bymo\b|"
+    r"momoe\s+yamaguchi|incapacitants|chiral\s+night|akasaka\s+blitz|zepp\s+tokyo|"
+    r"shimokitazawa|lingyuan\s+yousa|langgalamu|ployfun|ployanda|ploy\s+anda|"
+    r"naka\s+market|phuket|patong|thailand|jakarta|armenchik|harout\s+balyan|"
+    r"razmik\s+amyan|yerevan|erevan|armenian|daler\s+mehndi|sufi\s+festival|"
+    r"anoushka\s+shankar|jenny\s+tseng|lisa\s+ono|\bkodo\b|vic\s+mignogna|maliq)\b|"
+    # Kinesko, japansko, korejsko pismo i ćirilica
+    r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]"
+    r")"
+)
+
+
 def is_clean_full_concert(row):
     raw_title = str(row.get("title") or "").strip()
-    # Prvo očisti vodeće zagrade/zareze (npr. ") VH1 Divas Live" -> "VH1 Divas Live")
     title = re.sub(r"^[\s,.\-–—:;)\]]+", "", raw_title).strip()
     ident = str(row.get("archive_id") or "").strip()
     stream_url = str(row.get("stream_url") or "").strip()
@@ -329,13 +375,15 @@ def is_clean_full_concert(row):
         return False, "neispravan naziv"
     if SINGLE_SONG_CLIP_RE.search(title):
         return False, "pojedinačna pjesma / najava"
+    if STRICT_NON_CONCERT_JUNK_RE.search(f"{ident} {title}"):
+        return False, "ne-koncertni sadržaj / dječje / sport / politika / Azija"
     if contains_hentai_or_adult(ident, title) or contains_blocked_regional_or_arabic(ident, title):
         return False, "18+ ili blokirana regija"
 
     matched_artist, _, _ = extract_artist_and_event(title)
     is_live_event = bool(re.search(r"(?i)\b(live|concert|koncert|tour|unplugged|festival|wembley|budokan|montreux|ritz|scala|divas)\b", f"{ident} {title}"))
 
-    # Poznati svjetski/Ex-Yu izvođači na koncertima ne brišu se zbog "Tokyo/Japanese/Russian" u opisu ili "+ Interview"
+    # Poznati svjetski/Ex-Yu izvođači na koncertima (npr. Queen Live in Tokyo) ostaju ako nisu izbrisani gornjim filterom
     if matched_artist and is_live_event:
         if 0 < dur < 10:
             return False, f"prekratko ({dur} min < 10 min)"
@@ -445,12 +493,18 @@ def check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
         or 10402 in genre_ids
         or bool(re.search(r"(?i)\b(?:band|bend|glazb|rock|punk|metal|jazz|blues|singer|pjevač|turnej|album|koncert|festival|woodstock|pink\s+floyd|queen|metallica|nirvana|beatles|stones|bowie|megadeth|iron\s+maiden|ac/dc|radiohead)\b", f"{orig_t} {hr_t} {overview}"))
     )
-    is_concert_music_film = (10402 in genre_ids) and not is_animated and (
-        has_concert_word or (99 in genre_ids) or vote_cnt < 400
-    )
-
-    if is_music_doc or is_concert_music_film:
-        return False
+    # Ako je zapis već imao TMDB ID iz filmova, ostavi ga u koncertima SAMO ako u naslovu/ID-u ima izričitu koncertnu riječ
+    # (time se Some Like It Hot, Bird, Moonwalker, Phantom of the Opera, Crvena violina, Suburbia, Brigadoon,
+    #  Cool as Ice, Wild Style, Krush Groove, Romance & Cigarettes, Times Square itd. vraćaju natrag u Filmove!)
+    had_existing_movie_tmdb = int(row.get("tmdb_id") or 0) > 0
+    if had_existing_movie_tmdb and not is_music_doc and not has_concert_word:
+        pass
+    else:
+        is_concert_music_film = (10402 in genre_ids) and not is_animated and (
+            has_concert_word or (99 in genre_ids) or (not had_existing_movie_tmdb and vote_cnt < 250)
+        )
+        if is_music_doc or is_concert_music_film:
+            return False
 
     # Ako u naslovu ima izričitu koncertnu riječ (npr. "Queen: Live at Wembley"), ostavi kao koncert
     if has_concert_word and not is_animated:
@@ -516,22 +570,6 @@ def run_concerts_audit():
 
     _, existing_movie_tmdb_ids, _, _ = fetch_existing_catalog_state("movie")
     _, _, _, all_rows = fetch_existing_catalog_state("concert")
-    restored_count = 0
-    for r in all_rows:
-        if not r.get("is_valid", True):
-            t_str = str(r.get("title") or "").strip()
-            m_art, _, _ = extract_artist_and_event(t_str)
-            is_known_band_release = bool(m_art) and (
-                m_art.lower() not in AMBIGUOUS_SINGLE_WORD_BANDS
-                or bool(re.match(rf"(?i)^{re.escape(m_art.lower())}\s*[:\-–—]", t_str))
-            )
-            ok, _ = is_clean_full_concert(r)
-            if ok or is_known_band_release:
-                r["is_valid"] = True
-                supabase_patch_row("catalog_items", r["id"], {"is_valid": True})
-                restored_count += 1
-    if restored_count:
-        print(f"  ↺ Vraćeno {restored_count} dobrih koncerata koji su bili greškom ugašeni.", flush=True)
 
     active_rows = [r for r in all_rows if r.get("is_valid", True)]
     print(f"  Ukupno koncerata u bazi: {len(all_rows)} | Aktivnih: {len(active_rows)}", flush=True)
