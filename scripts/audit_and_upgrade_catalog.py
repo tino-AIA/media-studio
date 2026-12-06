@@ -299,7 +299,7 @@ def restore_falsely_blocked_us_eu_movies():
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
-    print("=== [CATALOG AUDIT & UPGRADE v3.1] Top 3 kopije po filmu, žanrovi, audio i zaštita od timeouta ===", flush=True)
+    print("=== [CATALOG AUDIT & UPGRADE v3.2] Top 3 kopije po filmu, brzi završetak i zaštita od timeouta ===", flush=True)
     restore_falsely_blocked_us_eu_movies()
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
@@ -670,14 +670,16 @@ def audit_and_upgrade_catalog():
         return True
 
     pool = ThreadPoolExecutor(max_workers=10)
+    consecutive_chunk_timeouts = 0
     try:
         for start_i in range(0, len(batch_mids), 32):
             if time.monotonic() > deadline_ts:
                 break
             chunk = batch_mids[start_i:start_i + 32]
             fut_map = {pool.submit(audit_single_movie, m): m for m in chunk}
+            chunk_timed_out = False
             try:
-                for fut in as_completed(fut_map, timeout=min(45, max(2.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(fut_map, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
                     m_done = fut_map[fut]
                     try:
                         if fut.result(timeout=1):
@@ -685,8 +687,23 @@ def audit_and_upgrade_catalog():
                     except Exception:
                         pass
             except Exception:
+                chunk_timed_out = True
                 for f in fut_map:
-                    f.cancel()
+                    if not f.done():
+                        f.cancel()
+
+            if chunk_timed_out:
+                consecutive_chunk_timeouts += 1
+                is_near_end = (start_i + 32) >= int(len(batch_mids) * 0.90)
+                if is_near_end or consecutive_chunk_timeouts >= 2:
+                    print(
+                        f"  ⚡ Paket je pri kraju ({min(start_i + 32, len(batch_mids))}/{len(batch_mids)}) — "
+                        f"preskačem zapečenu dretvu i odmah zaključujem run.",
+                        flush=True,
+                    )
+                    break
+            else:
+                consecutive_chunk_timeouts = 0
 
             if (start_i // 32 + 1) % 5 == 0:
                 save_audit_checkpoint(audited_ids)
@@ -702,7 +719,7 @@ def audit_and_upgrade_catalog():
     save_audit_checkpoint(audited_ids)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v3.1] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v3.2] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
