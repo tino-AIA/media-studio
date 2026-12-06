@@ -113,6 +113,8 @@ object SupabaseRepository {
             "original_language,production_countries"
 
     private const val MIRROR_GZ_CACHE_FILE = "cloudflare_mirror_cache_v7.json.gz"
+    private const val MIRROR_HOME_GZ_CACHE_FILE = "cloudflare_mirror_home_v1.json.gz"
+    private const val MIRROR_ETAG_FILE = "cloudflare_mirror_etag_v1.txt"
     private const val CATALOG_CACHE_FILE = "supabase_catalog_ultralite_v5.json"
     private const val AUTHORS_CACHE_FILE = "supabase_authors_cache.json"
     private const val FRANCHISES_CACHE_FILE = "supabase_franchises_cache.json"
@@ -154,6 +156,14 @@ object SupabaseRepository {
 
     @Volatile
     private var franchises: List<SupabaseFranchise> = emptyList()
+
+    @Volatile
+    var isHomeLiteLoadedOnly: Boolean = false
+        private set
+
+    @Volatile
+    var lastSyncWasNotModified: Boolean = false
+        private set
 
     private val posterByArchiveId = ConcurrentHashMap<String, String>()
     private val posterByTitle = ConcurrentHashMap<String, String>()
@@ -205,13 +215,13 @@ object SupabaseRepository {
     }
 
     private fun openAutoDecompressStream(rawStream: InputStream, forceGzipHint: Boolean = false): InputStream {
-        val buffered = BufferedInputStream(rawStream, 32 * 1024)
+        val buffered = BufferedInputStream(rawStream, 64 * 1024)
         buffered.mark(2)
         val b1 = buffered.read()
         val b2 = buffered.read()
         buffered.reset()
         val isGzip = (b1 == 0x1f && b2 == 0x8b) || forceGzipHint
-        return if (isGzip) GZIPInputStream(buffered, 32 * 1024) else buffered
+        return if (isGzip) GZIPInputStream(buffered, 64 * 1024) else buffered
     }
 
     private fun loadFromDiskCache() {
@@ -223,12 +233,31 @@ object SupabaseRepository {
                     val stream = openAutoDecompressStream(fis, forceGzipHint = false)
                     val bundle = parseMirrorStream(stream)
                     if (bundle.catalog.isNotEmpty()) {
+                        isHomeLiteLoadedOnly = false
                         applyParsedMirrorBundle(bundle)
                         return
                     }
                 }
             } catch (_: Exception) {
                 try { mirrorGzFile.delete() } catch (_: Exception) { }
+                try { File(dir, MIRROR_ETAG_FILE).delete() } catch (_: Exception) { }
+            }
+        }
+
+        val homeGzFile = File(dir, MIRROR_HOME_GZ_CACHE_FILE)
+        if (homeGzFile.exists() && homeGzFile.length() > 16L) {
+            try {
+                FileInputStream(homeGzFile).use { fis ->
+                    val stream = openAutoDecompressStream(fis, forceGzipHint = false)
+                    val bundle = parseMirrorStream(stream)
+                    if (bundle.catalog.isNotEmpty()) {
+                        isHomeLiteLoadedOnly = true
+                        applyParsedMirrorBundle(bundle)
+                        return
+                    }
+                }
+            } catch (_: Exception) {
+                try { homeGzFile.delete() } catch (_: Exception) { }
             }
         }
 
@@ -236,7 +265,7 @@ object SupabaseRepository {
         if (legacyCatalogFile.exists() && legacyCatalogFile.length() > 2L) {
             try {
                 FileInputStream(legacyCatalogFile).use { fis ->
-                    JsonReader(InputStreamReader(BufferedInputStream(fis, 32 * 1024), Charsets.UTF_8)).use { reader ->
+                    JsonReader(InputStreamReader(BufferedInputStream(fis, 64 * 1024), Charsets.UTF_8)).use { reader ->
                         reader.isLenient = true
                         updateCatalogMemory(readCatalogArrayStream(reader))
                     }
@@ -303,7 +332,100 @@ object SupabaseRepository {
         }
     }
 
+    private fun resolveHomeLiteMirrorUrl(fullMirrorUrl: String): String {
+        return when {
+            fullMirrorUrl.endsWith("/catalog.json.gz") ->
+                fullMirrorUrl.removeSuffix("/catalog.json.gz") + "/catalog_home.json.gz"
+            fullMirrorUrl.endsWith("/catalog.json") ->
+                fullMirrorUrl.removeSuffix("/catalog.json") + "/catalog_home.json.gz"
+            else -> ""
+        }
+    }
+
+    /**
+     * Faza 1 (Cold Start <1.5s): Ako na disku još nema spremljenog kataloga (prvo pokretanje ili nakon updatea),
+     * prvo dohvaća lagani catalog_home.json.gz (~250 KB) kako bi korisnik odmah vidio početni ekran bez čekanja.
+     */
+    fun tryFastBootHomeMirror(): Boolean {
+        if (catalogItems.isNotEmpty()) return true
+        val rawMirrorUrl = BuildConfig.MIRROR_URL.trim()
+        val mirrorKey = BuildConfig.MIRROR_API_KEY.trim()
+        if (rawMirrorUrl.isBlank() || mirrorKey.isBlank()) return false
+
+        val fullUrl = resolveEffectiveMirrorUrl(rawMirrorUrl)
+        val homeUrl = resolveHomeLiteMirrorUrl(fullUrl)
+        if (homeUrl.isBlank()) return false
+
+        val dir = filesDirRef
+        val tempFile = if (dir != null) File(dir, "$MIRROR_HOME_GZ_CACHE_FILE.tmp") else null
+        var conn: HttpURLConnection? = null
+
+        return try {
+            reportSyncStatus("Brzo učitavanje početne stranice...")
+            conn = (URL(homeUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4_000
+                readTimeout = 8_000
+                setRequestProperty("X-App-Key", mirrorKey)
+                setRequestProperty("Accept", "application/json, application/gzip, */*")
+            }
+            if (conn.responseCode !in 200..299) {
+                return false
+            }
+
+            if (tempFile != null) {
+                conn.inputStream.use { netIn ->
+                    FileOutputStream(tempFile).use { fileOut ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = netIn.read(buf)
+                            if (n <= 0) break
+                            fileOut.write(buf, 0, n)
+                        }
+                        fileOut.flush()
+                    }
+                }
+                if (!tempFile.exists() || tempFile.length() < 16L) {
+                    try { tempFile.delete() } catch (_: Exception) { }
+                    return false
+                }
+                val bundle = FileInputStream(tempFile).use { fis ->
+                    parseMirrorStream(openAutoDecompressStream(fis, forceGzipHint = false))
+                }
+                if (bundle.catalog.isEmpty()) {
+                    try { tempFile.delete() } catch (_: Exception) { }
+                    return false
+                }
+                val targetFile = File(dir, MIRROR_HOME_GZ_CACHE_FILE)
+                if (targetFile.exists()) {
+                    try { targetFile.delete() } catch (_: Exception) { }
+                }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    try { tempFile.delete() } catch (_: Exception) { }
+                }
+                isHomeLiteLoadedOnly = true
+                applyParsedMirrorBundle(bundle)
+                reportSyncStatus("Početni katalog spreman (${bundle.catalog.size} naslova)")
+                true
+            } else {
+                val hasGzipHeader = conn.contentEncoding?.contains("gzip", ignoreCase = true) == true
+                val bundle = parseMirrorStream(openAutoDecompressStream(conn.inputStream, forceGzipHint = hasGzipHeader))
+                if (bundle.catalog.isEmpty()) return false
+                isHomeLiteLoadedOnly = true
+                applyParsedMirrorBundle(bundle)
+                true
+            }
+        } catch (_: Exception) {
+            try { tempFile?.delete() } catch (_: Exception) { }
+            false
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
     private fun trySyncFromCloudflareMirror(): Boolean {
+        lastSyncWasNotModified = false
         val rawMirrorUrl = BuildConfig.MIRROR_URL.trim()
         val mirrorKey = BuildConfig.MIRROR_API_KEY.trim()
         if (rawMirrorUrl.isBlank()) {
@@ -316,9 +438,15 @@ object SupabaseRepository {
         }
 
         val mirrorUrl = resolveEffectiveMirrorUrl(rawMirrorUrl)
-        reportSyncStatus("Spajanje na Cloudflare R2 mirror...")
+        reportSyncStatus("Provjera ažuriranja kataloga...")
 
         val dir = filesDirRef
+        val fullCacheFile = if (dir != null) File(dir, MIRROR_GZ_CACHE_FILE) else null
+        val savedEtag = if (fullCacheFile != null && fullCacheFile.exists() && fullCacheFile.length() > 16L) {
+            readCacheFile(MIRROR_ETAG_FILE)?.trim().orEmpty()
+        } else {
+            ""
+        }
         val tempFile = if (dir != null) File(dir, "$MIRROR_GZ_CACHE_FILE.tmp") else null
         var conn: HttpURLConnection? = null
 
@@ -326,11 +454,22 @@ object SupabaseRepository {
             conn = (URL(mirrorUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 5_000
-                readTimeout = 12_000
+                readTimeout = 15_000
                 setRequestProperty("X-App-Key", mirrorKey)
                 setRequestProperty("Accept", "application/json, application/gzip, */*")
+                if (savedEtag.isNotBlank() && catalogItems.isNotEmpty() && !isHomeLiteLoadedOnly) {
+                    setRequestProperty("If-None-Match", savedEtag)
+                }
             }
             val code = conn.responseCode
+
+            // 304 Not Modified: katalog na R2 se nije mijenjao — izbjegavamo skidanje i dvostruko parsiranje!
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && catalogItems.isNotEmpty() && !isHomeLiteLoadedOnly) {
+                lastSyncWasNotModified = true
+                reportSyncStatus("Katalog je ažuran (${catalogItems.size} naslova)")
+                return true
+            }
+
             if (code !in 200..299) {
                 val errBody = try {
                     conn.errorStream?.bufferedReader()?.use { it.readText() }?.take(60)?.trim().orEmpty()
@@ -341,11 +480,13 @@ object SupabaseRepository {
                 return false
             }
 
+            val newEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
+
             if (tempFile != null) {
-                reportSyncStatus("Preuzimanje R2 kataloga...")
+                reportSyncStatus("Preuzimanje punog R2 kataloga...")
                 conn.inputStream.use { netIn ->
                     FileOutputStream(tempFile).use { fileOut ->
-                        val buf = ByteArray(32 * 1024)
+                        val buf = ByteArray(64 * 1024)
                         while (true) {
                             val n = netIn.read(buf)
                             if (n <= 0) break
@@ -360,7 +501,7 @@ object SupabaseRepository {
                     return false
                 }
                 val sizeKb = tempFile.length() / 1024L
-                reportSyncStatus("Otvaranje R2 kataloga (${sizeKb} KB)...")
+                reportSyncStatus("Indeksiranje kataloga (${sizeKb} KB)...")
                 val bundle = FileInputStream(tempFile).use { fis ->
                     val stream = openAutoDecompressStream(fis, forceGzipHint = false)
                     parseMirrorStream(stream)
@@ -378,7 +519,12 @@ object SupabaseRepository {
                     tempFile.copyTo(targetFile, overwrite = true)
                     try { tempFile.delete() } catch (_: Exception) { }
                 }
+                if (newEtag.isNotBlank()) {
+                    writeCacheFile(MIRROR_ETAG_FILE, newEtag)
+                }
+                try { File(dir, MIRROR_HOME_GZ_CACHE_FILE).delete() } catch (_: Exception) { }
                 try { File(dir, CATALOG_CACHE_FILE).delete() } catch (_: Exception) { }
+                isHomeLiteLoadedOnly = false
                 applyParsedMirrorBundle(bundle)
                 reportSyncStatus("R2 spreman (${bundle.catalog.size} naslova)")
                 true
@@ -390,6 +536,7 @@ object SupabaseRepository {
                     reportSyncStatus("R2 katalog ima 0 stavki — brzi fallback...")
                     return false
                 }
+                isHomeLiteLoadedOnly = false
                 applyParsedMirrorBundle(bundle)
                 reportSyncStatus("R2 spreman (${bundle.catalog.size} naslova)")
                 true
