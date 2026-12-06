@@ -317,15 +317,23 @@ object ArchiveMetadataModule {
                         tmdbMeta.requiredEpisodesBySeason.keys.maxOrNull() ?: 0
                     )
                     for (sNum in 1..maxSeasonToCheck) {
-                        val reqCount = tmdbMeta.requiredEpisodesBySeason[sNum] ?: break
                         val epsForSeason = groupedBySeasonRaw[sNum].orEmpty()
                         val distinctEpNums = epsForSeason.mapIndexed { idx, ep ->
                             if (ep.episode > 0) ep.episode else idx + 1
                         }.toSet()
-                        val minRequired = if (sNum == 1) reqCount else (reqCount - 1).coerceAtLeast(1)
-                        if (reqCount <= 0 || distinctEpNums.size < minRequired) {
+                        val reqCount = tmdbMeta.requiredEpisodesBySeason[sNum] ?: 0
+                        if (reqCount <= 0) {
                             if (allowOngoingSeason && sNum >= 2 && distinctEpNums.isNotEmpty()) {
                                 validSeasonNumbers.add(sNum)
+                                continue
+                            }
+                            break
+                        }
+                        val minRequired = if (sNum == 1) reqCount else (reqCount - 1).coerceAtLeast(1)
+                        if (distinctEpNums.size < minRequired) {
+                            if (allowOngoingSeason && sNum >= 2 && distinctEpNums.isNotEmpty()) {
+                                validSeasonNumbers.add(sNum)
+                                continue
                             }
                             break
                         }
