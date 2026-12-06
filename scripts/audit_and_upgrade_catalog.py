@@ -253,10 +253,54 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
 
 
 
+
+def is_catalog_allowed_movie(details, rows):
+    if is_allowed_mainstream_production(details):
+        return True
+    orig_lang = (details.get("original_language") or "").lower()
+    countries = {str(c).upper().strip() for c in (details.get("countries") or []) if c}
+    vote_cnt = int(details.get("vote_count") or 0)
+    vote_avg = float(details.get("vote_average") or 0.0)
+    # Američke/britanske produkcije na TMDB-u koje imaju lokalni jezik (npr. Grk Zorba 1964 - US, lang:el)
+    if (countries & {"US", "GB", "UK", "CA", "AU", "NZ"}) and vote_cnt >= 100 and vote_avg >= 6.5:
+        return True
+    # Njemački filmovi iz bivšeg DDR-a (ISO kod XG)
+    if orig_lang == "de" and "XG" in countries and vote_cnt >= 20:
+        return True
+    # Poznati klasici poput Dirkie (1969)
+    if any("dirkie" in str(r.get("archive_id") or "").lower() for r in rows):
+        return True
+    return False
+
+
+def restore_falsely_blocked_us_eu_movies():
+    """Vraća dobre US/EU klasike koji su blokirani zbog TMDB jezične oznake (Grk Zorba, Pjevajuće zvonjavo drvo, Dirkie)."""
+    headers = {
+        "apikey": SUPABASE_SERVICE_KEY,
+        **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
+    }
+    target_slugs = ["zorba-the-greek", "the-singing-ringing-tree", "dirkie"]
+    for slug in target_slugs:
+        try:
+            r = _HTTP_SESSION.get(
+                f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,title,archive_id,is_valid&media_type=eq.movie&archive_id=ilike.*{slug}*",
+                headers=headers,
+                timeout=(5, 15),
+            )
+            if r.status_code == 200:
+                for row in (r.json() or []):
+                    if not row.get("is_valid", True):
+                        supabase_patch_row("catalog_items", row["id"], {"is_valid": True})
+                        print(f"  ↺ [VRAĆEN KLASIK U FILMOVE] {row.get('title')} [{row.get('archive_id')}]", flush=True)
+        except Exception:
+            pass
+
+
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
     print("=== [CATALOG AUDIT & UPGRADE v3.1] Top 3 kopije po filmu, žanrovi, audio i zaštita od timeouta ===", flush=True)
+    restore_falsely_blocked_us_eu_movies()
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     ratings_map = fetch_movie_ratings_map()
@@ -368,7 +412,7 @@ def audit_and_upgrade_catalog():
             return True
 
         has_author_protected = any(is_author_collection_row(r) for r in rows)
-        if not has_author_protected and not is_allowed_mainstream_production(details):
+        if not has_author_protected and not is_catalog_allowed_movie(details, rows):
             orig_lang_blk = (details.get("original_language") or "").lower()
             countries_blk = sorted({str(c).upper().strip() for c in (details.get("countries") or []) if c})
             countries_str = ",".join(countries_blk) or "?"
