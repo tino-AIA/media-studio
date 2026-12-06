@@ -375,27 +375,33 @@ def search_tmdb_movie_for_misplaced_concert(title, year):
     if not TMDB_API_KEY or not title or len(title) < 3:
         return 0
     clean_q = re.sub(r"\(\d{4}\)", "", title).strip()
-    params = {
-        "api_key": TMDB_API_KEY,
-        "query": clean_q,
-        "include_adult": "false",
-    }
-    if year and 1920 <= year <= 2026:
-        params["year"] = str(year)
-    data = safe_get("https://api.themoviedb.org/3/search/movie", params=params)
-    target_norm = normalize_for_exact_title_compare(clean_q)
-    for res in (data or {}).get("results", [])[:5]:
-        cand_titles = [res.get("title") or "", res.get("original_title") or ""]
-        if any(normalize_for_exact_title_compare(ct) == target_norm for ct in cand_titles if ct):
-            cand_y = extract_year_from_text(res.get("release_date") or "")
-            if not year or not cand_y or abs(cand_y - year) <= 1:
-                return int(res.get("id") or 0)
+    clean_q = re.sub(r"^[\s,.\-–—:;)\]]+", "", clean_q).strip()
+    if len(clean_q) < 3:
+        return 0
+    for lang in ("hr-HR", "en-US"):
+        params = {
+            "api_key": TMDB_API_KEY,
+            "query": clean_q,
+            "language": lang,
+            "include_adult": "false",
+        }
+        if year and 1920 <= year <= 2026:
+            params["year"] = str(year)
+        data = safe_get("https://api.themoviedb.org/3/search/movie", params=params)
+        target_norm = normalize_for_exact_title_compare(clean_q)
+        for res in (data or {}).get("results", [])[:5]:
+            cand_titles = [res.get("title") or "", res.get("original_title") or ""]
+            if any(normalize_for_exact_title_compare(ct) == target_norm for ct in cand_titles if ct):
+                cand_y = extract_year_from_text(res.get("release_date") or "")
+                if not year or not cand_y or abs(cand_y - year) <= 1:
+                    return int(res.get("id") or 0)
     return 0
 
 
 def check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
     """Detektira igrane i animirane filmove koji su greškom završili u koncertima
-    (npr. zbog riječi Kiss, Queen, Rock, Heavy Metal, Sing, Barbie) i vraća ih u filmove/crtiće."""
+    (npr. Bohemian Rhapsody, Kiss Me Kate, School of Rock, Barbie, My Little Pony, Camp Rock,
+    Rock-A-Doodle, Airheads, Bill & Ted, Help!, Heavy Metal...) i vraća ih u filmove/crtiće."""
     title = str(row.get("title") or "").strip()
     ident = str(row.get("archive_id") or "").strip()
     rel_year = int(row.get("release_year") or 0)
@@ -404,18 +410,17 @@ def check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
     has_concert_word = bool(TRUE_CONCERT_EVENT_RE.search(f"{title} {ident}"))
     matched_artist, _, _ = extract_artist_and_event(title)
 
-    # Ako je u naslovu poznati glazbeni izvođač (npr. "Megadeth: Rusted Pieces", "Metallica: Cliff 'Em All"),
-    # i nije riječ o animiranom filmu ni dvosmislenoj riječi (poput "Kiss" ili "Queen" bez dvotočke), ostavi u koncertima!
+    # Ako je u naslovu poznati glazbeni izvođač (npr. "Megadeth: Rusted Pieces", "Elton John Your song"),
+    # i nije riječ o dvosmislenoj riječi ("Kiss", "Queen", "Prince"...) bez dvotočke, ostavi u koncertima
     if matched_artist:
         is_ambiguous = matched_artist.lower() in AMBIGUOUS_SINGLE_WORD_BANDS
         has_artist_prefix = bool(re.match(rf"(?i)^{re.escape(matched_artist.lower())}\s*[:\-–—]", title))
         if (not is_ambiguous or has_artist_prefix or has_concert_word):
             return False
 
-    # Ako nema tmdb_id, provjeri samo ako nema koncertnu riječ u naslovu i izgleda kao igrani/animirani film
+    # Za svaki zapis bez koncertne riječi u naslovu/ID-u obavezno provjeri TMDB (hvata i prevedene naslove poput "Rock-n-roll škola" ili "Bill i Ted spašavaju svijet")
     if tmdb_id <= 0 and not has_concert_word:
-        if re.search(r"(?i)\b(?:kiss|queen|rock|barbie|sing|heavy\s+metal|romeo|juliet|strangers|mystery|killer|deadly|dragon|butcher|hearts|school)\b", title):
-            tmdb_id = search_tmdb_movie_for_misplaced_concert(title, rel_year)
+        tmdb_id = search_tmdb_movie_for_misplaced_concert(title, rel_year)
 
     if tmdb_id <= 0:
         return False
@@ -428,19 +433,27 @@ def check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
     orig_t = details.get("orig_title") or ""
     hr_t = details.get("hr_title") or ""
     overview = details.get("overview_hr") or ""
+    vote_cnt = int(details.get("vote_count") or 0)
 
-    # Pravi koncertni/glazbeni filmovi na TMDB-u imaju žanr Music (10402) ili su glazbeni dokumentarci (99) s koncertnim signalom
-    is_music_genre = 10402 in genre_ids
+    # Animirani filmovi (16) nikada nisu koncerti (čak ni kad imaju žanr Music 10402, npr. My Little Pony, Rock-A-Doodle, Heavy Metal, Barbie)
+    is_animated = 16 in genre_ids
+
+    # Pravi koncertni filmovi/dokumentarci: dokumentarac (99) ILI žanr Music (10402) s malo glasova ili koncertnim signalom
+    # (isključuje velike holivudske igrane/biografske filmove i mjuzikle poput Bohemian Rhapsody, School of Rock, Camp Rock, Kiss Me Kate, Help!)
     is_music_doc = (99 in genre_ids) and (
         has_concert_word
-        or bool(re.search(r"(?i)\b(?:band|bend|glazb|rock|punk|metal|jazz|blues|singer|pjevač|turnej|album|koncert|festival|woodstock|pink\s+floyd|queen|metallica|nirvana|beatles|stones|bowie|megadeth|iron\s+maiden|ac/dc)\b", f"{orig_t} {hr_t} {overview}"))
+        or 10402 in genre_ids
+        or bool(re.search(r"(?i)\b(?:band|bend|glazb|rock|punk|metal|jazz|blues|singer|pjevač|turnej|album|koncert|festival|woodstock|pink\s+floyd|queen|metallica|nirvana|beatles|stones|bowie|megadeth|iron\s+maiden|ac/dc|radiohead)\b", f"{orig_t} {hr_t} {overview}"))
+    )
+    is_concert_music_film = (10402 in genre_ids) and not is_animated and (
+        has_concert_word or (99 in genre_ids) or vote_cnt < 400
     )
 
-    if is_music_genre or is_music_doc:
+    if is_music_doc or is_concert_music_film:
         return False
 
-    # Ako u naslovu ima izričitu koncertnu riječ (npr. "Queen: Live at Wembley", "Kiss: Animalize Live"), ostavi kao koncert
-    if has_concert_word and 16 not in genre_ids:
+    # Ako u naslovu ima izričitu koncertnu riječ (npr. "Queen: Live at Wembley"), ostavi kao koncert
+    if has_concert_word and not is_animated:
         return False
 
     # Ovo NIJE koncert nego igrani ili animirani film!
