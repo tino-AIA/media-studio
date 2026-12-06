@@ -1165,21 +1165,12 @@ def determine_primary_genres(
     if is_kids_animated:
         if ex_yu_flag:
             return ["Animirani klasici", "Ex-Yu crtići"]
-        text_blob = f"{orig_title} {hr_title} {overview} {company_blob}".lower()
-        is_disney_or_pixar = any(
-            kw in text_blob for kw in [
-                "disney", "pixar", "walt disney", "mickey mouse", "donald duck",
-                "toy story", "priča o igračkama", "finding nemo", "potraga za nemom",
-                "finding dory", "lion king", "kralj lavova", "frozen", "snježno kraljevstvo",
-                "aladdin", "aladin", "incredibles", "izbavitelji", "cars", "auti",
-                "monsters, inc", "monsters inc", "čudovišta iz ormara", "nebesa",
-                "wall-e", "coco", "duša", "luca", "crvena panda", "izvrnuto obrnuto",
-                "hrabra merida", "život buba", "ratatouille", "juhu-hu", "ljepotica i zvijer",
-                "mala sirena", "pepeljuga", "snjeguljica", "pinokio", "dumbo", "bambi",
-                "petar pan", "knjiga o džungli", "101 dalmatinac", "mulan", "tarzan",
-                "herkul", "zvonar crkve notre dame", "pocahontas", "vaiana", "zootropola",
-                "encanto", "krš i lom", "lilo i stitch", "planet s blagom", "medvjedić winnie"
-            ]
+        is_disney_or_pixar = bool(
+            re.search(
+                r"(?i)(?:walt\s+disney|pixar|disneytoon|disney\s+television\s+animation|"
+                r"touchstone|hollywood\s+pictures|blue\s+sky\s+studios|20th\s+century\s+(?:fox|studios)\s+animation)",
+                company_blob,
+            )
         )
         sub_genre = "Disney i Pixar klasici" if is_disney_or_pixar else "Animirani filmovi"
         return ["Animirani klasici", sub_genre]
@@ -1806,6 +1797,8 @@ def validate_movie_match(
         return False, "pro_wrestling_ppv_blocked"
 
     title_and_id_meta = f"{ident_lower} {raw_arch_title.lower()} {chosen_filename.lower()}"
+    if re.search(r"(?i)(?:^20\d{2}[-_]\d{2}[-_]\d{2}[\s._-]+|\[(?:44200|\d{4,6})\])", f"{identifier} {raw_arch_title} {chosen_filename}"):
+        return False, "dated_review_or_commentary_upload"
     if not is_doc and any(kw in title_and_id_meta for kw in SPAM_OR_FAKE_KEYWORDS):
         return False, "spam_or_non_movie_keyword"
 
