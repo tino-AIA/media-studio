@@ -668,6 +668,10 @@ def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season, tmdb
         req_eps = aired_eps_by_season.get(s_num) or set()
         found_map = by_season.get(s_num) or {}
         if not req_eps:
+            if allow_ongoing and s_num >= 2 and found_map:
+                for e_no in sorted(found_map.keys()):
+                    result.append(found_map[e_no])
+                continue
             break
         if req_eps.issubset(set(found_map.keys())):
             for e_no in sorted(req_eps):
@@ -676,7 +680,6 @@ def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season, tmdb
             for e_no in sorted(found_map.keys()):
                 if e_no in req_eps:
                     result.append(found_map[e_no])
-            break
         else:
             break
 
@@ -830,6 +833,12 @@ def aggregate_series_from_archive(
             "silo.-s-03-e-05.1080p.-atvp.-web-dl",
             "silo.-s-03-e-06.1080p.-atvp.-web-dl",
         ])
+        queries.append((
+            'title:"Silo" AND ("Season 2" OR "S02" OR "Season 3" OR "S03" OR "S 03") '
+            'AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
+            60
+        ))
+    effective_seed_set = {str(x).strip() for x in extra_seeds if str(x).strip()}
     for s_id in extra_seeds:
         clean_sid = str(s_id or "").strip()
         if clean_sid and clean_sid not in docs_by_id:
@@ -876,7 +885,7 @@ def aggregate_series_from_archive(
         ident = doc.get("identifier") or ""
         if not ident or ident.lower().startswith(("youtube-", "yt-")):
             continue
-        is_seeded = ident in (seed_archive_ids or ())
+        is_seeded = ident in effective_seed_set
         doc_title = doc.get("title") or ident
         if isinstance(doc_title, list):
             doc_title = " ".join(str(x) for x in doc_title)
@@ -1353,7 +1362,13 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             with mem_lock:
                 updated_count[0] += 1
             prefix_tag = "  + Objavljena kompletirana serija:" if was_invalid else "  ↻ Ažurirana serija:"
-            return f"{prefix_tag} {desired_title} ({len(valid_consecutive_eps)} ep. / {seasons_now} kompletnih sez.)"
+            return f"{prefix_tag} {desired_title} ({len(valid_consecutive_eps)} ep. / {seasons_now} sez.)"
+
+        if tmdb_id in ONGOING_SEASON_ALLOW_TMDB_IDS:
+            by_s = {}
+            for ep in valid_consecutive_eps:
+                by_s[ep["season"]] = by_s.get(ep["season"], 0) + 1
+            return f"  ℹ Tekuća serija provjerena: {desired_title} -> po sezonama: {by_s} (ukupno {len(valid_consecutive_eps)} ep.)"
 
         return None
 
