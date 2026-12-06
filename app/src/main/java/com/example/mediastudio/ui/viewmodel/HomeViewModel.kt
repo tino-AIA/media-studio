@@ -15,6 +15,9 @@ import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1384,10 +1387,21 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (hasCachedCatalog) {
             _isLoading.value = false
             rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
-        } else if (_movieCategories.value.isEmpty()) {
-            _isLoading.value = true
+        } else {
+            if (_movieCategories.value.isEmpty()) {
+                _isLoading.value = true
+            }
+            // Faza 1 (Cold Start <1.5s): Učitaj lagani catalog_home.json.gz (~250 KB) odmah za prikaz početne stranice
+            val fastHomeOk = withContext(Dispatchers.IO) {
+                SupabaseRepository.tryFastBootHomeMirror()
+            }
+            if (fastHomeOk && SupabaseRepository.getCatalogItems().isNotEmpty()) {
+                rebuildCategoriesFromSupabase(fastBootMoviesFirst = true)
+                _isLoading.value = false
+            }
         }
 
+        // Faza 2: Provjera punog kataloga na R2 (uz ETag 304 Not Modified — ako nema promjena, ne parsira ništa ponovno!)
         try {
             val ok = SupabaseRepository.syncFromSupabase()
             if (!ok && SupabaseRepository.getCatalogItems().isEmpty()) {
@@ -1395,6 +1409,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 SupabaseRepository.syncFromSupabase()
             }
             if (SupabaseRepository.getCatalogItems().isNotEmpty()) {
+                if (SupabaseRepository.lastSyncWasNotModified && _movieCategories.value.isNotEmpty()) {
+                    return
+                }
                 _loadingStatusMessage.value = "Priprema kategorija..."
                 rebuildCategoriesFromSupabase(fastBootMoviesFirst = _movieCategories.value.isEmpty())
             }
@@ -1502,123 +1519,136 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val shortCartoons = animatedMoviesAndShorts.filter { item ->
-            !isShortCartoonNoise(item) && item.genres.any {
-                it.equals("Klasični crtići", ignoreCase = true) ||
-                    it.equals("Disney kratki crtići", ignoreCase = true)
-            }
-        }
-        val featureAnimations = animatedMoviesAndShorts.filter { item ->
-            item.genres.none {
-                it.equals("Klasični crtići", ignoreCase = true) ||
-                    it.equals("Disney kratki crtići", ignoreCase = true)
-            }
-        }
-
-        val builtAnimationCategories = animationGenreDefinitions.mapNotNull { genre ->
-            when (genre.title) {
-                "Top 10 animiranih" -> {
-                    val trueAnimatedPool = featureAnimations.filter { item ->
-                        !item.title.equals("Pi", ignoreCase = true) &&
-                            (isDisneyOrPixarItem(item) || item.genres.any { g ->
-                                g.equals("Disney i Pixar klasici", ignoreCase = true) ||
-                                    g.equals("Animirani filmovi", ignoreCase = true) ||
-                                    g.equals("Ex-Yu crtići", ignoreCase = true)
-                            })
+        // Paralelna izgradnja preostalih kartica (Animirani, Serije, Koncerti) na svim jezgrama procesora
+        coroutineScope {
+            val animDeferred = async {
+                val shortCartoons = animatedMoviesAndShorts.filter { item ->
+                    !isShortCartoonNoise(item) && item.genres.any {
+                        it.equals("Klasični crtići", ignoreCase = true) ||
+                            it.equals("Disney kratki crtići", ignoreCase = true)
                     }
-                    val top10 = rankTop10Items(trueAnimatedPool, minRating = 7.0, minYear = 1995, minPopularity = 900.0).take(10).map { it.toArchiveMovie() }
-                    if (top10.isNotEmpty()) genre to top10 else null
                 }
-                "Disney i Pixar klasici" -> {
-                    val disney = featureAnimations.filter { isDisneyOrPixarItem(it) }
-                        .sortedWith(
-                            compareByDescending<SupabaseCatalogItem> { it.rating }
-                                .thenByDescending { it.popularityScore }
-                        ).take(20).map { it.toArchiveMovie() }
-                    if (disney.isNotEmpty()) genre to disney else null
+                val featureAnimations = animatedMoviesAndShorts.filter { item ->
+                    item.genres.none {
+                        it.equals("Klasični crtići", ignoreCase = true) ||
+                            it.equals("Disney kratki crtići", ignoreCase = true)
+                    }
                 }
-                "Disney kratki crtići" -> {
-                    val disneyShorts = shortCartoons.filter { item ->
-                        item.genres.any { g -> g.equals("Disney kratki crtići", ignoreCase = true) } || isDisneyOrPixarItem(item)
-                    }.sortedWith(
-                        compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
-                    ).take(20).map { it.toArchiveMovie() }
-                    if (disneyShorts.isNotEmpty()) genre to disneyShorts else null
-                }
-                "Animirani filmovi" -> {
-                    val otherAnim = rankCatalogItemsForDisplay(featureAnimations.filter { !isDisneyOrPixarItem(it) })
-                        .take(20).map { it.toArchiveMovie() }
-                    if (otherAnim.isNotEmpty()) genre to otherAnim else null
-                }
-                "Klasični crtići" -> {
-                    val shorts = shortCartoons.sortedWith(
-                        compareByDescending<SupabaseCatalogItem> { it.rating }
-                            .thenByDescending { it.popularityScore }
-                    ).take(20).map { it.toArchiveMovie() }
-                    if (shorts.isNotEmpty()) genre to shorts else null
-                }
-                "Ex-Yu crtići" -> {
-                    val exYuAnim = featureAnimations.filter { isExYuFeatureAnimatedItem(it) }
-                        .sortedWith(
-                            compareByDescending<SupabaseCatalogItem> { it.rating }
-                                .thenByDescending { it.popularityScore }
-                        ).take(20).map { it.toArchiveMovie() }
-                    if (exYuAnim.isNotEmpty()) genre to exYuAnim else null
-                }
-                "Animirane serije" -> {
-                    val animSer = rankCatalogItemsForDisplay(animatedSeries)
-                        .take(20).map { it.toArchiveMovie() }
-                    if (animSer.isNotEmpty()) genre to animSer else null
-                }
-                else -> null
-            }
-        }
 
-        val builtSeriesCategories = seriesGenreDefinitions.mapNotNull { genre ->
-            when {
-                genre.title.startsWith("Top 10") -> {
-                    val top10 = rankTop10Items(liveActionSeries, minRating = 7.2, minYear = 1980, minPopularity = 800.0).take(10).map { it.toArchiveMovie() }
-                    if (top10.isNotEmpty()) genre to top10 else null
-                }
-                genre.title == "Ex-Yu serije" -> {
-                    val exYuSer = liveActionSeries.filter { isExYuItem(it) }
-                        .sortedWith(
-                            compareByDescending<SupabaseCatalogItem> { it.rating }
-                                .thenByDescending { it.popularityScore }
-                        ).take(20).map { it.toArchiveMovie() }
-                    if (exYuSer.isNotEmpty()) genre to exYuSer else null
-                }
-                else -> {
-                    val matching = rankCatalogItemsForDisplay(
-                        liveActionSeries.filter { item ->
-                            item.genres.any { it.equals(genre.title, ignoreCase = true) }
+                animationGenreDefinitions.mapNotNull { genre ->
+                    when (genre.title) {
+                        "Top 10 animiranih" -> {
+                            val trueAnimatedPool = featureAnimations.filter { item ->
+                                !item.title.equals("Pi", ignoreCase = true) &&
+                                    (isDisneyOrPixarItem(item) || item.genres.any { g ->
+                                        g.equals("Disney i Pixar klasici", ignoreCase = true) ||
+                                            g.equals("Animirani filmovi", ignoreCase = true) ||
+                                            g.equals("Ex-Yu crtići", ignoreCase = true)
+                                    })
+                            }
+                            val top10 = rankTop10Items(trueAnimatedPool, minRating = 7.0, minYear = 1995, minPopularity = 900.0).take(10).map { it.toArchiveMovie() }
+                            if (top10.isNotEmpty()) genre to top10 else null
                         }
-                    ).take(20).map { it.toArchiveMovie() }
-                    if (matching.isNotEmpty()) genre to matching else null
+                        "Disney i Pixar klasici" -> {
+                            val disney = featureAnimations.filter { isDisneyOrPixarItem(it) }
+                                .sortedWith(
+                                    compareByDescending<SupabaseCatalogItem> { it.rating }
+                                        .thenByDescending { it.popularityScore }
+                                ).take(20).map { it.toArchiveMovie() }
+                            if (disney.isNotEmpty()) genre to disney else null
+                        }
+                        "Disney kratki crtići" -> {
+                            val disneyShorts = shortCartoons.filter { item ->
+                                item.genres.any { g -> g.equals("Disney kratki crtići", ignoreCase = true) } || isDisneyOrPixarItem(item)
+                            }.sortedWith(
+                                compareByDescending<SupabaseCatalogItem> { it.rating }.thenByDescending { it.popularityScore }
+                            ).take(20).map { it.toArchiveMovie() }
+                            if (disneyShorts.isNotEmpty()) genre to disneyShorts else null
+                        }
+                        "Animirani filmovi" -> {
+                            val otherAnim = rankCatalogItemsForDisplay(featureAnimations.filter { !isDisneyOrPixarItem(it) })
+                                .take(20).map { it.toArchiveMovie() }
+                            if (otherAnim.isNotEmpty()) genre to otherAnim else null
+                        }
+                        "Klasični crtići" -> {
+                            val shorts = shortCartoons.sortedWith(
+                                compareByDescending<SupabaseCatalogItem> { it.rating }
+                                    .thenByDescending { it.popularityScore }
+                            ).take(20).map { it.toArchiveMovie() }
+                            if (shorts.isNotEmpty()) genre to shorts else null
+                        }
+                        "Ex-Yu crtići" -> {
+                            val exYuAnim = featureAnimations.filter { isExYuFeatureAnimatedItem(it) }
+                                .sortedWith(
+                                    compareByDescending<SupabaseCatalogItem> { it.rating }
+                                        .thenByDescending { it.popularityScore }
+                                ).take(20).map { it.toArchiveMovie() }
+                            if (exYuAnim.isNotEmpty()) genre to exYuAnim else null
+                        }
+                        "Animirane serije" -> {
+                            val animSer = rankCatalogItemsForDisplay(animatedSeries)
+                                .take(20).map { it.toArchiveMovie() }
+                            if (animSer.isNotEmpty()) genre to animSer else null
+                        }
+                        else -> null
+                    }
                 }
             }
-        }
 
-        val rankedTop10Concerts = rankConcertItems(concerts)
-        val builtConcertCategories = concertGenreDefinitions.mapNotNull { genre ->
-            if (genre.title.startsWith("Top 10")) {
-                val top10 = rankedTop10Concerts.take(10).map { it.toArchiveMovie() }
-                if (top10.isNotEmpty()) genre to top10 else null
-            } else {
-                val matching = rankConcertGenreItems(
-                    concerts.filter { item ->
-                        item.genres.any { it.equals(genre.title, ignoreCase = true) }
+            val seriesDeferred = async {
+                seriesGenreDefinitions.mapNotNull { genre ->
+                    when {
+                        genre.title.startsWith("Top 10") -> {
+                            val top10 = rankTop10Items(liveActionSeries, minRating = 7.2, minYear = 1980, minPopularity = 800.0).take(10).map { it.toArchiveMovie() }
+                            if (top10.isNotEmpty()) genre to top10 else null
+                        }
+                        genre.title == "Ex-Yu serije" -> {
+                            val exYuSer = liveActionSeries.filter { isExYuItem(it) }
+                                .sortedWith(
+                                    compareByDescending<SupabaseCatalogItem> { it.rating }
+                                        .thenByDescending { it.popularityScore }
+                                ).take(20).map { it.toArchiveMovie() }
+                            if (exYuSer.isNotEmpty()) genre to exYuSer else null
+                        }
+                        else -> {
+                            val matching = rankCatalogItemsForDisplay(
+                                liveActionSeries.filter { item ->
+                                    item.genres.any { it.equals(genre.title, ignoreCase = true) }
+                                }
+                            ).take(20).map { it.toArchiveMovie() }
+                            if (matching.isNotEmpty()) genre to matching else null
+                        }
                     }
-                ).take(30).map { it.toArchiveMovie() }
-                if (matching.isNotEmpty()) genre to matching else null
+                }
             }
+
+            val concertsDeferred = async {
+                val rankedTop10Concerts = rankConcertItems(concerts)
+                concertGenreDefinitions.mapNotNull { genre ->
+                    if (genre.title.startsWith("Top 10")) {
+                        val top10 = rankedTop10Concerts.take(10).map { it.toArchiveMovie() }
+                        if (top10.isNotEmpty()) genre to top10 else null
+                    } else {
+                        val matching = rankConcertGenreItems(
+                            concerts.filter { item ->
+                                item.genres.any { it.equals(genre.title, ignoreCase = true) }
+                            }
+                        ).take(30).map { it.toArchiveMovie() }
+                        if (matching.isNotEmpty()) genre to matching else null
+                    }
+                }
+            }
+
+            val builtAnimationCategories = animDeferred.await()
+            val builtSeriesCategories = seriesDeferred.await()
+            val builtConcertCategories = concertsDeferred.await()
+
+            _animationCategories.value = builtAnimationCategories
+            if (builtSeriesCategories.isNotEmpty()) _seriesCategories.value = builtSeriesCategories
+            if (builtConcertCategories.isNotEmpty()) _concertCategories.value = builtConcertCategories
+
+            refreshHeroItems(snap, _favoriteMovies.value, builtMovieCategories, builtSeriesCategories, builtConcertCategories)
         }
-
-        _animationCategories.value = builtAnimationCategories
-        if (builtSeriesCategories.isNotEmpty()) _seriesCategories.value = builtSeriesCategories
-        if (builtConcertCategories.isNotEmpty()) _concertCategories.value = builtConcertCategories
-
-        refreshHeroItems(snap, _favoriteMovies.value, builtMovieCategories, builtSeriesCategories, builtConcertCategories)
     }
 
     private fun refreshHeroItems(
