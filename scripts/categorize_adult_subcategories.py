@@ -115,8 +115,21 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
     r"sliver|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra|"
     r"femmes[\s._-]*de[\s._-]*sade|thundercrack|resurrection[\s._-]*of[\s._-]*eve|first[\s._-]*nudie[\s._-]*musical|"
     r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|bijou|"
-    r"vivamax|vmx|vmax|playboy|penthouse|hustler|"
+    r"vivamax|viva[\s._-]*max|vmx|vmax|playboy|penthouse|hustler|"
     r"kekko[\s._-]*kamen|pinku|naturist|"
+    r"frivolous[\s._-]*lola|all[\s._-]*ladies[\s._-]*do[\s._-]*it|cos[iì][\s._-]*fan[\s._-]*tutte|"
+    r"la[\s._-]*chiave|the[\s._-]*key|l['’]uomo[\s._-]*che[\s._-]*guarda|the[\s._-]*voyeur|"
+    r"salon[\s._-]*kitty|paprika|monella|cheeky|trasgredire|senso[\s._-]*45|fermo[\s._-]*posta|"
+    r"bikini[\s._-]*bistro|madame[\s._-]*claude|una[\s._-]*rajita[\s._-]*para[\s._-]*dos|"
+    r"lina[\s._-]*romay|erotikill|les[\s._-]*aval[eé]es|female[\s._-]*vampire|eugenie|"
+    r"ilsa|wicked[\s._-]*warden|la[\s._-]*nuit[\s._-]*des[\s._-]*traqu[eé]es|fascination|"
+    r"les[\s._-]*cauchemars[\s._-]*naissent|nightmares[\s._-]*come[\s._-]*at[\s._-]*night|"
+    r"tout[\s._-]*le[\s._-]*monde[\s._-]*il[\s._-]*en[\s._-]*a[\s._-]*deux|"
+    r"emanuelle|emmanuelle[\s._-]*around[\s._-]*the[\s._-]*world|ultimi[\s._-]*cannibali|"
+    r"michel[\s._-]*lemoine|max[\s._-]*p[eé]cas|ody[\s._-]*fraga|john[\s._-]*leslie|"
+    r"alexandra[\s._-]*stewart|henry[\s._-]*de[\s._-]*la[\s._-]*falaise|ken[\s._-]*browns|"
+    r"carstvo[\s._-]*osjetila|in[\s._-]*the[\s._-]*realm[\s._-]*of[\s._-]*the[\s._-]*senses|"
+    r"adult[\s._-]*movies?|sexploitation|softcore|erotic|erotica|"
     r"nuits[\s._-]*brulantes|toque[\s._-]*de[\s._-]*sedu[cç][aã]o)\b)"
 )
 
@@ -142,10 +155,10 @@ BLOCKED_NOISE_RE = re.compile(
     r"hardcore[\s._-]*homecoming|ryuji[\s._-]*ito|king[\s._-]*of[\s._-]*hardcore|bjw|czw|deathmatch|"
     r"htvod|howard[\s._-]*stern|penthouse[\s._-]*pet[\s._-]*pageant|banned[\s._-]*from[\s._-]*television|"
     r"slamdunk|sakuragi|revilla[\s._-]*at[\s._-]*sotto|br[\s._-]*at[\s._-]*vs|xxxtentacion|"
-    r"horv[aá]th[\s._-]*martin|deeper[\s._-]*dive|velociraptor|sendung|scobel|daddy[\s._-]*ofive|"
+    r"horv[aá]th[\s._-]*martin|deeper[\s._-]*dive|velociraptor|sendung|scobel|joax-tv|wideshow11pm|whydts|endgame_bronx|prastankan|death-smiles-on-a-murderer|buio.-omega|endgame-das-letzte-spiel|daddy[\s._-]*ofive|"
     r"gdc2013|mortal[\s._-]*kombat[\s._-]*full[\s._-]*score|48[\s._-]*hours|steeper[\s._-]*and[\s._-]*deeper|"
     r"metomic[\s._-]*action|gakuen[\s._-]*hell[\s._-]*cat|vhsm|dv[\s._-]*-s|talk[\s._-]*overview|"
-    r"couteau[\s._-]*sous[\s._-]*la[\s._-]*gorge|oldies|"
+    r"couteau[\s._-]*sous[\s._-]*la[\s._-]*gorge|"
     r"italian\s*\+|spanish\s*\+|german\s*\+|french\s*\+|doblado|dublado|lektor|"
     r"s\d{1,2}e\d{1,3}|\b\d{1,2}x\d{2}\b|episode\s*\d+|season\s*\d+)\b|[\u4e00-\u9fff\u0600-\u06FF]|"
     r"^(?:openpublica-|youtube-|yt-|civicclerk-|swagit-|cablecast-|legistar-|ana(?:\d{4,}|[\s._-]*dig))|"
@@ -213,7 +226,33 @@ def fetch_fast_adult_rows():
         "archive_id.ilike.*color*climax*,"
         "archive_id.ilike.*adultvhs*,"
         "archive_id.ilike.*kekko*,"
-        "archive_id.ilike.*vivamax*"
+        "archive_id.ilike.*vivamax*,"
+        "archive_id.ilike.*viva*max*,"
+        "archive_id.ilike.*frivolous*lola*,"
+        "archive_id.ilike.*all*ladies*do*it*,"
+        "archive_id.ilike.*la*chiave*,"
+        "archive_id.ilike.*voyeur*1994*,"
+        "archive_id.ilike.*salon*kitty*,"
+        "archive_id.ilike.*bikini*bistro*,"
+        "archive_id.ilike.*madame*claude*,"
+        "archive_id.ilike.*rajita*para*dos*,"
+        "archive_id.ilike.*erotikill*,"
+        "archive_id.ilike.*female*vampire*,"
+        "archive_id.ilike.*eugenie*,"
+        "archive_id.ilike.*wicked*warden*,"
+        "archive_id.ilike.*nuit*des*traquees*,"
+        "archive_id.ilike.*nightmares*come*at*night*,"
+        "archive_id.ilike.*emanuelle*,"
+        "archive_id.ilike.*michel*lemoine*,"
+        "archive_id.ilike.*max*pecas*,"
+        "archive_id.ilike.*ody*fraga*,"
+        "archive_id.ilike.*john*leslie*,"
+        "archive_id.ilike.*alexandra*stewart*,"
+        "archive_id.ilike.*henry*de*la*falaise*,"
+        "archive_id.ilike.*ken*browns*,"
+        "archive_id.ilike.*belle*de*dia*,"
+        "archive_id.ilike.*tout*le*monde*il*en*a*deux*,"
+        "archive_id.ilike.*couteau*sous*la*gorge*"
         ")"
     )
     for row in _paged_get(f"media_type=eq.movie&is_valid=eq.false&{disabled_or}"):
@@ -255,12 +294,12 @@ def get_non_adult_genre_override(title, arch_id):
 def has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_details=None):
     if get_non_adult_genre_override(title, arch_id) is not None:
         return False
-    blob = f"{title} {arch_id}"
+    blob = f"{title} {arch_id} {desc}"
     if SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(blob) or SOFT_EROTIC_MAINSTREAM_RE.search(blob):
         return True
     if tmdb_details and tmdb_details.get("adult") is True:
         return True
-    if HARDCORE_XXX_RE.search(blob):
+    if HARDCORE_XXX_RE.search(f"{title} {arch_id}"):
         return True
     return False
 
@@ -610,24 +649,20 @@ def run_categorize_adult():
                 tmdb_cache[tmdb_id] = get_tmdb_movie_details(tmdb_id)
             tmdb_det = tmdb_cache[tmdb_id]
 
-        # 2. Ako zapis nema nikakav pravi 18+ signal (čak i ako ima staru 18+ Soft/Hard oznaku), očisti ga!
+        # 2. Za zapise s TMDB-om koji nisu na popisu erotskih klasika (npr. obični filmovi greškom ubačeni u 18+), skini 18+ oznaku;
+        #    postojeće filmove bez TMDB-a koji su već u 18+ NE gasi ako nisu na BLOCKED_NOISE_RE listi!
         if has_adult_tag and not has_genuine_adult_signal(title, arch_id, desc, genres, tmdb_det):
-            if is_valid:
-                if tmdb_id <= 0:
-                    supabase_patch_row("catalog_items", row_id, {"is_valid": False})
-                    disabled_junk += 1
-                    print(f"  ✕ Ugašen ne-18+ zapis bez TMDB-a: {title} ({arch_id})", flush=True)
-                else:
-                    clean_genres = [
-                        g for g in genres
-                        if not g.lower().startswith("18+") and "erotsk" not in g.lower() and "erotic" not in g.lower()
-                    ]
-                    if not clean_genres:
-                        clean_genres = ["Drama"]
-                    supabase_patch_row("catalog_items", row_id, {"genres": clean_genres})
-                    cleaned_non_adult += 1
-                    print(f"  🧹 Skinuta kriva 18+ oznaka: {title} -> {', '.join(clean_genres)}", flush=True)
-            continue
+            if is_valid and tmdb_id > 0:
+                clean_genres = [
+                    g for g in genres
+                    if not g.lower().startswith("18+") and "erotsk" not in g.lower() and "erotic" not in g.lower()
+                ]
+                if not clean_genres:
+                    clean_genres = ["Drama"]
+                supabase_patch_row("catalog_items", row_id, {"genres": clean_genres})
+                cleaned_non_adult += 1
+                print(f"  🧹 Skinuta kriva 18+ oznaka: {title} -> {', '.join(clean_genres)}", flush=True)
+                continue
 
         if not stream_url.startswith("http"):
             base_ident = arch_id.split(",")[0].strip()
@@ -648,15 +683,13 @@ def run_categorize_adult():
         updates = {}
         if new_genres != genres:
             updates["genres"] = new_genres
-        if not is_valid and is_specific_adult_studio:
-            if not archive_healthy:
+        is_known_erotic_or_studio = is_specific_adult_studio or bool(SOFT_EROTIC_MAINSTREAM_RE.search(full_blob))
+        if not is_valid and is_known_erotic_or_studio and (eff_rt == 0 or eff_rt >= 35):
+            if archive_healthy and not verify_stream_url_playable(stream_url):
                 continue
-            if verify_stream_url_playable(stream_url):
-                updates["is_valid"] = True
-                restored_direct += 1
-                print(f"  + Reaktiviran 18+ iz baze [{subcat}]: {title} ({arch_id})", flush=True)
-            else:
-                continue
+            updates["is_valid"] = True
+            restored_direct += 1
+            print(f"  + Reaktiviran 18+ iz baze [{subcat}]: {title} ({arch_id})", flush=True)
 
         if updates:
             supabase_patch_row("catalog_items", row_id, updates)
