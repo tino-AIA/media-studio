@@ -422,13 +422,14 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF0D0D0D))
-                            .padding(top = 3.dp, bottom = 3.dp)
+                            .background(Color.Transparent)
+                            .padding(bottom = 3.dp)
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 2.dp)
+                                .background(Color(0xFF0D0D0D))
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
                                 .focusGroup(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -790,8 +791,8 @@ fun HomeScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxHeight()
-                                            .fillMaxWidth(0.68f)
-                                            .align(Alignment.CenterEnd)
+                                            .fillMaxWidth(0.76f)
+                                            .align(Alignment.Center)
                                     ) {
                                         val heroBgRequest = remember(currentHeroBackdropUrl) {
                                             ImageRequest.Builder(context)
@@ -809,17 +810,18 @@ fun HomeScreen(
                                             alignment = Alignment.Center,
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .alpha(0.48f)
+                                                .alpha(0.42f)
                                         )
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .background(
                                                     Brush.horizontalGradient(
-                                                        0.0f to Color(0xFF0A0A0A),
-                                                        0.35f to Color(0xFF0A0A0A).copy(alpha = 0.55f),
-                                                        0.75f to Color(0xFF0A0A0A).copy(alpha = 0.25f),
-                                                        1.0f to Color(0xFF0A0A0A).copy(alpha = 0.45f)
+                                                        0.0f to Color.Black,
+                                                        0.22f to Color.Black.copy(alpha = 0.45f),
+                                                        0.50f to Color.Transparent,
+                                                        0.78f to Color.Black.copy(alpha = 0.45f),
+                                                        1.0f to Color.Black
                                                     )
                                                 )
                                         )
@@ -828,10 +830,10 @@ fun HomeScreen(
                                                 .fillMaxSize()
                                                 .background(
                                                     Brush.verticalGradient(
-                                                        0.0f to Color(0xFF0A0A0A).copy(alpha = 0.30f),
-                                                        0.25f to Color.Transparent,
-                                                        0.78f to Color.Transparent,
-                                                        1.0f to Color(0xFF0A0A0A)
+                                                        0.0f to Color.Black,
+                                                        0.24f to Color.Transparent,
+                                                        0.76f to Color.Transparent,
+                                                        1.0f to Color.Black
                                                     )
                                                 )
                                         )
@@ -1097,12 +1099,12 @@ private fun GenreQuickChip(
         modifier = modifier
             .height(26.dp)
             .background(
-                color = if (isFocused) Color.Red else Color(0xFF161616),
+                color = if (isFocused) Color.Red else Color.Black.copy(alpha = 0.25f),
                 shape = RoundedCornerShape(8.dp)
             )
             .border(
                 width = if (isFocused) 1.5.dp else 0.7.dp,
-                color = if (isFocused) Color.White else if (isAdult) Color(0xFFFF6B6B).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f),
+                color = if (isFocused) Color.White else if (isAdult) Color(0xFFFF6B6B).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.22f),
                 shape = RoundedCornerShape(8.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null) { onClick() }
@@ -1317,12 +1319,12 @@ private fun TabButton(
         modifier = modifier
             .height(26.dp)
             .background(
-                color = if (isSelected) Color.Red else if (isFocused) Color(0xFF2B2B2B) else Color(0xFF1A1A1A),
+                color = if (isSelected) Color.Red else if (isFocused) Color(0xFF2B2B2B).copy(alpha = 0.75f) else Color.Black.copy(alpha = 0.25f),
                 shape = RoundedCornerShape(8.dp)
             )
             .border(
                 width = if (isFocused) 1.5.dp else 0.8.dp,
-                color = if (isFocused) Color.White.copy(alpha = 0.88f) else if (isSelected) Color.Red else Color.White.copy(alpha = 0.20f),
+                color = if (isFocused) Color.White.copy(alpha = 0.88f) else if (isSelected) Color.Red else Color.White.copy(alpha = 0.24f),
                 shape = RoundedCornerShape(8.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null) { onClick() }
