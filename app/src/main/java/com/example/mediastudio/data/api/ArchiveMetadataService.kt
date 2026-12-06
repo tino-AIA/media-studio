@@ -308,6 +308,8 @@ object ArchiveMetadataModule {
                     .filter { it.season >= 1 && it.url.isNotBlank() }
                     .groupBy { it.season }
 
+                val ongoingSeriesTmdbIds = setOf(125988) // Silos (2023) - dopusti prikaz tekuće nepotpune sezone
+                val allowOngoingSeason = resolvedTmdbId in ongoingSeriesTmdbIds
                 val validSeasonNumbers = mutableListOf<Int>()
                 if (tmdbMeta != null && tmdbMeta.requiredEpisodesBySeason.isNotEmpty()) {
                     val maxSeasonToCheck = maxOf(
@@ -322,6 +324,9 @@ object ArchiveMetadataModule {
                         }.toSet()
                         val minRequired = if (sNum == 1) reqCount else (reqCount - 1).coerceAtLeast(1)
                         if (reqCount <= 0 || distinctEpNums.size < minRequired) {
+                            if (allowOngoingSeason && sNum >= 2 && distinctEpNums.isNotEmpty()) {
+                                validSeasonNumbers.add(sNum)
+                            }
                             break
                         }
                         validSeasonNumbers.add(sNum)
