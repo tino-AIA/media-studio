@@ -344,6 +344,11 @@ def is_allowed_mainstream_production(details):
     if orig_lang == "pt" and "BR" in countries and "PT" not in countries:
         return False
 
+    g_ids = set(details.get("genre_ids") or [])
+    # Za crtiće / anime (16) dopuštamo priznatu japansku (ja/JP) i srednjoeuropsku animaciju (hu/cs/pl) uz >= 10 glasova
+    if 16 in g_ids and orig_lang in {"ja", "hu", "cs", "pl"} and vote_cnt >= 10:
+        return True
+
     is_mainstream_lang = orig_lang in MAINSTREAM_PRODUCTION_LANGS
     is_mainstream_country = bool(countries & MAINSTREAM_PRODUCTION_COUNTRIES)
 
