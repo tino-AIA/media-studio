@@ -23,7 +23,7 @@ if SUPABASE_SERVICE_KEY and not SUPABASE_SERVICE_KEY.startswith("sb_"):
     SB_HEADERS["Authorization"] = f"Bearer {SUPABASE_SERVICE_KEY}"
 
 
-def fetch_paginated_small(endpoint_with_query, page_size=250):
+def fetch_paginated_small(endpoint_with_query, page_size=500):
     all_items = []
     offset = 0
     while True:
@@ -52,13 +52,40 @@ def fetch_paginated_small(endpoint_with_query, page_size=250):
     return all_items
 
 
+def build_home_lite_items(catalog_items):
+    """Izdvaja top ~1.100 stavki za instantno otvaranje početne stranice (<300 KB GZIP)."""
+    selected = []
+    seen_ids = set()
+
+    def add_slice(items_slice):
+        for it in items_slice:
+            aid = it.get("archive_id")
+            if aid and aid not in seen_ids:
+                seen_ids.add(aid)
+                selected.append(it)
+
+    movies = [x for x in catalog_items if x.get("media_type") == "movie"]
+    series = [x for x in catalog_items if x.get("media_type") == "series"]
+    concerts = [x for x in catalog_items if x.get("media_type") == "concert"]
+
+    # Featured + Top 650 filmova/crtića po popularnosti
+    add_slice([x for x in movies if x.get("is_featured")][:80])
+    add_slice(movies[:650])
+    # Top 250 serija
+    add_slice(series[:250])
+    # Top 250 koncerata
+    add_slice(concerts[:250])
+
+    return selected
+
+
 def main():
     if not all([SUPABASE_URL, SUPABASE_SERVICE_KEY, R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY]):
         raise RuntimeError("Nedostaju SUPABASE ili R2 environment varijable!")
 
     print("=== [R2 MIRROR] Izvoz kataloga iz Supabasea u privatni Cloudflare R2 ===", flush=True)
 
-    # 1. Aktivni zapisi kataloga (lagana verzija bez teškog description_hr i episodes koje se učitavaju po potrebi)
+    # 1. Aktivni zapisi kataloga (bez teškog description_hr i episodes koje se učitavaju po potrebi)
     catalog_cols = (
         "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,"
         "popularity_score,poster_url,backdrop_url,stream_url,is_featured,"
@@ -66,30 +93,51 @@ def main():
     )
     catalog_items = fetch_paginated_small(
         f"catalog_items?select={catalog_cols}&is_valid=eq.true&order=popularity_score.desc",
-        page_size=250,
+        page_size=500,
     )
+
+    # Ukloni backdrop_url sa stavki koje nisu featured (štedi ~2.2 MB JSON-a na Fire TV Sticku)
+    for item in catalog_items:
+        if not item.get("is_featured"):
+            item["backdrop_url"] = ""
+
     print(f"  ✓ Dohvaćeno {len(catalog_items)} aktivnih stavki kataloga.", flush=True)
 
     # 2. Autori i franšize
-    authors = fetch_paginated_small("authors?select=*&order=sort_order.asc", page_size=250)
-    author_movies = fetch_paginated_small("author_movies?select=*&order=release_year.desc", page_size=250)
-    franchises = fetch_paginated_small("franchises?select=*&order=sort_order.asc", page_size=250)
-    franchise_movies = fetch_paginated_small("franchise_movies?select=*&order=chronological_order.asc", page_size=250)
+    authors = fetch_paginated_small("authors?select=*&order=sort_order.asc", page_size=500)
+    author_movies = fetch_paginated_small("author_movies?select=*&order=release_year.desc", page_size=500)
+    franchises = fetch_paginated_small("franchises?select=*&order=sort_order.asc", page_size=500)
+    franchise_movies = fetch_paginated_small("franchise_movies?select=*&order=chronological_order.asc", page_size=500)
 
-    payload = {
-        "generated_at": int(time.time()),
+    gen_ts = int(time.time())
+
+    # Puni paket
+    full_payload = {
+        "generated_at": gen_ts,
         "catalog_items": catalog_items,
         "authors": authors,
         "author_movies": author_movies,
         "franchises": franchises,
         "franchise_movies": franchise_movies,
     }
-
-    raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw_json = json.dumps(full_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     gz_json = gzip.compress(raw_json, compresslevel=6)
 
+    # Lagani Home paket za instantno pokretanje na Fire TV Sticku (cold start <2s)
+    home_items = build_home_lite_items(catalog_items)
+    home_payload = {
+        "generated_at": gen_ts,
+        "is_home_lite": True,
+        "catalog_items": home_items,
+        "authors": authors,
+        "franchises": franchises,
+    }
+    home_raw = json.dumps(home_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    home_gz = gzip.compress(home_raw, compresslevel=6)
+
     print(
-        f"  ✓ Veličina JSON-a: {len(raw_json) / 1024:.1f} KB | GZIP: {len(gz_json) / 1024:.1f} KB",
+        f"  ✓ Puni JSON: {len(raw_json) / 1024:.1f} KB (GZIP: {len(gz_json) / 1024:.1f} KB) | "
+        f"Home Lite ({len(home_items)} stavki): {len(home_raw) / 1024:.1f} KB (GZIP: {len(home_gz) / 1024:.1f} KB)",
         flush=True,
     )
 
@@ -107,6 +155,7 @@ def main():
         Key="catalog.json",
         Body=raw_json,
         ContentType="application/json; charset=utf-8",
+        CacheControl="public, max-age=120",
     )
     s3.put_object(
         Bucket=R2_BUCKET_NAME,
@@ -114,8 +163,17 @@ def main():
         Body=gz_json,
         ContentType="application/json; charset=utf-8",
         ContentEncoding="gzip",
+        CacheControl="public, max-age=120",
     )
-    print("=== [R2 MIRROR] Uspješno objavljeno na Cloudflare R2! ===", flush=True)
+    s3.put_object(
+        Bucket=R2_BUCKET_NAME,
+        Key="catalog_home.json.gz",
+        Body=home_gz,
+        ContentType="application/json; charset=utf-8",
+        ContentEncoding="gzip",
+        CacheControl="public, max-age=120",
+    )
+    print("=== [R2 MIRROR] Uspješno objavljeno (catalog.json.gz + catalog_home.json.gz) na Cloudflare R2! ===", flush=True)
 
 
 if __name__ == "__main__":
