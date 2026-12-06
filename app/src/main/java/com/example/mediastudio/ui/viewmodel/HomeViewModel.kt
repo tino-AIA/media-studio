@@ -1062,6 +1062,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun isAnimatedItem(item: SupabaseCatalogItem): Boolean {
         if (item.genres.any { it.lowercase() in animGenresSet }) return true
+        // Filmovi s TMDB ID-em imaju točne TMDB žanrove u bazi — ne nagađaj po podnizovima naslova
+        if (item.tmdbId > 0) return false
         val blob = "${item.title} ${item.archiveId}".lowercase()
         return animationKeywords.any { blob.contains(it) }
     }
@@ -1078,6 +1080,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             return true
         }
+        // Za filmove s TMDB ID-em oslanjamo se na stvarni studijski žanr iz baze (ne na labave podnizove riječi)
+        if (item.tmdbId > 0) return false
         val blob = "${item.title} ${item.archiveId}".lowercase()
         return disneyPixarKeywords.any { blob.contains(it) }
     }
