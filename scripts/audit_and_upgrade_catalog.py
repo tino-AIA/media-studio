@@ -43,7 +43,6 @@ requests.api.request = _enforced_api_request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
-from sync_concerts import classify_concert_genre
 from sync_common import (
     EX_YU_ISO_639_2,
     EX_YU_LANGUAGES,
@@ -254,65 +253,10 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
 
 
 
-_MISPLACED_CONCERT_IN_MOVIES_RE = re.compile(
-    r"(?i)(?:\b(?:na\s+koncertu|uživo!?|in\s+concert|live\s+at|live\s+in|live\s+from|unplugged|wembley|budokan|montreux)\b)"
-)
-
-
-def restore_and_reclassify_misplaced_concerts_in_movies():
-    """Pronalazi koncerte koji su zalutali u filmove (npr. Claudio Baglioni na koncertu, Steve Miller Band - uživo!)
-    i prebacuje ih u media_type='concert' uz is_valid=True."""
-    offset = 0
-    page_size = 500
-    headers = {
-        "apikey": SUPABASE_SERVICE_KEY,
-        **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
-    }
-    moved = 0
-    while True:
-        h = dict(headers)
-        h["Range"] = f"{offset}-{offset + page_size - 1}"
-        try:
-            r = _HTTP_SESSION.get(
-                f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,archive_id,title,genres,is_valid&media_type=eq.movie&order=id.asc",
-                headers=h,
-                timeout=(5, 20),
-            )
-            if r.status_code not in (200, 206):
-                break
-            batch = r.json() or []
-            if not batch:
-                break
-            for item in batch:
-                t_str = str(item.get("title") or "").strip()
-                a_str = str(item.get("archive_id") or "").strip()
-                if _MISPLACED_CONCERT_IN_MOVIES_RE.search(f"{t_str} {a_str}"):
-                    c_genre = classify_concert_genre(t_str, "", "", None)
-                    supabase_patch_row(
-                        "catalog_items",
-                        item["id"],
-                        {
-                            "media_type": "concert",
-                            "genres": [c_genre],
-                            "is_valid": True,
-                        },
-                    )
-                    moved += 1
-                    print(f"  ↪ [PREBAČENO IZ FILMOVA U KONCERTE] {t_str} -> [{c_genre}]", flush=True)
-            if len(batch) < page_size:
-                break
-            offset += page_size
-        except Exception:
-            break
-    if moved:
-        print(f"  ↺ Ukupno prebačeno {moved} koncerata iz filmova u sekciju Koncerti.", flush=True)
-
-
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
     print("=== [CATALOG AUDIT & UPGRADE v3.1] Top 3 kopije po filmu, žanrovi, audio i zaštita od timeouta ===", flush=True)
-    restore_and_reclassify_misplaced_concerts_in_movies()
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     ratings_map = fetch_movie_ratings_map()
@@ -421,15 +365,6 @@ def audit_and_upgrade_catalog():
             return False
 
         if details.get("adult"):
-            return True
-
-        g_ids_set = set(details.get("genre_ids") or [])
-        title_blob_chk = f"{details.get('orig_title') or ''} {details.get('hr_title') or ''} {rows[0].get('title') or ''} {rows[0].get('archive_id') or ''}"
-        if 16 not in g_ids_set and (10402 in g_ids_set or _MISPLACED_CONCERT_IN_MOVIES_RE.search(title_blob_chk)):
-            c_genre = classify_concert_genre(rows[0].get("title") or details.get("hr_title") or "", "", "", None)
-            for r in rows:
-                supabase_patch_row("catalog_items", r["id"], {"media_type": "concert", "genres": [c_genre], "is_valid": True})
-                print(f"  ↪ [KONCERT PREBAČEN IZ FILMOVA] {r.get('title') or details.get('hr_title')} -> [{c_genre}]", flush=True)
             return True
 
         has_author_protected = any(is_author_collection_row(r) for r in rows)
