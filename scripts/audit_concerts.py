@@ -55,7 +55,9 @@ ALL_KNOWN_ARTISTS = sorted(
         "Azra", "Bijelo Dugme", "Parni Valjak", "Prljavo Kazalište", "Riblja Čorba",
         "EKV", "Ekatarina Velika", "Haustor", "Leb i Sol", "Zabranjeno Pušenje",
         "Bajaga", "Đorđe Balašević", "Oliver Dragojević", "Gibonni", "Dino Dvornik",
-        "Josipa Lisac", "Zdravko Čolić", "Crvena Jabuka", "Plavi Orkestar", "Indexi"
+        "Josipa Lisac", "Zdravko Čolić", "Crvena Jabuka", "Plavi Orkestar", "Indexi",
+        "Claudio Baglioni", "Cliff Richard", "The Shadows", "Yanni", "Andre Rieu", "André Rieu",
+        "Roy Orbison", "Meat Loaf", "Steve Miller Band", "Andrew Lloyd Webber", "Robbie Williams"
     ]),
     key=len,
     reverse=True,
@@ -335,7 +337,7 @@ STRICT_NON_CONCERT_JUNK_RE = re.compile(
     r"exploring\s+nevada|swiss\s+rail\s+journeys|land\s+and\s+live\s+in\s+the\s+jungle|"
     r"people\s+who\s+live\s+in\s+the\s+desert|to\s+live\s+in\s+darkness|i\s+live\s+in\s+fear|"
     r"the\s+house\s+i\s+live\s+in|live\s+in\s+(?:less\s+)?interesting\s+times|"
-    r"live\s+in\s+terror|live\s+in\s+your\s+living\s+room|live\s+from\s+the\s+library)\b|"
+    r"live\s+in\s+terror|live\s+from\s+the\s+library)\b|"
     # Stand-up komičari, talk-showovi, vlogovi, izbori ljepote
     r"\b(?:lee\s+evans|jack\s+dee|peter\s+kay|monty\s+python|league\s+of\s+gentlemen|"
     r"victoria\s+wood|richard\s+pryor|zach\s+galifianakis|margaret\s+cho|tim\s+dillon|"
@@ -404,7 +406,7 @@ TRUE_CONCERT_EVENT_RE = re.compile(
     r"wembley|budokan|montreux|woodstock|glastonbury|rock\s+in\s+rio|live\s+aid|"
     r"farm\s+aid|usa\s+for\s+africa|madison\s+square\s+garden|royal\s+albert\s+hall|"
     r"red\s+rocks|opera|symphony|philharmonic|orchestra|recital|classic\s+albums|"
-    r"in\s+concert|world\s+tour|live\s+at|live\s+in|live\s+from|divas\s+live|"
+    r"in\s+concert|na\s+koncertu|uživo|world\s+tour|live\s+at|live\s+in|live\s+from|divas\s+live|"
     r"acoustic\s+session|ballet|requiem|concerto|sonata)\b)"
 )
 
@@ -564,9 +566,64 @@ def check_and_reclassify_non_concert_movie(row, existing_movie_tmdb_ids):
     return True
 
 
+
+RECOVER_CONCERT_TITLE_RE = re.compile(
+    r"(?i)(?:claudio\s+baglioni\s+na\s+koncertu|cliff\s+richard\s+and\s+the\s+shadows|"
+    r"robbie\s+williams\s+live\s+in\s+your\s+living\s+room|yanni:\s*tribute|"
+    r"andre\s+rieu\s*[:\-–]\s*(?:božić|100\s+years)|roy\s+orbison\s+and\s+friends|"
+    r"we\s+will\s+rock\s+you\s*\(1982\)|pavarotti:\s*the\s+event|"
+    r"meat\s+loaf\s*-\s*hits\s+out\s+of\s+hell|andrew\s+lloyd\s+webber:\s*the\s+premiere|"
+    r"steve\s+miller\s+band\s*-\s*uživo)"
+)
+
+
+def recover_mistakenly_moved_or_disabled_concerts():
+    """Vraća prave koncerte koji su u prethodnom runu greškom prebačeni u filmove ili ugašeni."""
+    import requests as _req
+    from sync_common import SUPABASE_SERVICE_KEY, SUPABASE_URL
+    headers = {
+        "apikey": SUPABASE_SERVICE_KEY,
+        **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
+    }
+    offset = 0
+    recovered = 0
+    while True:
+        h = dict(headers)
+        h["Range"] = f"{offset}-{offset + 999}"
+        r = _req.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,title,stream_url,media_type,is_valid,genres&order=id.asc",
+            headers=h,
+            timeout=(5, 20),
+        )
+        if r.status_code not in (200, 206):
+            break
+        batch = r.json() or []
+        if not batch:
+            break
+        for item in batch:
+            t_str = str(item.get("title") or "").strip()
+            s_url = str(item.get("stream_url") or "").strip()
+            if s_url and RECOVER_CONCERT_TITLE_RE.search(t_str):
+                if item.get("media_type") != "concert" or not item.get("is_valid", True):
+                    c_genre = classify_concert_genre(t_str, "", "", None)
+                    supabase_patch_row(
+                        "catalog_items",
+                        item["id"],
+                        {"media_type": "concert", "is_valid": True, "genres": [c_genre]},
+                    )
+                    recovered += 1
+                    print(f"  ↺ [VRAĆEN KONCERT] {t_str} -> [{c_genre}]", flush=True)
+        if len(batch) < 1000:
+            break
+        offset += 1000
+    if recovered:
+        print(f"  ↺ Ukupno vraćeno {recovered} koncerata.", flush=True)
+
+
 def run_concerts_audit():
     start_ts = time.monotonic()
     print("=== [CONCERT AUDIT & UNIQUE POSTERS] Čišćenje koncerata i dohvat jedinstvenih plakata ===", flush=True)
+    recover_mistakenly_moved_or_disabled_concerts()
 
     _, existing_movie_tmdb_ids, _, _ = fetch_existing_catalog_state("movie")
     _, _, _, all_rows = fetch_existing_catalog_state("concert")
