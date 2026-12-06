@@ -88,13 +88,13 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_SYNC_DURATION_SECONDS = 24 * 60
-PHASE1_CARTOONS_MAX_SECONDS = 5 * 60
-PHASE2_REFRESH_MAX_SECONDS = 8 * 60
-PHASE3_DISCOVER_MAX_SECONDS = 4 * 60
+MAX_SYNC_DURATION_SECONDS = 16 * 60
+PHASE1_CARTOONS_MAX_SECONDS = 4 * 60
+PHASE2_REFRESH_MAX_SECONDS = 5 * 60
+PHASE3_DISCOVER_MAX_SECONDS = 3 * 60
 
-MAX_REFRESH_SERIES_PER_RUN = 200
-MAX_NEW_SERIES_CANDIDATES_PER_RUN = 90
+MAX_REFRESH_SERIES_PER_RUN = 60
+MAX_NEW_SERIES_CANDIDATES_PER_RUN = 60
 
 SERIES_IN_CARTOON_CLOTHING_RE = re.compile(
     r"(?i)\b(?:season|episode|s\d{1,2}e\d{1,2}|s0\d|commercials|earthworm\s+jim|"
@@ -1357,15 +1357,31 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
 
         return None
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = [pool.submit(check_and_replenish, r) for r in candidates]
-        for fut in as_completed(futures):
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
+        for start_i in range(0, len(candidates), 12):
+            if time.monotonic() > deadline_ts:
+                print("  ⏱ Dostignut vremenski limit u koraku 2/4 — nastavljam na korak 3/4...", flush=True)
+                break
+            chunk = candidates[start_i:start_i + 12]
+            futures = [pool.submit(check_and_replenish, r) for r in chunk]
             try:
-                msg = fut.result()
-                if msg:
-                    print(msg, flush=True)
+                for fut in as_completed(futures, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
+                    try:
+                        msg = fut.result(timeout=1)
+                        if msg:
+                            print(msg, flush=True)
+                    except Exception:
+                        pass
             except Exception:
-                pass
+                for f in futures:
+                    if not f.done():
+                        f.cancel()
+            done_now = min(start_i + 12, len(candidates))
+            if done_now % 24 == 0 or done_now == len(candidates):
+                print(f"  ... Provjereno {done_now}/{len(candidates)} serija (ažurirano: {updated_count[0]})...", flush=True)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     print(f"  Ažurirano ukupno {updated_count[0]} postojećih serija.", flush=True)
 
@@ -1468,6 +1484,8 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
         # Ako je u paketu više kratkometražnih epizoda (npr. Profesor Baltazar, Mali leteći medvjedići, Cipelići, Looney Tunes kolekcije), spremi kao Animiranu seriju!
         unique_vid_stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
         if len(unique_vid_stems) >= 3:
+            if not is_ex_yu_item and is_foreign_dub_without_english(arch_md, ident, f"{raw_title} {videos[0].get('filename') or ''}", orig_lang="en"):
+                return
             mp4_vids = [v for v in videos if (v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
             ep_pool = mp4_vids if len(mp4_vids) >= 3 else videos
             ep_pool = sorted(ep_pool, key=lambda x: natural_sort_key(x.get("filename") or ""))[:120]
@@ -1921,15 +1939,27 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, al
             s1_have = sum(1 for ep in all_found_episodes if int(ep.get("season") or 0) == 1 and int(ep.get("episode") or 0) in s1_req)
             return f"  ⏳ U pripremi (čeka kompletnu S01): {row['title']} (S01: {s1_have}/{len(s1_req)} ep., ukupno: {len(all_found_episodes)} ep.)"
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = [pool.submit(process_series, item) for item in ordered_candidates]
-        for fut in as_completed(futures):
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
+        for start_i in range(0, len(ordered_candidates), 12):
+            if time.monotonic() > deadline_ts:
+                break
+            chunk = ordered_candidates[start_i:start_i + 12]
+            futures = [pool.submit(process_series, item) for item in chunk]
             try:
-                msg = fut.result()
-                if msg:
-                    print(msg, flush=True)
+                for fut in as_completed(futures, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
+                    try:
+                        msg = fut.result(timeout=1)
+                        if msg:
+                            print(msg, flush=True)
+                    except Exception:
+                        pass
             except Exception:
-                pass
+                for f in futures:
+                    if not f.done():
+                        f.cancel()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     print(
         f"  Objavljeno {added_series_counter[0]} novih kompletnih serija, spremljeno {staged_series_counter[0]} u bazen pripreme "
