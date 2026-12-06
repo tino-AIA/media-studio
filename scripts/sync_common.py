@@ -149,9 +149,11 @@ ANIMATION_SOURCE_MARKER_RE = re.compile(
 )
 
 KIDS_AND_ANIMATED_SERIES_RE = re.compile(
-    r"(?i)(?:\b(?:barney(?:'s)?|sesame[\s._-]*street|thomas[\s._-]*(?:&|and)[\s._-]*friends|the[\s._-]*wiggles|"
-    r"peppa[\s._-]*pig|paw[\s._-]*patrol|bob[\s._-]*the[\s._-]*builder|teletubbies|"
-    r"blue'?s[\s._-]*clues|baby[\s._-]*einstein|veggietales|caillou|my[\s._-]*little[\s._-]*pony)\b)"
+    r"(?i)(?:\b(?:barney(?:'s)?|sesame[\s._-]*street|ulica[\s._-]*sezam|elmo(?:'s)?|"
+    r"thomas[\s._-]*(?:&|and)[\s._-]*friends|the[\s._-]*wiggles|peppa[\s._-]*pig|paw[\s._-]*patrol|"
+    r"bob[\s._-]*the[\s._-]*builder|teletubbies|blue'?s[\s._-]*clues|baby[\s._-]*einstein|"
+    r"veggietales|caillou|my[\s._-]*little[\s._-]*pony|muppet\w*|fraggle[\s._-]*rock|"
+    r"bear[\s._-]*in[\s._-]*the[\s._-]*big[\s._-]*blue[\s._-]*house)\b)"
 )
 
 LIVE_ACTION_SOURCE_MARKER_RE = re.compile(
@@ -1160,16 +1162,27 @@ def determine_primary_genres(
             KIDS_AND_ANIMATED_SERIES_RE.search(title_check)
             and not re.search(r"(?i)\bbarney\s+miller\b", title_check)
         )
+        or (
+            re.search(r"(?i)^heavy\s+metal(?:\s*2000)?\b", title_check.strip())
+            and not re.search(r"(?i)\b(?:live|concert|festival|tour)\b", title_check)
+        )
     )
 
     if is_kids_animated:
         if ex_yu_flag:
             return ["Animirani klasici", "Ex-Yu crtići"]
-        is_disney_or_pixar = bool(
-            re.search(
-                r"(?i)(?:walt\s+disney|pixar|disneytoon|disney\s+television\s+animation|"
-                r"touchstone|hollywood\s+pictures|blue\s+sky\s+studios|20th\s+century\s+(?:fox|studios)\s+animation)",
+        is_disney_or_pixar = (
+            not re.search(
+                r"(?i)(?:studio\s+ghibli|blue\s+sky\s+studios|20th\s+century\s+(?:fox|studios)\s+animation|"
+                r"dreamworks|illumination|aardman|laika|cartoon\s+saloon|sony\s+pictures\s+animation|warner\s+bros)",
                 company_blob,
+            )
+            and bool(
+                re.search(
+                    r"(?i)(?:walt\s+disney\s+pictures|walt\s+disney\s+animation|walt\s+disney\s+feature\s+animation|"
+                    r"walt\s+disney\s+productions|pixar|disneytoon|disney\s+television\s+animation|disney\s+channel)",
+                    company_blob,
+                )
             )
         )
         sub_genre = "Disney i Pixar klasici" if is_disney_or_pixar else "Animirani filmovi"
@@ -1797,7 +1810,7 @@ def validate_movie_match(
         return False, "pro_wrestling_ppv_blocked"
 
     title_and_id_meta = f"{ident_lower} {raw_arch_title.lower()} {chosen_filename.lower()}"
-    if re.search(r"(?i)(?:^20\d{2}[-_]\d{2}[-_]\d{2}[\s._-]+|\[(?:44200|\d{4,6})\])", f"{identifier} {raw_arch_title} {chosen_filename}"):
+    if re.search(r"(?i)(?:roosterteeth-\d+|^20\d{2}[-_]\d{2}[-_]\d{2}[\s._-]+)", f"{identifier} {raw_arch_title} {chosen_filename}"):
         return False, "dated_review_or_commentary_upload"
     if not is_doc and any(kw in title_and_id_meta for kw in SPAM_OR_FAKE_KEYWORDS):
         return False, "spam_or_non_movie_keyword"
