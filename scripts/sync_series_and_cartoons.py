@@ -1918,6 +1918,69 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, al
     )
 
 
+def deduplicate_existing_series_by_tmdb(existing_series_rows):
+    """Spaja epizode iz starijih duplikata serija u glavni redak (tmdb-tv-<id>) i gasi višak zapisa."""
+    by_tmdb = {}
+    for sr in existing_series_rows:
+        if not sr.get("is_valid", True):
+            continue
+        tid = int(sr.get("tmdb_id") or 0)
+        aid = str(sr.get("archive_id") or "")
+        if tid <= 0 or aid.startswith(("tv_queue", "series_seed:")):
+            continue
+        by_tmdb.setdefault(tid, []).append(sr)
+
+    merged_disabled = 0
+    for tid, group in by_tmdb.items():
+        if len(group) < 2:
+            continue
+        canonical_id = f"tmdb-tv-{tid}"
+        group.sort(
+            key=lambda r: (
+                1 if str(r.get("archive_id") or "") == canonical_id else 0,
+                len(r.get("episodes") or []),
+                -int(r.get("id") or 0),
+            ),
+            reverse=True,
+        )
+        primary = group[0]
+        duplicates = group[1:]
+
+        merged_eps = {}
+        for r in [primary] + duplicates:
+            for ep in (r.get("episodes") or []):
+                if not isinstance(ep, dict):
+                    continue
+                s = int(ep.get("season") or 0)
+                e = int(ep.get("episode") or 0)
+                url = str(ep.get("url") or "").strip()
+                if s >= 1 and e >= 1 and url:
+                    key = (s, e)
+                    prev = merged_eps.get(key)
+                    if prev is None or (url.lower().endswith(".mp4") and not str(prev.get("url") or "").lower().endswith(".mp4")):
+                        merged_eps[key] = ep
+
+        sorted_merged = [merged_eps[k] for k in sorted(merged_eps.keys())]
+        if sorted_merged and len(sorted_merged) > len(primary.get("episodes") or []):
+            supabase_patch_row(
+                "catalog_items",
+                primary["id"],
+                {
+                    "episodes": sorted_merged,
+                    "stream_url": sorted_merged[0]["url"],
+                },
+            )
+            primary["episodes"] = sorted_merged
+
+        for dup in duplicates:
+            supabase_patch_row("catalog_items", dup["id"], {"is_valid": False})
+            dup["is_valid"] = False
+            merged_disabled += 1
+
+    if merged_disabled > 0:
+        print(f"  [DEDUP SERIJA] Spojeno i očišćeno {merged_disabled} duplikata serija po TMDB ID-u.", flush=True)
+
+
 def run_series_and_cartoons_sync():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_SYNC_DURATION_SECONDS
@@ -1934,6 +1997,7 @@ def run_series_and_cartoons_sync():
                 empty_disabled += 1
     if empty_disabled > 0:
         print(f"  [OSIGURAČ] Automatski skriveno {empty_disabled} aktivnih serija bez epizoda.", flush=True)
+    deduplicate_existing_series_by_tmdb(existing_series_rows)
     print(f"  U bazi već postoji {len(seen_tmdb_series)} potvrđenih serija.", flush=True)
 
     p1_deadline = min(deadline_ts, time.monotonic() + PHASE1_CARTOONS_MAX_SECONDS)
