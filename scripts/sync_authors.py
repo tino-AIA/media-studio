@@ -43,6 +43,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sync_common import (
     DUNE_1984_MARKER_RE,
     EXTENDED_CUT_TAG_RE,
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
     TMDB_API_KEY,
     TMDB_BASE,
     TMDB_IMG_BACKDROP,
@@ -72,9 +74,9 @@ from sync_common import (
 author_enrich_cache = {}
 
 MAX_VERSIONS_PER_MOVIE = 3
-MAX_SYNC_DURATION_SECONDS = 25 * 60
-MAX_EXTERNAL_ARCHIVE_SEARCHES_PER_AUTHOR = 15
-MAX_EXTERNAL_FOUND_PER_AUTHOR = 5
+MAX_SYNC_DURATION_SECONDS = 18 * 60
+MAX_EXTERNAL_ARCHIVE_SEARCHES_PER_AUTHOR = 8
+MAX_EXTERNAL_FOUND_PER_AUTHOR = 4
 
 # Autori kojima uz režiju uključujemo i glavne scenarističke/producentske zasluge (npr. George Lucas za Star Wars V/VI i Indiana Jones)
 CREATOR_PRODUCER_JOBS = {"Director", "Producer", "Executive Producer", "Writer", "Screenplay", "Story"}
@@ -185,6 +187,22 @@ AUTHORS = [
     ("Peter Jackson", "king-kong-ultimate-edition"),
     ("Robert Zemeckis", "back-to-the-future-part-ii-1989_202610"),
     ("Russo braća", "the-gray-man_2022"),
+    # Dodatni redatelji franšiza i blockbustera
+    ("Sam Raimi", "evil-dead-ii-1987"),
+    ("Michael Bay", "armageddon-1998-criterion-dvd-rip"),
+    ("Gore Verbinski", "the-ring-2002"),
+    ("Roland Emmerich", "stargate-1994"),
+    ("Chad Stahelski", "john-wick-2014"),
+    ("George Miller", "mad-max-2-1981"),
+    ("John McTiernan", "predator-1987"),
+    ("Richard Donner", "lethal-weapon-1987"),
+    ("Sestre Wachowski", "the-matrix-1999"),
+    ("Luc Besson", "the-fifth-element-1997"),
+    ("Guy Ritchie", "snatch-2000"),
+    ("Tony Scott", "top-gun_202611"),
+    ("Clint Eastwood", "unforgiven-1992"),
+    ("M. Night Shyamalan", "the-sixth-sense-1999"),
+    ("Sylvester Stallone", "rocky-ii-1979"),
 ]
 
 # Provjereni pojedinačni Archive.org zapisi za redatelje i producente
@@ -514,6 +532,8 @@ def get_author_search_names(author_name):
         return ["Joel Coen", "Ethan Coen"]
     if author_name in ("Russo braća", "Russo braća (Anthony i Joe Russo)"):
         return ["Anthony Russo", "Joe Russo"]
+    if author_name in ("Sestre Wachowski", "Lana i Lilly Wachowski"):
+        return ["Lana Wachowski", "Lilly Wachowski"]
     return [author_name]
 
 
@@ -660,6 +680,8 @@ def fetch_wiki_bio_and_photo(author_name):
         "Braća Coen (Joel i Ethan)": "Coen brothers",
         "Russo braća": "Russo brothers",
         "Russo braća (Anthony i Joe Russo)": "Russo brothers",
+        "Sestre Wachowski": "The Wachowskis",
+        "Lana i Lilly Wachowski": "The Wachowskis",
         "PTA Filmography": "Paul Thomas Anderson",
     }
     search_name = wiki_map.get(author_name, author_name)
@@ -881,12 +903,61 @@ def run_authors_sync():
         s_url = str(r.get("stream_url") or "")
         if mid <= 0 or not s_url:
             continue
+        tmdb_rt = int(r.get("tmdb_runtime") or 0)
+        arch_rt = int(r.get("archive_runtime") or 0)
+        eff_rt = tmdb_rt if tmdb_rt > 0 else arch_rt
+        if 0 < eff_rt < 55:
+            continue
         is_mp4 = 1 if s_url.lower().split("?")[0].endswith((".mp4", ".m4v")) else 0
         rank_key = (is_mp4, float(r.get("popularity_score") or 0.0))
         prev = catalog_by_tmdb.get(mid)
         if prev is None or rank_key > prev[0]:
             catalog_by_tmdb[mid] = (rank_key, r)
     catalog_by_tmdb = {mid: item[1] for mid, item in catalog_by_tmdb.items()}
+
+    # Dopuni catalog_by_tmdb izravno iz tablice franchise_movies (svi dijelovi franšiza ulaze kod svojih redatelja!)
+    if SUPABASE_URL and SUPABASE_SERVICE_KEY:
+        try:
+            sb_hdr = {
+                "apikey": SUPABASE_SERVICE_KEY,
+                **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
+            }
+            offset = 0
+            fm_added = 0
+            while True:
+                h_pg = dict(sb_hdr)
+                h_pg["Range"] = f"{offset}-{offset + 999}"
+                r_fm = requests.get(
+                    f"{SUPABASE_URL}/rest/v1/franchise_movies?select=tmdb_id,title,release_year,stream_url,poster_url,description_hr&order=id.asc",
+                    headers=h_pg,
+                    timeout=(5, 20),
+                )
+                if r_fm.status_code not in (200, 206):
+                    break
+                batch = r_fm.json() or []
+                if not batch:
+                    break
+                for fm in batch:
+                    f_mid = int(fm.get("tmdb_id") or 0)
+                    f_url = str(fm.get("stream_url") or "")
+                    if f_mid > 0 and f_url.startswith("http") and f_mid not in catalog_by_tmdb:
+                        catalog_by_tmdb[f_mid] = {
+                            "tmdb_id": f_mid,
+                            "title": fm.get("title") or "",
+                            "release_year": int(fm.get("release_year") or 0),
+                            "stream_url": f_url,
+                            "poster_url": fm.get("poster_url") or "",
+                            "description_hr": fm.get("description_hr") or "",
+                            "genres": [],
+                        }
+                        fm_added += 1
+                if len(batch) < 1000:
+                    break
+                offset += 1000
+            if fm_added > 0:
+                print(f"  + Povezano dodatnih {fm_added} filmova iz tablice franšiza (franchise_movies).", flush=True)
+        except Exception:
+            pass
 
     promoted_counter = [0]
 
@@ -1092,10 +1163,13 @@ def run_authors_sync():
                         ):
                             promoted_for_author += 1
 
-        # Korak B0-DB: Trenutačno povezivanje SVIH filmova iz cjelokupne filmografije autora koji već postoje u Supabase katalogu!
+        # Korak B0-DB: Trenutačno povezivanje SVIH filmova iz cjelokupne filmografije autora koji već postoje u Supabase katalogu ili franšizama!
         for credit in prof.get("all_filmography_credits") or []:
             mid = int(credit.get("id") or 0)
             if mid <= 0 or mid in found_tmdb_ids:
+                continue
+            c_genres = set(credit.get("genre_ids") or [])
+            if 99 in c_genres and author_name != "Errol Morris":
                 continue
             existing_cat = catalog_by_tmdb.get(mid)
             if not existing_cat:
@@ -1113,12 +1187,17 @@ def run_authors_sync():
 
             found_tmdb_ids.add(mid)
             poster_path = credit.get("poster_path") or ""
+            resolved_poster = (
+                f"{TMDB_IMG_POSTER}{poster_path}"
+                if poster_path
+                else str(existing_cat.get("poster_url") or "")
+            )
             unique_movie_rows[dedup_key] = {
                 "author_id": author_db_id,
                 "title": title_hr,
                 "release_year": final_year,
                 "stream_url": existing_cat["stream_url"],
-                "poster_url": f"{TMDB_IMG_POSTER}{poster_path}" if poster_path else "",
+                "poster_url": resolved_poster,
                 "description_hr": existing_cat.get("description_hr") or "",
             }
             from_catalog_count += 1
@@ -1284,17 +1363,25 @@ def run_authors_sync():
             f"(+{from_catalog_count} iz Supabase kataloga, +{extra_found_count} s Archive.org, +{promoted_for_author} u žanrove)"
         )
 
-    pool = ThreadPoolExecutor(max_workers=12)
+    indexed_profiles = list(enumerate(profiles, start=1))
+    pool = ThreadPoolExecutor(max_workers=18)
     try:
-        futures = [pool.submit(process_single_author, item) for item in enumerate(profiles, start=1)]
-        remaining = max(5.0, deadline_ts - time.monotonic() + 30.0)
-        for fut in as_completed(futures, timeout=remaining):
+        for start_i in range(0, len(indexed_profiles), 20):
+            if time.monotonic() > deadline_ts:
+                print("  ! Dosegnut maksimalni vremenski okvir — završavam sinkronizaciju.", flush=True)
+                break
+            chunk = indexed_profiles[start_i:start_i + 20]
+            futures = [pool.submit(process_single_author, item) for item in chunk]
             try:
-                print(fut.result(timeout=5.0), flush=True)
-            except Exception as exc:
-                print(f"  ! Upozorenje dretve autora: {exc}", flush=True)
-    except TimeoutError:
-        print("  ! Dosegnut maksimalni vremenski okvir za preostale dretve — završavam sinkronizaciju.", flush=True)
+                for fut in as_completed(futures, timeout=min(45.0, max(5.0, deadline_ts - time.monotonic()))):
+                    try:
+                        print(fut.result(timeout=2.0), flush=True)
+                    except Exception as exc:
+                        print(f"  ! Upozorenje dretve autora: {exc}", flush=True)
+            except TimeoutError:
+                for f in futures:
+                    if not f.done():
+                        f.cancel()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
