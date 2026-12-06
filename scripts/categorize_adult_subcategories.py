@@ -155,7 +155,7 @@ BLOCKED_NOISE_RE = re.compile(
     r"hardcore[\s._-]*homecoming|ryuji[\s._-]*ito|king[\s._-]*of[\s._-]*hardcore|bjw|czw|deathmatch|"
     r"htvod|howard[\s._-]*stern|penthouse[\s._-]*pet[\s._-]*pageant|banned[\s._-]*from[\s._-]*television|"
     r"slamdunk|sakuragi|revilla[\s._-]*at[\s._-]*sotto|br[\s._-]*at[\s._-]*vs|xxxtentacion|"
-    r"horv[aá]th[\s._-]*martin|deeper[\s._-]*dive|velociraptor|sendung|scobel|joax-tv|wideshow11pm|whydts|endgame_bronx|prastankan|death-smiles-on-a-murderer|buio.-omega|endgame-das-letzte-spiel|daddy[\s._-]*ofive|"
+    r"horv[aá]th[\s._-]*martin|deeper[\s._-]*dive|velociraptor|sendung|scobel|joax-tv|wideshow11pm|whydts|endgame_bronx|prastankan|death-smiles-on-a-murderer|buio.-omega|endgame-das-letzte-spiel|two-and-a-half-men|jrs-ld-s|20261021_20261021_1937|mortal-kombat-1995-musicvideos|andrewzarianshow|unterkinderschandernaplaceforpaedophiles|hugh-ross-flood|american-messiah|daddy[\s._-]*ofive|"
     r"gdc2013|mortal[\s._-]*kombat[\s._-]*full[\s._-]*score|48[\s._-]*hours|steeper[\s._-]*and[\s._-]*deeper|"
     r"metomic[\s._-]*action|gakuen[\s._-]*hell[\s._-]*cat|vhsm|dv[\s._-]*-s|talk[\s._-]*overview|"
     r"couteau[\s._-]*sous[\s._-]*la[\s._-]*gorge|"
@@ -214,6 +214,11 @@ def fetch_fast_adult_rows():
     for row in _paged_get("media_type=eq.movie&is_valid=eq.true"):
         by_id[row["id"]] = row
 
+    # Povuci SVE neaktivne zapise koji u genres imaju 18+ Soft, 18+ Hard ili 18+
+    for g_tag in ('{"18+ Soft"}', '{"18+ Hard"}', '{"18+"}'):
+        for row in _paged_get(f"media_type=eq.movie&is_valid=eq.false&genres=cs.{g_tag}"):
+            by_id[row["id"]] = row
+
     disabled_or = (
         "or=("
         "archive_id.ilike.*alpha*france*,"
@@ -226,33 +231,7 @@ def fetch_fast_adult_rows():
         "archive_id.ilike.*color*climax*,"
         "archive_id.ilike.*adultvhs*,"
         "archive_id.ilike.*kekko*,"
-        "archive_id.ilike.*vivamax*,"
-        "archive_id.ilike.*viva*max*,"
-        "archive_id.ilike.*frivolous*lola*,"
-        "archive_id.ilike.*all*ladies*do*it*,"
-        "archive_id.ilike.*la*chiave*,"
-        "archive_id.ilike.*voyeur*1994*,"
-        "archive_id.ilike.*salon*kitty*,"
-        "archive_id.ilike.*bikini*bistro*,"
-        "archive_id.ilike.*madame*claude*,"
-        "archive_id.ilike.*rajita*para*dos*,"
-        "archive_id.ilike.*erotikill*,"
-        "archive_id.ilike.*female*vampire*,"
-        "archive_id.ilike.*eugenie*,"
-        "archive_id.ilike.*wicked*warden*,"
-        "archive_id.ilike.*nuit*des*traquees*,"
-        "archive_id.ilike.*nightmares*come*at*night*,"
-        "archive_id.ilike.*emanuelle*,"
-        "archive_id.ilike.*michel*lemoine*,"
-        "archive_id.ilike.*max*pecas*,"
-        "archive_id.ilike.*ody*fraga*,"
-        "archive_id.ilike.*john*leslie*,"
-        "archive_id.ilike.*alexandra*stewart*,"
-        "archive_id.ilike.*henry*de*la*falaise*,"
-        "archive_id.ilike.*ken*browns*,"
-        "archive_id.ilike.*belle*de*dia*,"
-        "archive_id.ilike.*tout*le*monde*il*en*a*deux*,"
-        "archive_id.ilike.*couteau*sous*la*gorge*"
+        "archive_id.ilike.*vivamax*"
         ")"
     )
     for row in _paged_get(f"media_type=eq.movie&is_valid=eq.false&{disabled_or}"):
@@ -587,6 +566,9 @@ def run_categorize_adult():
         is_specific_adult_studio = bool(
             SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(f"{title} {arch_id}")
         )
+        is_soft_erotic_classic = bool(
+            SOFT_EROTIC_MAINSTREAM_RE.search(f"{title} {arch_id}")
+        )
 
         # Za raspakiravanje prikupljamo SAMO potvrđene 18+ studije (ne autorske filmografije!)
         if is_specific_adult_studio:
@@ -594,7 +576,7 @@ def run_categorize_adult():
             if base_ident and not BLOCKED_NOISE_RE.search(f"{base_ident} {title}"):
                 nested_candidates_to_unpack[base_ident] = title
 
-        if not has_adult_tag and not is_specific_adult_studio:
+        if not has_adult_tag and not is_specific_adult_studio and not is_soft_erotic_classic:
             continue
 
         full_blob = f"{title} {arch_id} {desc} {' '.join(genres)}"
@@ -683,8 +665,7 @@ def run_categorize_adult():
         updates = {}
         if new_genres != genres:
             updates["genres"] = new_genres
-        is_known_erotic_or_studio = is_specific_adult_studio or bool(SOFT_EROTIC_MAINSTREAM_RE.search(full_blob))
-        if not is_valid and is_known_erotic_or_studio and (eff_rt == 0 or eff_rt >= 35):
+        if not is_valid and (eff_rt == 0 or eff_rt >= 35):
             if archive_healthy and not verify_stream_url_playable(stream_url):
                 continue
             updates["is_valid"] = True
