@@ -88,13 +88,13 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_SYNC_DURATION_SECONDS = 35 * 60
-PHASE1_CARTOONS_MAX_SECONDS = 6 * 60
-PHASE2_REFRESH_MAX_SECONDS = 9 * 60
-PHASE3_DISCOVER_MAX_SECONDS = 6 * 60
+MAX_SYNC_DURATION_SECONDS = 24 * 60
+PHASE1_CARTOONS_MAX_SECONDS = 5 * 60
+PHASE2_REFRESH_MAX_SECONDS = 8 * 60
+PHASE3_DISCOVER_MAX_SECONDS = 4 * 60
 
 MAX_REFRESH_SERIES_PER_RUN = 200
-MAX_NEW_SERIES_CANDIDATES_PER_RUN = 140
+MAX_NEW_SERIES_CANDIDATES_PER_RUN = 90
 
 SERIES_IN_CARTOON_CLOTHING_RE = re.compile(
     r"(?i)\b(?:season|episode|s\d{1,2}e\d{1,2}|s0\d|commercials|earthworm\s+jim|"
@@ -1161,10 +1161,13 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
         if (r.get("tmdb_id") or 0) > 0 and not str(r.get("archive_id") or "").startswith("tv_queue")
     ]
 
+    ongoing_priority = []
     staging_or_mkv_priority = []
     regular_pool = []
     for r in all_candidates:
+        tid = int(r.get("tmdb_id") or 0)
         eps = r.get("episodes") or []
+        is_ongoing_priority = tid in ONGOING_SEASON_ALLOW_TMDB_IDS
         is_staging = (not r.get("is_valid", True)) and len(eps) > 0
         has_mkv_no_fb = any(
             isinstance(e, dict)
@@ -1172,10 +1175,14 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             and not e.get("fallback_url")
             for e in eps
         )
-        if is_staging or has_mkv_no_fb:
+        if is_ongoing_priority:
+            ongoing_priority.append(r)
+        elif is_staging or has_mkv_no_fb:
             staging_or_mkv_priority.append(r)
         else:
             regular_pool.append(r)
+
+    staging_or_mkv_priority = ongoing_priority + staging_or_mkv_priority
 
     priority_slice = staging_or_mkv_priority[:70]
     remaining_slots = max(0, MAX_REFRESH_SERIES_PER_RUN - len(priority_slice))
