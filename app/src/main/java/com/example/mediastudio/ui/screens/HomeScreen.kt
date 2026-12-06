@@ -55,6 +55,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,6 +67,7 @@ import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import coil.size.Scale
+import com.example.mediastudio.R
 import com.example.mediastudio.data.api.PosterFetcher
 import com.example.mediastudio.data.api.SupabaseRepository
 import com.example.mediastudio.data.model.ArchiveMovie
@@ -403,9 +405,18 @@ fun HomeScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0A0A0A))
+                .background(Color.Black)
                 .onFocusChanged { isAnyElementFocused = it.hasFocus }
         ) {
+            Image(
+                painter = painterResource(id = R.drawable.moje_kino_bg),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0.24f)
+            )
             Scaffold(
                 topBar = {
                     Column(
@@ -774,7 +785,6 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(156.dp)
-                                    .background(Color(0xFF0A0A0A))
                             ) {
                                 if (currentHeroBackdropUrl.isNotEmpty()) {
                                     Box(
