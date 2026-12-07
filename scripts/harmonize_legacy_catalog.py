@@ -58,6 +58,7 @@ from sync_common import (
     is_foreign_dub_without_english,
     is_text_untranslated_to_croatian,
     normalize_for_exact_title_compare,
+    titles_match_flexibly,
     pick_best_video_file,
     safe_get,
     sanitize_tmdb_rating,
@@ -165,6 +166,13 @@ def resolve_vremeplov_decade(year):
     return "Nijemi film"
 
 
+NON_FILM_REPAIR_RE = re.compile(
+    r"(?i)(?:^(?:youtube-|yt-)|\b(?:europython|scikit-image|tout\s+le\s+monde\s+en\s+parle|"
+    r"rendez-vous\s+de\s+la\s+lecture|hagan\s+reviews|xvideos|360p|behind\s+the\s+scenes|"
+    r"making\s+of|dvd\s+extras|siterip|biodiversit[eé])\b)"
+)
+
+
 def search_archive_stream_for_row(row, tmdb_det=None):
     """Pokušava pronaći igriv Archive.org stream_url za zapis bez stream_url-a (prvo po vlastitom archive_id-u, zatim pretragom po naslovu/godini)."""
     aid = str(row.get("archive_id") or "").strip()
@@ -173,6 +181,22 @@ def search_archive_stream_for_row(row, tmdb_det=None):
     rel_year = int(row.get("release_year") or 0)
     tmdb_rt = int((tmdb_det or {}).get("runtime") or row.get("tmdb_runtime") or 0)
     orig_lang = str((tmdb_det or {}).get("original_language") or row.get("original_language") or "en").lower()
+
+    if NON_FILM_REPAIR_RE.search(f"{aid} {title}"):
+        return "", 0, None
+
+    expected_norms = {
+        normalize_for_exact_title_compare(x)
+        for x in [
+            title,
+            clean_filename_to_title(title)[0],
+            (tmdb_det or {}).get("orig_title") or "",
+            (tmdb_det or {}).get("en_title") or "",
+            (tmdb_det or {}).get("hr_title") or "",
+        ]
+        if x
+    }
+    expected_norms.discard("")
 
     # Korak 1: Provjeri bazni archive_id iz samog retka
     base_ident = aid.split(",tmdb-")[0].split(",mp4")[0].strip()
@@ -198,7 +222,20 @@ def search_archive_stream_for_row(row, tmdb_det=None):
                     if verify_stream_url_playable(eps[0]["url"]):
                         return eps[0]["url"], int(vids[0].get("duration_mins") or 0), eps
             else:
-                best = pick_best_video_file(vids)
+                is_bundle_pkg = "filmography" in base_ident.lower() or "complete-films" in base_ident.lower() or len(vids) >= 3
+                cand_vids = vids
+                if is_bundle_pkg:
+                    if title.lower().startswith("filmography"):
+                        # Skupna kartica same filmografije nema vlastiti pojedinačni film
+                        return "", 0, None
+                    matched_vids = []
+                    for v in vids:
+                        fn_clean, _ = clean_filename_to_title(v.get("filename") or "")
+                        fn_norm = normalize_for_exact_title_compare(fn_clean)
+                        if fn_norm and titles_match_flexibly(fn_norm, expected_norms):
+                            matched_vids.append(v)
+                    cand_vids = matched_vids
+                best = pick_best_video_file(cand_vids) if cand_vids else None
                 if best and verify_stream_url_playable(best["stream_url"]):
                     return best["stream_url"], int(best.get("duration_mins") or 0), None
 
@@ -1056,6 +1093,65 @@ def run_harmonize_legacy_catalog():
             for it in (r_gretchen.json() or []):
                 supabase_patch_row("catalog_items", it["id"], {"genres": ["18+ Soft", "Ratni"], "is_valid": True})
                 print(f"  ↺ [PREBAČENO U 18+ SOFT] {it.get('title')}", flush=True)
+    except Exception:
+        pass
+
+    # Vraćanje Conan the Adventurer (1992 i 1997) u serije
+    for conan_tv_id in (13885, 13260):
+        try:
+            r_con = requests.get(
+                f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,title,is_valid&tmdb_id=eq.{conan_tv_id}&media_type=eq.series",
+                headers=SB_HEADERS,
+                timeout=(5, 15),
+            )
+            if r_con.status_code == 200:
+                for it in (r_con.json() or []):
+                    if not it.get("is_valid", True):
+                        supabase_patch_row("catalog_items", it["id"], {"is_valid": True, "genres": ["Animirane serije" if conan_tv_id == 13885 else "Avanturističke serije"]})
+                        print(f"  ↺ [VRAĆENA SERIJA] {it.get('title')} (tmdb={conan_tv_id})", flush=True)
+        except Exception:
+            pass
+
+    # Trajno brisanje starog sintetičkog ID-a 841001/841002 (Jasoosni) iz franchise_movies i gašenje u catalog_items
+    try:
+        requests.delete(
+            f"{SUPABASE_URL}/rest/v1/franchise_movies?tmdb_id=in.(841001,841002)",
+            headers=SB_HEADERS,
+            timeout=(5, 15),
+        )
+        r_jas = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,title,is_valid&tmdb_id=eq.841001",
+            headers=SB_HEADERS,
+            timeout=(5, 15),
+        )
+        if r_jas.status_code == 200:
+            for it in (r_jas.json() or []):
+                if it.get("is_valid", True):
+                    supabase_patch_row("catalog_items", it["id"], {"is_valid": False})
+                    print(f"  ✕ [UGAŠEN STARI 841001] {it.get('title')}", flush=True)
+    except Exception:
+        pass
+
+    # Gašenje ne-filmskih stavki i pogrešno uparenih filmografija iz prethodnog koraka 1/5
+    try:
+        r_bad = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,archive_id,title,stream_url,tmdb_id&media_type=eq.movie&is_valid=eq.true&or=("
+            "title.ilike.Filmography:*,"
+            "archive_id.ilike.youtube-*,"
+            "archive_id.ilike.yt-*,"
+            "archive_id.ilike.Europython_*,"
+            "archive_id.ilike.xvideos-*,"
+            "archive_id.ilike.506-emmanuelle-in-america,"
+            "archive_id.ilike.crtbqc-le_rendez-vous*,"
+            "archive_id.ilike.b-1-t-00_202409"
+            ")",
+            headers=SB_HEADERS,
+            timeout=(5, 15),
+        )
+        if r_bad.status_code == 200:
+            for it in (r_bad.json() or []):
+                supabase_patch_row("catalog_items", it["id"], {"is_valid": False})
+                print(f"  ✕ [UGAŠEN NE-FILM / PAKET] {it.get('title')} [{it.get('archive_id')}]", flush=True)
     except Exception:
         pass
 
