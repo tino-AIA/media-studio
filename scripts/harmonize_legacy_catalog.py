@@ -39,27 +39,64 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sync_common import (
     SB_HEADERS,
     SUPABASE_URL,
+    TMDB_API_KEY,
+    TMDB_BASE,
+    TMDB_IMG_BACKDROP,
+    TMDB_IMG_POSTER,
+    clean_filename_to_title,
     compute_hollywood_popularity_score,
     compute_true_quality_score,
     determine_primary_genres,
     extract_year_from_text,
     flush_audit_log,
+    get_archive_item_details,
     get_tmdb_movie_details,
     is_allowed_mainstream_production,
+    is_foreign_dub_without_english,
     is_text_untranslated_to_croatian,
+    normalize_for_exact_title_compare,
+    pick_best_video_file,
+    safe_get,
     sanitize_tmdb_rating,
     supabase_patch_row,
+    supabase_upsert,
+    translate_to_croatian,
+    verify_stream_url_playable,
 )
 from sync_authors import AUTHORS
+from sync_series_and_cartoons import (
+    determine_tv_primary_genres,
+    ensure_croatian_overview,
+    extract_series_core_title,
+    parse_season_and_episodes,
+)
 
 mem_lock = threading.RLock()
-MAX_DURATION_SECONDS = 35 * 60
+MAX_DURATION_SECONDS = 42 * 60
 
 PROTECTED_GENRE_SET = {
     "18+ soft", "18+ hard", "18+",
     "ex-yu filmovi", "ex-yu crtići",
     "disney i pixar klasici", "disney kratki crtići",
     "božićni",
+}
+
+RECOGNIZED_MOVIE_GENRES = {
+    "Sci-Fi klasici", "Akcija i avantura", "Triler i misterija", "Komedija",
+    "Božićni", "Drama", "Krimi", "Romantični", "Vestern", "Ratni", "Vremeplov",
+    "Horor", "Ex-Yu filmovi", "Ex-Yu klasici", "Ex-Yu crtići",
+    "Animirani klasici", "Disney i Pixar klasici", "Disney kratki crtići",
+    "Animirani filmovi", "Klasični crtići", "18+ Soft", "18+ Hard", "18+",
+}
+
+RECOGNIZED_SERIES_GENRES = {
+    "Ex-Yu serije",
+    "Krimi, detektivske i triler serije",
+    "Sci-Fi i fantastika serije",
+    "Komedije i sitcomi",
+    "Avanturističke serije",
+    "Dramske i obiteljske serije",
+    "Animirane serije",
 }
 
 PROTECTED_AUTHOR_BASE_IDS = {aid.strip().lower() for _, aid in AUTHORS if aid}
@@ -75,78 +112,14 @@ def is_protected_author_item(archive_id):
     return base_ident in PROTECTED_AUTHOR_BASE_IDS
 
 
-def fetch_disabled_id_set():
-    """Brzo dohvaća ID-jeve redaka koji su trenutno is_valid=false (samo stupac id)."""
-    disabled_ids = set()
-    offset = 0
-    page_size = 1000
-    while True:
-        h = dict(SB_HEADERS)
-        h["Range"] = f"{offset}-{offset + page_size - 1}"
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/catalog_items?select=id&is_valid=eq.false&order=id.asc",
-            headers=h,
-            timeout=(5, 20),
-        )
-        if r.status_code not in (200, 206):
-            break
-        batch = r.json() or []
-        if not batch:
-            break
-        for row in batch:
-            if row.get("id"):
-                disabled_ids.add(row["id"])
-        if len(batch) < page_size:
-            break
-        offset += page_size
-    return disabled_ids
-
-
-def fetch_all_active_rows():
-    """Brzo dohvaća aktivne zapise odvojeno za filmove/koncerte (bez teških episodes) i serije."""
+def fetch_paged_rows(select_cols, filter_query, page_size=1000):
     rows = []
-    # 1. Filmovi i koncerti (bez episodes stupca -> 10x brži prijenos)
-    movie_cols = (
-        "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,"
-        "popularity_score,description_hr,stream_url,is_featured,is_valid,"
-        "tmdb_runtime,archive_runtime,original_language,production_countries"
-    )
-    for mtype in ("movie", "concert"):
-        offset = 0
-        page_size = 1000
-        while True:
-            h = dict(SB_HEADERS)
-            h["Range"] = f"{offset}-{offset + page_size - 1}"
-            r = requests.get(
-                f"{SUPABASE_URL}/rest/v1/catalog_items?select={movie_cols}&media_type=eq.{mtype}&is_valid=eq.true&order=id.asc",
-                headers=h,
-                timeout=(5, 25),
-            )
-            if r.status_code not in (200, 206):
-                break
-            batch = r.json() or []
-            if not batch:
-                break
-            rows.extend(batch)
-            if len(batch) < page_size:
-                break
-            offset += page_size
-
-    # 2. Serije (uklj. episodes)
-    series_cols = (
-        "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,"
-        "popularity_score,stream_url,episodes,is_featured,is_valid"
-    )
     offset = 0
-    page_size = 500
     while True:
         h = dict(SB_HEADERS)
         h["Range"] = f"{offset}-{offset + page_size - 1}"
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/catalog_items?select={series_cols}&media_type=eq.series&is_valid=eq.true&order=id.asc",
-            headers=h,
-            timeout=(5, 25),
-        )
+        url = f"{SUPABASE_URL}/rest/v1/catalog_items?select={select_cols}&{filter_query}&order=id.asc"
+        r = requests.get(url, headers=h, timeout=(5, 25))
         if r.status_code not in (200, 206):
             break
         batch = r.json() or []
@@ -156,95 +129,204 @@ def fetch_all_active_rows():
         if len(batch) < page_size:
             break
         offset += page_size
-
     return rows
 
 
-def recover_falsely_deactivated_from_audit():
-    """Paralelno vraća sve filmove koje je prethodni run harmonize_legacy_catalog.py ugasio,
-    a trenutno su još ugašeni (is_valid=false) i prolaze ažurirana pravila."""
-    print("0/2 Paralelna provjera i povrat ugašenih autorskih/dječjih/EU filmova iz audit loga...", flush=True)
-    try:
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/catalog_audit_log",
-            headers=SB_HEADERS,
-            params={
-                "select": "id,catalog_row_id,archive_id,tmdb_id,title",
-                "script_name": "eq.harmonize_legacy_catalog.py",
-                "action": "eq.DEACTIVATE",
-                "order": "id.desc",
-                "limit": 1000,
-            },
-            timeout=(5, 20),
-        )
-        if r.status_code != 200:
-            return 0
-        logs = r.json() or []
-    except Exception:
-        return 0
+def map_movie_genre_to_series_genre(old_genres, is_exyu=False):
+    if is_exyu:
+        return ["Ex-Yu serije"]
+    g_low = [str(g).strip().lower() for g in (old_genres or []) if g]
+    if any("animiran" in g or "crtić" in g or "crtic" in g for g in g_low):
+        return ["Animirane serije"]
+    if any("krimi" in g or "triler" in g or "misterij" in g or "horor" in g for g in g_low):
+        return ["Krimi, detektivske i triler serije"]
+    if any("sci-fi" in g or "fantast" in g for g in g_low):
+        return ["Sci-Fi i fantastika serije"]
+    if any("komedij" in g or "sitcom" in g for g in g_low):
+        return ["Komedije i sitcomi"]
+    if any("akcij" in g or "avantur" in g or "vestern" in g or "ratni" in g for g in g_low):
+        return ["Avanturističke serije"]
+    return ["Dramske i obiteljske serije"]
 
-    disabled_now = fetch_disabled_id_set()
-    unique_entries = []
-    seen_row_ids = set()
-    for entry in logs:
-        rid = entry.get("catalog_row_id")
-        if not rid or rid in seen_row_ids:
+
+def resolve_vremeplov_decade(year):
+    yr = int(year or 0)
+    if yr >= 1960:
+        return "60-e"
+    if yr >= 1950:
+        return "50-e"
+    if yr >= 1940:
+        return "40-e"
+    if yr >= 1930:
+        return "30-e"
+    return "Nijemi film"
+
+
+def search_archive_stream_for_row(row, tmdb_det=None):
+    """Pokušava pronaći igriv Archive.org stream_url za zapis bez stream_url-a (prvo po vlastitom archive_id-u, zatim pretragom po naslovu/godini)."""
+    aid = str(row.get("archive_id") or "").strip()
+    mtype = str(row.get("media_type") or "movie")
+    title = str(row.get("title") or "").strip()
+    rel_year = int(row.get("release_year") or 0)
+    tmdb_rt = int((tmdb_det or {}).get("runtime") or row.get("tmdb_runtime") or 0)
+    orig_lang = str((tmdb_det or {}).get("original_language") or row.get("original_language") or "en").lower()
+
+    # Korak 1: Provjeri bazni archive_id iz samog retka
+    base_ident = aid.split(",tmdb-")[0].split(",mp4")[0].strip()
+    if base_ident and not base_ident.startswith(("http", "tmdb-tv-", "checkpoint:", "tv_queue:", "series_seed:")):
+        min_mb = 30 if mtype == "series" else 120
+        vids, arch_md = get_archive_item_details(base_ident, min_size_mb=min_mb, allow_mkv=True)
+        if vids:
+            if mtype == "series":
+                eps = []
+                for v in vids:
+                    s_num, ep_nums = parse_season_and_episodes(base_ident, v["filename"])
+                    if s_num >= 1 and ep_nums:
+                        for e_no in ep_nums:
+                            eps.append({
+                                "season": s_num,
+                                "episode": e_no,
+                                "title": f"S{s_num:02d}E{e_no:02d}",
+                                "url": v["stream_url"],
+                                "duration": "",
+                            })
+                if eps:
+                    eps.sort(key=lambda x: (x["season"], x["episode"]))
+                    if verify_stream_url_playable(eps[0]["url"]):
+                        return eps[0]["url"], int(vids[0].get("duration_mins") or 0), eps
+            else:
+                best = pick_best_video_file(vids)
+                if best and verify_stream_url_playable(best["stream_url"]):
+                    return best["stream_url"], int(best.get("duration_mins") or 0), None
+
+    # Korak 2: Pretraga Archive.org po engleskom/izvornom naslovu i godini
+    search_titles = []
+    if tmdb_det:
+        for t in (tmdb_det.get("orig_title"), tmdb_det.get("en_title"), tmdb_det.get("hr_title")):
+            if t and t not in search_titles:
+                search_titles.append(t)
+    clean_t, parsed_y = clean_filename_to_title(title)
+    if clean_t and clean_t not in search_titles:
+        search_titles.append(clean_t)
+    target_y = rel_year or parsed_y
+
+    for st in search_titles[:2]:
+        clean_q = re.sub(r"[^\w\s]", " ", str(st)).strip()
+        if len(clean_q) < 3:
             continue
-        seen_row_ids.add(rid)
-        if rid in disabled_now:
-            unique_entries.append(entry)
+        y_clause = f" AND year:[{target_y - 1} TO {target_y + 1}]" if target_y > 0 else ""
+        q = f'title:"{clean_q}"{y_clause} AND mediatype:(movies OR data) AND -subject:trailer AND -subject:news'
+        data = safe_get(
+            "https://archive.org/advancedsearch.php",
+            params={
+                "q": q,
+                "fl[]": ["identifier", "title", "downloads"],
+                "sort[]": "downloads desc",
+                "rows": 6,
+                "output": "json",
+            },
+            timeout=5,
+        )
+        for doc in ((data or {}).get("response") or {}).get("docs") or []:
+            cand_id = str(doc.get("identifier") or "").strip()
+            if not cand_id or cand_id.lower().startswith(("youtube-", "yt-")):
+                continue
+            min_mb = 30 if mtype == "series" else 140
+            vids, arch_md = get_archive_item_details(cand_id, min_size_mb=min_mb, allow_mkv=True)
+            if not vids:
+                continue
+            if mtype == "series":
+                eps = []
+                for v in vids:
+                    s_num, ep_nums = parse_season_and_episodes(cand_id, v["filename"])
+                    if s_num >= 1 and ep_nums:
+                        for e_no in ep_nums:
+                            eps.append({
+                                "season": s_num,
+                                "episode": e_no,
+                                "title": f"S{s_num:02d}E{e_no:02d}",
+                                "url": v["stream_url"],
+                                "duration": "",
+                            })
+                if eps:
+                    eps.sort(key=lambda x: (x["season"], x["episode"]))
+                    if verify_stream_url_playable(eps[0]["url"]):
+                        return eps[0]["url"], int(vids[0].get("duration_mins") or 0), eps
+            else:
+                best = pick_best_video_file(vids)
+                if not best:
+                    continue
+                if is_foreign_dub_without_english(arch_md, cand_id, best["filename"], orig_lang=orig_lang):
+                    continue
+                arch_rt = int(best.get("duration_mins") or 0)
+                if tmdb_rt >= 65 and arch_rt > 0:
+                    if arch_rt < int(tmdb_rt * 0.72) or arch_rt > int(tmdb_rt * 1.45):
+                        continue
+                if verify_stream_url_playable(best["stream_url"]):
+                    return best["stream_url"], arch_rt, None
 
-    if not unique_entries:
-        print("  ✓ Nema zaostalih ugašenih zapisa za povrat.", flush=True)
-        return 0
+    return "", 0, None
 
-    print(f"  Provjeravam {len(unique_entries)} trenutno ugašenih zapisa iz audit loga (20 niti)...", flush=True)
-    restored = [0]
 
-    def check_and_restore(entry):
-        rid = entry["catalog_row_id"]
-        aid = str(entry.get("archive_id") or "")
-        mid = int(entry.get("tmdb_id") or 0)
-        title = str(entry.get("title") or "")
+def repair_missing_stream_urls(deadline_ts):
+    """Korak 1: Za sve aktivne zapise bez stream_url (213 kom.) pokušava pronaći Archive.org video link,
+    a ako ne postoji nigdje na Archive.org-u, postavlja is_valid = false."""
+    print("1/5 Provjera i oporavak aktivnih zapisa bez stream_url na Archive.org...", flush=True)
+    missing_rows = fetch_paged_rows(
+        "id,archive_id,tmdb_id,title,media_type,genres,release_year,tmdb_runtime,original_language,episodes",
+        "is_valid=eq.true&or=(stream_url.is.null,stream_url.eq.,stream_url.not.like.http*)",
+        page_size=500,
+    )
+    if not missing_rows:
+        print("  ✓ Nema aktivnih zapisa bez stream_url.", flush=True)
+        return 0, 0
 
-        if "los-abrazos-rotos-2009" in aid.lower():
-            almo_det = get_tmdb_movie_details(21028)
-            patch_almo = {
-                "is_valid": True,
-                "tmdb_id": 21028,
-                "title": (almo_det or {}).get("hr_title") or "Slomljeni zagrljaji",
-                "release_year": 2009,
-                "original_language": "es",
-                "production_countries": ["ES"],
-                "genres": ["Drama", "Romantični", "Triler i misterija"],
-            }
-            if (almo_det or {}).get("overview_hr"):
-                patch_almo["description_hr"] = almo_det["overview_hr"]
-            supabase_patch_row("catalog_items", rid, patch_almo)
-            with mem_lock:
-                restored[0] += 1
-            print(f"  ↺ [ALMODÓVAR ISPRAVAK + POVRAT] Slomljeni zagrljaji (2009) [{aid}]", flush=True)
+    print(f"  Pronađeno {len(missing_rows)} aktivnih zapisa bez stream_url — pretražujem Archive.org...", flush=True)
+    repaired = [0]
+    disabled = [0]
+
+    def process_missing(row):
+        if time.monotonic() > deadline_ts:
             return
+        # Ako je serija i već ima epizode s URL-om, samo popuni stream_url iz prve epizode
+        eps = row.get("episodes") or []
+        if row.get("media_type") == "series" and isinstance(eps, list) and eps:
+            first_u = next((str(e.get("url") or "").strip() for e in eps if isinstance(e, dict) and str(e.get("url") or "").startswith("http")), "")
+            if first_u and verify_stream_url_playable(first_u):
+                supabase_patch_row("catalog_items", row["id"], {"stream_url": first_u})
+                with mem_lock:
+                    repaired[0] += 1
+                print(f"  ✓ [POPUNJEN STREAM IZ EPIZODA] {row.get('title')} [{row.get('archive_id')}]", flush=True)
+                return
 
-        should_restore = is_protected_author_item(aid)
-        if not should_restore and mid > 0:
-            det = get_tmdb_movie_details(mid)
-            if det and is_allowed_mainstream_production(det):
-                should_restore = True
-
-        if should_restore:
-            supabase_patch_row("catalog_items", rid, {"is_valid": True})
+        mid = int(row.get("tmdb_id") or 0)
+        tmdb_det = get_tmdb_movie_details(mid) if (mid > 0 and row.get("media_type") == "movie") else None
+        found_url, found_rt, found_eps = search_archive_stream_for_row(row, tmdb_det=tmdb_det)
+        if found_url:
+            patch = {"stream_url": found_url}
+            if found_rt > 0:
+                patch["archive_runtime"] = found_rt
+            if found_eps:
+                patch["episodes"] = found_eps
+            supabase_patch_row("catalog_items", row["id"], patch)
             with mem_lock:
-                restored[0] += 1
-            print(f"  ↺ [AUDIT ROLLBACK VRAĆEN] {title} [{aid}]", flush=True)
+                repaired[0] += 1
+            print(f"  ✓ [STREAM PRONAĐEN] {row.get('title')} ({row.get('release_year') or '?'}) -> {found_url}", flush=True)
+        else:
+            supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+            with mem_lock:
+                disabled[0] += 1
+            print(f"  ✕ [NEMA VIDEA -> FALSE] {row.get('title')} [{row.get('archive_id')}]", flush=True)
 
-    pool = ThreadPoolExecutor(max_workers=20)
+    pool = ThreadPoolExecutor(max_workers=12)
     try:
-        for start_i in range(0, len(unique_entries), 50):
-            chunk = unique_entries[start_i:start_i + 50]
-            futs = [pool.submit(check_and_restore, e) for e in chunk]
+        for start_i in range(0, len(missing_rows), 24):
+            if time.monotonic() > deadline_ts:
+                break
+            chunk = missing_rows[start_i:start_i + 24]
+            futs = [pool.submit(process_missing, r) for r in chunk]
             try:
-                for fut in as_completed(futs, timeout=30):
+                for fut in as_completed(futs, timeout=45):
                     try:
                         fut.result(timeout=1)
                     except Exception:
@@ -257,83 +339,448 @@ def recover_falsely_deactivated_from_audit():
         pool.shutdown(wait=False, cancel_futures=True)
 
     flush_audit_log(force=True)
-    print(f"  ✓ Vraćeno {restored[0]} autorskih/dječjih/EU filmova iz audit loga.", flush=True)
-    return restored[0]
+    print(f"  ✓ Oporavljeno linkova: {repaired[0]} | Ugašeno bez videa: {disabled[0]}.", flush=True)
+    return repaired[0], disabled[0]
 
 
-def run_harmonize_legacy_catalog():
-    start_ts = time.monotonic()
-    deadline_ts = start_ts + MAX_DURATION_SECONDS
-    print("=== [HARMONIZE LEGACY CATALOG v3] Dovođenje svih starih zapisa pod špag (brza paralelna obrada) ===", flush=True)
-
-    recover_falsely_deactivated_from_audit()
-
-    all_active = fetch_all_active_rows()
-    movies = [r for r in all_active if r.get("media_type") == "movie"]
-    series = [r for r in all_active if r.get("media_type") == "series"]
-    concerts = [r for r in all_active if r.get("media_type") == "concert"]
-
-    print(
-        f"  Učitano aktivnih zapisa: {len(all_active)} "
-        f"(Filmovi: {len(movies)}, Serije: {len(series)}, Koncerti: {len(concerts)})",
-        flush=True,
+def fix_ghosted_series_and_enrich_tv(deadline_ts):
+    """Korak 2: Ispravlja ghostane serije s filmskim žanrovima (Seinfeld, Dr. House, Moderna obitelj...)
+    i dopunjuje original_language + production_countries za sve serije."""
+    print("2/5 Usklađivanje žanrova i TMDB metapodataka (jezik/država) za sve serije...", flush=True)
+    series_rows = fetch_paged_rows(
+        "id,archive_id,tmdb_id,title,genres,release_year,description_hr,original_language,production_countries",
+        "media_type=eq.series&is_valid=eq.true",
+        page_size=1000,
     )
+    fixed_genres = [0]
+    enriched_tv = [0]
 
-    # 1. Zaštita i provjera svih aktivnih serija (uklj. Silo)
-    series_fixed = 0
-    for sr in series:
-        eps = sr.get("episodes") or []
-        if not isinstance(eps, list) or len(eps) == 0:
-            supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
-            series_fixed += 1
-            print(f"  ✕ Ugašena prazna serija bez epizoda: {sr.get('title')} ({sr.get('archive_id')})", flush=True)
-            continue
-
-        dedup_eps = {}
-        for ep in eps:
-            if not isinstance(ep, dict):
-                continue
-            s = int(ep.get("season") or 1)
-            e = int(ep.get("episode") or 0)
-            u = str(ep.get("url") or "").strip()
-            if s >= 1 and e >= 1 and u.startswith("http"):
-                key = (s, e)
-                prev = dedup_eps.get(key)
-                if prev is None or (u.lower().endswith(".mp4") and not str(prev.get("url") or "").lower().endswith(".mp4")):
-                    dedup_eps[key] = ep
-
-        clean_eps = [dedup_eps[k] for k in sorted(dedup_eps.keys())]
-        if clean_eps and len(clean_eps) != len(eps):
-            supabase_patch_row(
-                "catalog_items",
-                sr["id"],
-                {"episodes": clean_eps, "stream_url": clean_eps[0]["url"]},
-            )
-            series_fixed += 1
-            print(f"  ↻ Uredno posložene epizode serije: {sr.get('title')} ({len(eps)} -> {len(clean_eps)} ep.)", flush=True)
-
-    # 2. Filmovi koji imaju tmdb_id > 0 i nedostaje im original_language / production_countries ili imaju stare atribute
-    target_movies = [
-        m for m in movies
-        if int(m.get("tmdb_id") or 0) > 0
-        and (
-            not str(m.get("original_language") or "").strip()
-            or not (m.get("production_countries") or [])
-            or float(m.get("rating") or 0.0) >= 9.5
-            or is_text_untranslated_to_croatian(m.get("description_hr") or "")
+    def process_series(sr):
+        if time.monotonic() > deadline_ts:
+            return
+        mid = int(sr.get("tmdb_id") or 0)
+        old_g = list(sr.get("genres") or [])
+        has_valid_series_g = bool(set(old_g) & RECOGNIZED_SERIES_GENRES)
+        needs_meta = (
+            not str(sr.get("original_language") or "").strip()
+            or not (sr.get("production_countries") or [])
+            or is_text_untranslated_to_croatian(sr.get("description_hr") or "")
         )
-    ]
+        if has_valid_series_g and not needs_meta:
+            return
 
-    print(
-        f"  Pronađeno {len(target_movies)} aktivnih filmova sa starim/nepotpunim metapodacima za usklađivanje...",
-        flush=True,
+        tv_det = None
+        if mid > 0:
+            tv_det = safe_get(
+                f"{TMDB_BASE}/tv/{mid}",
+                {"api_key": TMDB_API_KEY, "language": "hr-HR"},
+                timeout=5,
+            )
+
+        patch = {}
+        if tv_det:
+            orig_lang = str(tv_det.get("original_language") or "").lower().strip()
+            countries = sorted({str(c).upper().strip() for c in (tv_det.get("origin_country") or []) if c})
+            if orig_lang and str(sr.get("original_language") or "").lower() != orig_lang:
+                patch["original_language"] = orig_lang
+            if countries and sorted(str(c).upper() for c in (sr.get("production_countries") or [])) != countries:
+                patch["production_countries"] = countries
+
+            g_ids = [g.get("id") for g in (tv_det.get("genres") or []) if g.get("id")]
+            orig_name = tv_det.get("original_name") or sr.get("title") or ""
+            hr_name = tv_det.get("name") or sr.get("title") or ""
+            is_exyu = "Ex-Yu serije" in old_g or orig_lang in {"hr", "sr", "bs", "sl", "mk", "sh"}
+            new_g = ["Ex-Yu serije"] if is_exyu else determine_tv_primary_genres(g_ids, orig_name, hr_name)
+            if not has_valid_series_g or new_g != old_g:
+                patch["genres"] = new_g
+
+            old_desc = str(sr.get("description_hr") or "").strip()
+            if not old_desc or is_text_untranslated_to_croatian(old_desc):
+                ov_hr = ensure_croatian_overview(tv_det.get("overview") or "", tmdb_id=mid)
+                if ov_hr and ov_hr != old_desc:
+                    patch["description_hr"] = ov_hr
+        elif not has_valid_series_g:
+            is_exyu = "Ex-Yu serije" in old_g or "ex-yu" in " ".join(old_g).lower()
+            patch["genres"] = map_movie_genre_to_series_genre(old_g, is_exyu=is_exyu)
+
+        if patch:
+            supabase_patch_row("catalog_items", sr["id"], patch)
+            with mem_lock:
+                if "genres" in patch and not has_valid_series_g:
+                    fixed_genres[0] += 1
+                    print(f"  📺 [GHOSTANA SERIJA POPRAVLJENA] {sr.get('title')} {old_g} -> {patch['genres']}", flush=True)
+                else:
+                    enriched_tv[0] += 1
+
+    pool = ThreadPoolExecutor(max_workers=20)
+    try:
+        for start_i in range(0, len(series_rows), 80):
+            if time.monotonic() > deadline_ts:
+                break
+            chunk = series_rows[start_i:start_i + 80]
+            futs = [pool.submit(process_series, s) for s in chunk]
+            try:
+                for fut in as_completed(futs, timeout=40):
+                    try:
+                        fut.result(timeout=1)
+                    except Exception:
+                        pass
+            except Exception:
+                for f in futs:
+                    if not f.done():
+                        f.cancel()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    flush_audit_log(force=True)
+    print(f"  ✓ Popravljeno ghostanih serija: {fixed_genres[0]} | Dopunjeno metapodataka serija: {enriched_tv[0]}.", flush=True)
+
+
+def promote_missing_author_and_franchise_movies(deadline_ts):
+    """Korak 3: Promovira sve autorske (321) i franšizne (8) filmove koji rade u svojim kolekcijama,
+    a još nisu aktivni u glavnom catalog_items katalogu."""
+    print("3/5 Promocija autorskih i franšiznih filmova u glavni katalog...", flush=True)
+    active_movies = fetch_paged_rows("tmdb_id,stream_url", "media_type=eq.movie&is_valid=eq.true", page_size=1000)
+    active_tmdbs = {int(r["tmdb_id"]) for r in active_movies if int(r.get("tmdb_id") or 0) > 0}
+    active_urls = {str(r["stream_url"]).strip() for r in active_movies if r.get("stream_url")}
+
+    # 1) Franšizni filmovi
+    try:
+        r_fm = requests.get(
+            f"{SUPABASE_URL}/rest/v1/franchise_movies?select=tmdb_id,title,release_year,stream_url,poster_url,backdrop_url,description_hr,rating&order=id.asc&limit=2000",
+            headers=SB_HEADERS,
+            timeout=(5, 20),
+        )
+        fm_rows = r_fm.json() if r_fm.status_code == 200 else []
+    except Exception:
+        fm_rows = []
+
+    promoted_fm = 0
+    for fm in fm_rows:
+        if time.monotonic() > deadline_ts:
+            break
+        mid = int(fm.get("tmdb_id") or 0)
+        s_url = str(fm.get("stream_url") or "").strip()
+        if mid <= 0 or mid in active_tmdbs or not s_url.startswith("http"):
+            continue
+        det = get_tmdb_movie_details(mid)
+        if not det or not verify_stream_url_playable(s_url):
+            continue
+        rel_y = extract_year_from_text(det.get("release_date") or "") or int(fm.get("release_year") or 0)
+        orig_lang = str(det.get("original_language") or "").lower().strip()
+        countries = sorted({str(c).upper().strip() for c in (det.get("countries") or []) if c})
+        genres = determine_primary_genres(
+            det["genre_ids"], det["companies"], det["orig_title"], det["hr_title"], det["overview_hr"],
+            None, orig_lang=orig_lang, countries=countries, rel_year=rel_y,
+            vote_average=float(det.get("vote_average") or 0.0), has_backdrop=bool(det.get("backdrop_path")),
+        )[:3]
+        ident_part = s_url.split("/download/", 1)[1].split("/", 1)[0] if "/download/" in s_url else f"franchise-tmdb-{mid}"
+        save_aid = f"{ident_part},tmdb-{mid}"
+        supabase_upsert(
+            "catalog_items",
+            [{
+                "archive_id": save_aid,
+                "tmdb_id": mid,
+                "title": det["hr_title"],
+                "media_type": "movie",
+                "genres": genres,
+                "release_year": rel_y,
+                "rating": sanitize_tmdb_rating(det),
+                "popularity_score": compute_hollywood_popularity_score(det, rel_y, 75),
+                "description_hr": det["overview_hr"],
+                "poster_url": f"{TMDB_IMG_POSTER}{det['poster_path']}" if det.get("poster_path") else (fm.get("poster_url") or ""),
+                "backdrop_url": f"{TMDB_IMG_BACKDROP}{det['backdrop_path']}" if det.get("backdrop_path") else (fm.get("backdrop_url") or ""),
+                "stream_url": s_url,
+                "is_featured": float(det.get("vote_average") or 0.0) >= 7.8,
+                "is_valid": True,
+                "tmdb_runtime": int(det.get("runtime") or 0),
+                "archive_runtime": 0,
+                "original_language": orig_lang,
+                "production_countries": countries,
+            }],
+            "archive_id",
+        )
+        active_tmdbs.add(mid)
+        active_urls.add(s_url)
+        promoted_fm += 1
+        print(f"  + [FRANŠIZA -> KATALOG] {det['hr_title']} ({rel_y})", flush=True)
+
+    # 2) Autorski filmovi
+    try:
+        r_am = requests.get(
+            f"{SUPABASE_URL}/rest/v1/author_movies?select=id,title,release_year,stream_url,poster_url,description_hr&order=id.asc&limit=3000",
+            headers=SB_HEADERS,
+            timeout=(5, 20),
+        )
+        am_rows = r_am.json() if r_am.status_code == 200 else []
+    except Exception:
+        am_rows = []
+
+    missing_am = [
+        am for am in am_rows
+        if str(am.get("stream_url") or "").startswith("http")
+        and str(am.get("stream_url") or "").strip() not in active_urls
+    ]
+    promoted_am = [0]
+
+    def promote_one_author_movie(am):
+        if time.monotonic() > deadline_ts:
+            return
+        s_url = str(am.get("stream_url") or "").strip()
+        raw_t = str(am.get("title") or "").strip()
+        yr = int(am.get("release_year") or 0)
+        clean_t, parsed_y = clean_filename_to_title(raw_t)
+        target_y = yr or parsed_y
+        if not clean_t or len(clean_t) < 2:
+            return
+
+        params = {"api_key": TMDB_API_KEY, "query": clean_t, "language": "hr-HR", "include_adult": "false"}
+        if target_y > 0:
+            params["year"] = target_y
+        res = safe_get(f"{TMDB_BASE}/search/movie", params=params, timeout=5)
+        hits = (res or {}).get("results") or []
+        if not hits and target_y > 0:
+            params.pop("year", None)
+            res = safe_get(f"{TMDB_BASE}/search/movie", params=params, timeout=5)
+            hits = (res or {}).get("results") or []
+        if not hits:
+            return
+
+        mid = int(hits[0].get("id") or 0)
+        if mid <= 0:
+            return
+        with mem_lock:
+            if mid in active_tmdbs or s_url in active_urls:
+                return
+        det = get_tmdb_movie_details(mid)
+        if not det or not verify_stream_url_playable(s_url):
+            return
+
+        rel_y = extract_year_from_text(det.get("release_date") or "") or target_y
+        orig_lang = str(det.get("original_language") or "").lower().strip()
+        countries = sorted({str(c).upper().strip() for c in (det.get("countries") or []) if c})
+        genres = determine_primary_genres(
+            det["genre_ids"], det["companies"], det["orig_title"], det["hr_title"], det["overview_hr"],
+            None, orig_lang=orig_lang, countries=countries, rel_year=rel_y,
+            vote_average=float(det.get("vote_average") or 0.0), has_backdrop=bool(det.get("backdrop_path")),
+        )[:3]
+        ident_part = s_url.split("/download/", 1)[1].split("/", 1)[0] if "/download/" in s_url else f"author-tmdb-{mid}"
+        save_aid = f"{ident_part},tmdb-{mid}"
+        with mem_lock:
+            if mid in active_tmdbs or s_url in active_urls:
+                return
+            active_tmdbs.add(mid)
+            active_urls.add(s_url)
+
+        supabase_upsert(
+            "catalog_items",
+            [{
+                "archive_id": save_aid,
+                "tmdb_id": mid,
+                "title": det["hr_title"],
+                "media_type": "movie",
+                "genres": genres,
+                "release_year": rel_y,
+                "rating": sanitize_tmdb_rating(det),
+                "popularity_score": max(2000.0, compute_hollywood_popularity_score(det, rel_y, 75)),
+                "description_hr": det["overview_hr"],
+                "poster_url": f"{TMDB_IMG_POSTER}{det['poster_path']}" if det.get("poster_path") else (am.get("poster_url") or ""),
+                "backdrop_url": f"{TMDB_IMG_BACKDROP}{det['backdrop_path']}" if det.get("backdrop_path") else "",
+                "stream_url": s_url,
+                "is_featured": float(det.get("vote_average") or 0.0) >= 8.0,
+                "is_valid": True,
+                "tmdb_runtime": int(det.get("runtime") or 0),
+                "archive_runtime": 0,
+                "original_language": orig_lang,
+                "production_countries": countries,
+            }],
+            "archive_id",
+        )
+        with mem_lock:
+            promoted_am[0] += 1
+        print(f"  + [AUTOR -> KATALOG] {det['hr_title']} ({rel_y})", flush=True)
+
+    pool = ThreadPoolExecutor(max_workers=14)
+    try:
+        for start_i in range(0, len(missing_am), 35):
+            if time.monotonic() > deadline_ts:
+                break
+            chunk = missing_am[start_i:start_i + 35]
+            futs = [pool.submit(promote_one_author_movie, am) for am in chunk]
+            try:
+                for fut in as_completed(futs, timeout=40):
+                    try:
+                        fut.result(timeout=1)
+                    except Exception:
+                        pass
+            except Exception:
+                for f in futs:
+                    if not f.done():
+                        f.cancel()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    flush_audit_log(force=True)
+    print(f"  ✓ Promovirano u glavni katalog: {promoted_am[0]} autorskih + {promoted_fm} franšiznih filmova.", flush=True)
+
+
+def match_zero_tmdb_movies(deadline_ts):
+    """Korak 4: Pokušava upariti aktivne filmove s tmdb_id=0 (izvan kratkih crtića i 18+) s TMDB-om."""
+    print("4/5 Uparivanje starih filmova bez tmdb_id (tmdb_id=0) s TMDB-om...", flush=True)
+    zero_rows = fetch_paged_rows(
+        "id,archive_id,tmdb_id,title,genres,release_year,description_hr,poster_url,stream_url,archive_runtime",
+        "media_type=eq.movie&is_valid=eq.true&or=(tmdb_id.is.null,tmdb_id.lte.0)",
+        page_size=1000,
+    )
+    candidates = []
+    for r in zero_rows:
+        g_low = {str(g).lower() for g in (r.get("genres") or [])}
+        if g_low & {"klasični crtići", "disney kratki crtići", "18+ soft", "18+ hard", "18+"}:
+            continue
+        candidates.append(r)
+
+    if not candidates:
+        print("  ✓ Nema neuparenih filmova izvan kratkih crtića i 18+.", flush=True)
+        return
+
+    print(f"  Provjeravam {len(candidates)} filmova bez tmdb_id na TMDB-u...", flush=True)
+    matched = [0]
+
+    def try_match_zero(row):
+        if time.monotonic() > deadline_ts:
+            return
+        raw_t = str(row.get("title") or "").strip()
+        yr = int(row.get("release_year") or 0)
+        clean_t, parsed_y = clean_filename_to_title(raw_t)
+        target_y = yr or parsed_y
+        if not clean_t or len(clean_t) < 2:
+            return
+
+        params = {"api_key": TMDB_API_KEY, "query": clean_t, "language": "hr-HR", "include_adult": "false"}
+        if target_y > 0:
+            params["year"] = target_y
+        res = safe_get(f"{TMDB_BASE}/search/movie", params=params, timeout=5)
+        hits = (res or {}).get("results") or []
+        if not hits:
+            return
+
+        best_hit = hits[0]
+        hit_y = extract_year_from_text(best_hit.get("release_date") or "")
+        if target_y > 0 and hit_y > 0 and abs(target_y - hit_y) > 1:
+            return
+
+        norm_q = normalize_for_exact_title_compare(clean_t)
+        norm_h1 = normalize_for_exact_title_compare(best_hit.get("title") or "")
+        norm_h2 = normalize_for_exact_title_compare(best_hit.get("original_title") or "")
+        if norm_q and norm_q not in (norm_h1, norm_h2):
+            return
+
+        mid = int(best_hit.get("id") or 0)
+        if mid <= 0:
+            return
+        det = get_tmdb_movie_details(mid)
+        if not det:
+            return
+
+        orig_lang = str(det.get("original_language") or "").lower().strip()
+        countries = sorted({str(c).upper().strip() for c in (det.get("countries") or []) if c})
+        rel_y = extract_year_from_text(det.get("release_date") or "") or target_y
+        genres = determine_primary_genres(
+            det["genre_ids"], det["companies"], det["orig_title"], det["hr_title"], det["overview_hr"],
+            None, orig_lang=orig_lang, countries=countries, rel_year=rel_y,
+            vote_average=float(det.get("vote_average") or 0.0), has_backdrop=bool(det.get("backdrop_path")),
+        )[:3]
+        patch = {
+            "tmdb_id": mid,
+            "title": det["hr_title"],
+            "release_year": rel_y,
+            "genres": genres,
+            "rating": sanitize_tmdb_rating(det),
+            "popularity_score": compute_hollywood_popularity_score(det, rel_y, 65),
+            "original_language": orig_lang,
+            "production_countries": countries,
+        }
+        if det.get("overview_hr"):
+            patch["description_hr"] = det["overview_hr"]
+        if det.get("poster_path"):
+            patch["poster_url"] = f"{TMDB_IMG_POSTER}{det['poster_path']}"
+        if det.get("backdrop_path"):
+            patch["backdrop_url"] = f"{TMDB_IMG_BACKDROP}{det['backdrop_path']}"
+
+        supabase_patch_row("catalog_items", row["id"], patch)
+        with mem_lock:
+            matched[0] += 1
+        print(f"  🔗 [TMDB UPAREN] {raw_t} -> {det['hr_title']} (tmdb={mid}, {rel_y})", flush=True)
+
+    pool = ThreadPoolExecutor(max_workers=16)
+    try:
+        for start_i in range(0, len(candidates), 40):
+            if time.monotonic() > deadline_ts:
+                break
+            chunk = candidates[start_i:start_i + 40]
+            futs = [pool.submit(try_match_zero, r) for r in chunk]
+            try:
+                for fut in as_completed(futs, timeout=40):
+                    try:
+                        fut.result(timeout=1)
+                    except Exception:
+                        pass
+            except Exception:
+                for f in futs:
+                    if not f.done():
+                        f.cancel()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    flush_audit_log(force=True)
+    print(f"  ✓ Novo upareno s TMDB-om: {matched[0]} filmova.", flush=True)
+
+
+def harmonize_all_incomplete_movies(deadline_ts):
+    """Korak 5: Usklađuje SVE preostale filmove s tmdb_id > 0 kojima nedostaje jezik, država,
+    priznati žanr ili Vremeplov tag (bez 8.000 limita)."""
+    print("5/5 Usklađivanje preostalih filmova (jezik, država, žanrovi, Vremeplov)...", flush=True)
+    cols = (
+        "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,"
+        "popularity_score,description_hr,stream_url,is_valid,archive_runtime,"
+        "original_language,production_countries"
+    )
+    # Dohvati ciljano sve filmove s tmdb_id > 0 kojima nedostaje original_language ili production_countries
+    incomplete_meta = fetch_paged_rows(
+        cols,
+        "media_type=eq.movie&is_valid=eq.true&tmdb_id=gt.0&or=(original_language.is.null,original_language.eq.,production_countries.is.null,production_countries.eq.%7B%7D)",
+        page_size=1000,
+    )
+    # Dohvati i sve filmove koji već imaju jezik/državu, ali imaju ghostani žanr ili fali Vremeplov (<1970)
+    all_with_meta = fetch_paged_rows(
+        cols,
+        "media_type=eq.movie&is_valid=eq.true&tmdb_id=gt.0&original_language=not.is.null&original_language=neq.",
+        page_size=1000,
     )
 
-    stats = {
-        "enriched": 0,
-        "blocked_non_mainstream": 0,
-        "protected_kept": 0,
-    }
+    seen_ids = set()
+    target_movies = []
+    for m in incomplete_meta:
+        if m["id"] not in seen_ids:
+            seen_ids.add(m["id"])
+            target_movies.append(m)
+
+    for m in all_with_meta:
+        if m["id"] in seen_ids:
+            continue
+        gs = set(m.get("genres") or [])
+        yr = int(m.get("release_year") or 0)
+        has_recognized = bool(gs & RECOGNIZED_MOVIE_GENRES)
+        needs_vremeplov = (1890 <= yr <= 1969) and ("Vremeplov" not in gs) and not (
+            gs & {"Klasični crtići", "Disney kratki crtići", "Disney i Pixar klasici", "Animirani filmovi", "Ex-Yu crtići", "18+ Soft", "18+ Hard", "18+"}
+        )
+        if not has_recognized or needs_vremeplov:
+            seen_ids.add(m["id"])
+            target_movies.append(m)
+
+    print(f"  Ukupno za obradu u ovom prolazu: {len(target_movies)} filmova.", flush=True)
+
+    stats = {"enriched": 0, "blocked_non_mainstream": 0, "protected_kept": 0}
 
     def harmonize_movie(row):
         if time.monotonic() > deadline_ts:
@@ -410,6 +857,14 @@ def run_harmonize_legacy_catalog():
                 vote_average=float(details.get("vote_average") or 0.0),
                 has_backdrop=bool(details.get("backdrop_path")),
             )[:3]
+            if not computed_genres or computed_genres == ["Koncerti"]:
+                computed_genres = ["Drama"]
+            if 1890 <= rel_year <= 1969 and "Vremeplov" not in computed_genres and not (
+                set(computed_genres) & {"Animirani klasici", "Disney i Pixar klasici", "Animirani filmovi", "Ex-Yu crtići"}
+            ):
+                dec = resolve_vremeplov_decade(rel_year)
+                computed_genres = ["Vremeplov", dec] + [g for g in computed_genres if g not in {"Vremeplov", dec}][:1]
+
             if computed_genres and computed_genres != old_genres:
                 patch["genres"] = computed_genres
         else:
@@ -425,7 +880,7 @@ def run_harmonize_legacy_catalog():
     try:
         for start_i in range(0, len(target_movies), 80):
             if time.monotonic() > deadline_ts:
-                print("  ⏱ Dostignut vremenski limit harmonizacije — uredno spremam i završavam...", flush=True)
+                print("  ⏱ Dostignut vremenski limit — uredno spremam i završavam...", flush=True)
                 break
             chunk = target_movies[start_i:start_i + 80]
             futs = [pool.submit(harmonize_movie, r) for r in chunk]
@@ -450,14 +905,62 @@ def run_harmonize_legacy_catalog():
         pool.shutdown(wait=False, cancel_futures=True)
 
     flush_audit_log(force=True)
-    elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [HARMONIZE LEGACY CATALOG v3] Završeno za {elapsed:.1f} min! "
-        f"Serije uređene: {series_fixed} | Filmovi usklađeni: {stats['enriched']} | "
-        f"Zaštićene kategorije očuvane: {stats['protected_kept']} | "
-        f"Stari ne-mainstream blokirani: {stats['blocked_non_mainstream']}. ===",
+        f"  ✓ Filmovi usklađeni: {stats['enriched']} | Zaštićeni očuvani: {stats['protected_kept']} | "
+        f"Ne-mainstream blokirani: {stats['blocked_non_mainstream']}.",
         flush=True,
     )
+
+
+def run_harmonize_legacy_catalog():
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_DURATION_SECONDS
+    print("=== [HARMONIZE LEGACY CATALOG v4] Potpuna harmonizacija cijelog kataloga (filmovi, serije, streamovi, autori) ===", flush=True)
+
+    # Poseban popravak: Song Of The South (4K) iz koncerata u Disney filmove (tmdb_id=12312)
+    try:
+        r_sots = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,media_type,tmdb_id&archive_id=eq.Songofthesouth4K",
+            headers=SB_HEADERS,
+            timeout=(5, 15),
+        )
+        if r_sots.status_code == 200:
+            for item in (r_sots.json() or []):
+                if item.get("media_type") != "movie" or int(item.get("tmdb_id") or 0) != 12312:
+                    det_sots = get_tmdb_movie_details(12312)
+                    supabase_patch_row(
+                        "catalog_items",
+                        item["id"],
+                        {
+                            "media_type": "movie",
+                            "tmdb_id": 12312,
+                            "title": (det_sots or {}).get("hr_title") or "Pjesma s juga",
+                            "release_year": 1946,
+                            "genres": ["Animirani klasici", "Disney i Pixar klasici"],
+                            "original_language": "en",
+                            "production_countries": ["US"],
+                            "description_hr": (det_sots or {}).get("overview_hr") or "",
+                            "poster_url": f"{TMDB_IMG_POSTER}{det_sots['poster_path']}" if (det_sots or {}).get("poster_path") else "",
+                            "is_valid": True,
+                        },
+                    )
+                    print("  ↺ [ISPRAVAK] Song Of The South (4K) premješten iz koncerata u Disney filmove.", flush=True)
+    except Exception:
+        pass
+
+    repair_missing_stream_urls(deadline_ts)
+    if time.monotonic() < deadline_ts:
+        fix_ghosted_series_and_enrich_tv(deadline_ts)
+    if time.monotonic() < deadline_ts:
+        promote_missing_author_and_franchise_movies(deadline_ts)
+    if time.monotonic() < deadline_ts:
+        match_zero_tmdb_movies(deadline_ts)
+    if time.monotonic() < deadline_ts:
+        harmonize_all_incomplete_movies(deadline_ts)
+
+    flush_audit_log(force=True)
+    elapsed = (time.monotonic() - start_ts) / 60.0
+    print(f"=== [HARMONIZE LEGACY CATALOG v4] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
