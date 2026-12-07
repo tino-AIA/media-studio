@@ -742,7 +742,7 @@ def harmonize_all_incomplete_movies(deadline_ts):
     print("5/5 Usklađivanje preostalih filmova (jezik, država, žanrovi, Vremeplov)...", flush=True)
     cols = (
         "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,"
-        "popularity_score,description_hr,stream_url,is_valid,archive_runtime,"
+        "popularity_score,description_hr,poster_url,backdrop_url,stream_url,is_valid,archive_runtime,"
         "original_language,production_countries"
     )
     # Dohvati ciljano sve filmove s tmdb_id > 0 kojima nedostaje original_language ili production_countries
@@ -838,6 +838,13 @@ def harmonize_all_incomplete_movies(deadline_ts):
             new_pop = max(new_pop, 1800.0 + (float(details.get("vote_average") or 0.0) * 150.0))
         if abs(new_pop - float(row.get("popularity_score") or 0.0)) >= 50.0:
             patch["popularity_score"] = round(new_pop, 2)
+
+        old_poster = str(row.get("poster_url") or "").strip()
+        if details.get("poster_path") and (not old_poster or "archive.org/services/img/" in old_poster):
+            patch["poster_url"] = f"{TMDB_IMG_POSTER}{details['poster_path']}"
+        old_backdrop = str(row.get("backdrop_url") or "").strip()
+        if details.get("backdrop_path") and not old_backdrop:
+            patch["backdrop_url"] = f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}"
 
         old_desc = str(row.get("description_hr") or "").strip()
         if hr_overview and (not old_desc or is_text_untranslated_to_croatian(old_desc)) and not is_text_untranslated_to_croatian(hr_overview):
