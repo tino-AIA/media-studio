@@ -42,6 +42,7 @@ from sync_common import (
     MAINSTREAM_PRODUCTION_COUNTRIES,
     MAINSTREAM_PRODUCTION_LANGS,
     PRO_WRESTLING_AND_PPV_RE,
+    TALK_SHOW_OR_GAME_SHOW_RE,
     RELEASE_TAG_PATTERN,
     SPAM_OR_FAKE_KEYWORDS,
     TMDB_API_KEY,
@@ -292,8 +293,13 @@ _TV_QUERY_STOPWORDS = {"the", "a", "an", "of", "and", "in", "on", "to", "for", "
 
 
 def is_allowed_tv_series_production(tv_obj):
-    """Dopušta Hollywood (US/CA/AU/NZ), glavnu EU produkciju (UK/IT/DE/ES/FR), Ex-Yu i velike svjetske hitove."""
+    """Dopušta Hollywood (US/CA/AU/NZ), glavnu EU produkciju (UK/IT/DE/ES/FR), Ex-Yu i velike svjetske hitove (bez talk-showova i kvizova)."""
     if not tv_obj:
+        return False
+    if TALK_SHOW_OR_GAME_SHOW_RE.search(f"{tv_obj.get('original_name') or ''} {tv_obj.get('name') or ''}"):
+        return False
+    t_type = str(tv_obj.get("type") or "").strip().lower()
+    if t_type in {"talk show", "news"}:
         return False
     orig_lang = str(tv_obj.get("original_language") or "").lower().strip()
     origin_countries = {str(c).upper().strip() for c in (tv_obj.get("origin_country") or []) if c}
