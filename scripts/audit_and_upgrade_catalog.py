@@ -43,6 +43,7 @@ requests.api.request = _enforced_api_request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
+from sync_authors import AUTHORS as _CURATED_AUTHORS
 from sync_common import (
     EX_YU_ISO_639_2,
     EX_YU_LANGUAGES,
@@ -325,12 +326,16 @@ def audit_and_upgrade_catalog():
         r"(?i)(?:dublado|doblado|latino|castellano|espanol|español|conejo|pelicula|truefrench|vostfr|lektor|ozvuchka|дубляж|german|deutsch|italiano|french|spanish|portuguese|russian)"
     )
 
+    _author_base_ids = {aid.strip().lower() for _, aid in _CURATED_AUTHORS if aid}
+
     def is_author_collection_row(r):
         aid_low = str(r.get("archive_id") or "").lower()
+        base_id = aid_low.split(",tmdb-")[0].split(",mp4")[0].strip()
         return (
             "filmography" in aid_low
-            or "andy-warhol-complete-films" in aid_low
-            or aid_low.split(",")[0] in {
+            or "complete-films" in aid_low
+            or base_id in _author_base_ids
+            or base_id in {
                 "dune-david-lynch-1984",
                 "dune-1984-alternative-edition-redux-fanedit-mkv-flac-subs",
                 "dune-1984-alternative-edition-redux-fanedit",
