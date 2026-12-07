@@ -1,0 +1,297 @@
+import os
+import re
+import socket
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import requests
+import requests.api
+
+socket.setdefaulttimeout(15)
+
+_ORIG_SESSION_REQUEST = requests.Session.request
+_ORIG_API_REQUEST = requests.api.request
+
+
+def _fast_timeout_request(self, method, url, *args, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+    kwargs["timeout"] = (3, 6)
+    return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+
+
+def _fast_api_request(method, url, **kwargs):
+    if "supabase.co" in str(url):
+        kwargs["timeout"] = (5, 25)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
+    kwargs["timeout"] = (3, 6)
+    return _ORIG_API_REQUEST(method, url, **kwargs)
+
+
+requests.Session.request = _fast_timeout_request
+requests.api.request = _fast_api_request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from sync_common import (
+    SB_HEADERS,
+    SUPABASE_URL,
+    compute_hollywood_popularity_score,
+    compute_true_quality_score,
+    determine_primary_genres,
+    extract_year_from_text,
+    flush_audit_log,
+    get_tmdb_movie_details,
+    is_allowed_mainstream_production,
+    is_ex_yu_content,
+    is_text_untranslated_to_croatian,
+    sanitize_tmdb_rating,
+    supabase_patch_row,
+)
+
+mem_lock = threading.RLock()
+MAX_DURATION_SECONDS = 35 * 60
+
+PROTECTED_GENRE_SET = {
+    "18+ soft", "18+ hard", "18+",
+    "ex-yu filmovi", "ex-yu crtići",
+    "disney i pixar klasici", "disney kratki crtići",
+    "božićni",
+}
+
+
+def fetch_all_active_rows():
+    rows = []
+    offset = 0
+    page_size = 1000
+    cols = (
+        "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,"
+        "popularity_score,description_hr,stream_url,episodes,is_featured,is_valid,"
+        "tmdb_runtime,archive_runtime,original_language,production_countries"
+    )
+    while True:
+        h = dict(SB_HEADERS)
+        h["Range"] = f"{offset}-{offset + page_size - 1}"
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?select={cols}&is_valid=eq.true&order=id.asc",
+            headers=h,
+            timeout=(5, 25),
+        )
+        if r.status_code not in (200, 206):
+            break
+        batch = r.json() or []
+        if not batch:
+            break
+        rows.extend(batch)
+        if len(batch) < page_size:
+            break
+        offset += page_size
+    return rows
+
+
+def run_harmonize_legacy_catalog():
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + MAX_DURATION_SECONDS
+    print("=== [HARMONIZE LEGACY CATALOG] Dovođenje svih starih aktivnih zapisa pod špag (uz zaštitu 18+/Ex-Yu/Disney/Serija) ===", flush=True)
+
+    all_active = fetch_all_active_rows()
+    movies = [r for r in all_active if r.get("media_type") == "movie"]
+    series = [r for r in all_active if r.get("media_type") == "series"]
+    concerts = [r for r in all_active if r.get("media_type") == "concert"]
+
+    print(
+        f"  Učitano aktivnih zapisa: {len(all_active)} "
+        f"(Filmovi: {len(movies)}, Serije: {len(series)}, Koncerti: {len(concerts)})",
+        flush=True,
+    )
+
+    # 1. Zaštita i provjera svih aktivnih serija (uklj. Silo)
+    series_fixed = 0
+    for sr in series:
+        eps = sr.get("episodes") or []
+        if not isinstance(eps, list) or len(eps) == 0:
+            supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
+            series_fixed += 1
+            print(f"  ✕ Ugašena prazna serija bez epizoda: {sr.get('title')} ({sr.get('archive_id')})", flush=True)
+            continue
+
+        # Sortiraj epizode uredno po sezoni i broju epizode i ukloni duplikate (season, episode)
+        dedup_eps = {}
+        for ep in eps:
+            if not isinstance(ep, dict):
+                continue
+            s = int(ep.get("season") or 1)
+            e = int(ep.get("episode") or 0)
+            u = str(ep.get("url") or "").strip()
+            if s >= 1 and e >= 1 and u.startswith("http"):
+                key = (s, e)
+                prev = dedup_eps.get(key)
+                if prev is None or (u.lower().endswith(".mp4") and not str(prev.get("url") or "").lower().endswith(".mp4")):
+                    dedup_eps[key] = ep
+
+        clean_eps = [dedup_eps[k] for k in sorted(dedup_eps.keys())]
+        if clean_eps and len(clean_eps) != len(eps):
+            supabase_patch_row(
+                "catalog_items",
+                sr["id"],
+                {"episodes": clean_eps, "stream_url": clean_eps[0]["url"]},
+            )
+            series_fixed += 1
+            print(f"  ↻ Uredno posložene epizode serije: {sr.get('title')} ({len(eps)} -> {len(clean_eps)} ep.)", flush=True)
+
+    # 2. Filmovi koji imaju tmdb_id > 0 i nedostaje im original_language / production_countries ili imaju stare atribute
+    target_movies = [
+        m for m in movies
+        if int(m.get("tmdb_id") or 0) > 0
+        and (
+            not str(m.get("original_language") or "").strip()
+            or not (m.get("production_countries") or [])
+            or float(m.get("rating") or 0.0) >= 9.5
+            or is_text_untranslated_to_croatian(m.get("description_hr") or "")
+        )
+    ]
+
+    print(
+        f"  Pronađeno {len(target_movies)} aktivnih filmova sa starim/nepotpunim metapodacima za usklađivanje...",
+        flush=True,
+    )
+
+    stats = {
+        "enriched": 0,
+        "blocked_non_mainstream": 0,
+        "protected_kept": 0,
+    }
+
+    def harmonize_movie(row):
+        if time.monotonic() > deadline_ts:
+            return
+        mid = int(row.get("tmdb_id") or 0)
+        if mid <= 0:
+            return
+
+        old_genres = list(row.get("genres") or [])
+        old_genres_low = {str(g).lower() for g in old_genres}
+        protected_tags = [g for g in old_genres if str(g).lower() in PROTECTED_GENRE_SET]
+        is_protected = bool(protected_tags)
+
+        details = get_tmdb_movie_details(mid)
+        if not details:
+            return
+
+        orig_lang = str(details.get("original_language") or "").lower().strip()
+        countries = sorted({str(c).upper().strip() for c in (details.get("countries") or []) if c})
+        rel_year = extract_year_from_text(details.get("release_date") or "") or int(row.get("release_year") or 0)
+        hr_title = (details.get("hr_title") or "").strip()
+        hr_overview = (details.get("overview_hr") or "").strip()
+
+        # Ako film NIJE zaštićen (18+, Ex-Yu, Disney, Božićni) i pripada zabranjenoj regiji/jeziku -> ugasi ga uz audit trag
+        if not is_protected and not is_allowed_mainstream_production(details):
+            # Iznimka za US/UK koprodukcije s lokalnim jezikom (npr. Grk Zorba)
+            vote_cnt = int(details.get("vote_count") or 0)
+            vote_avg = float(details.get("vote_average") or 0.0)
+            is_western_coprod = bool(set(countries) & {"US", "GB", "UK", "CA", "AU", "NZ"}) and vote_cnt >= 100 and vote_avg >= 6.5
+            if not is_western_coprod:
+                patch_blk = {"is_valid": False}
+                if orig_lang:
+                    patch_blk["original_language"] = orig_lang
+                if countries:
+                    patch_blk["production_countries"] = countries
+                supabase_patch_row("catalog_items", row["id"], patch_blk)
+                with mem_lock:
+                    stats["blocked_non_mainstream"] += 1
+                print(
+                    f"  ✕ [LEGACY BLOKADA | lang:{orig_lang or '?'} | zemlje:{','.join(countries) or '?'}] "
+                    f"{row.get('title')} ({rel_year}) [{row.get('archive_id')}]",
+                    flush=True,
+                )
+                return
+
+        patch = {}
+        if orig_lang and str(row.get("original_language") or "").strip().lower() != orig_lang:
+            patch["original_language"] = orig_lang
+        if countries and sorted(str(c).upper() for c in (row.get("production_countries") or [])) != countries:
+            patch["production_countries"] = countries
+
+        new_rating = sanitize_tmdb_rating(details)
+        if abs(new_rating - float(row.get("rating") or 0.0)) >= 0.1:
+            patch["rating"] = new_rating
+
+        s_url = str(row.get("stream_url") or "")
+        q_est = compute_true_quality_score(s_url, duration_mins=int(row.get("archive_runtime") or 0))
+        new_pop = compute_hollywood_popularity_score(details, rel_year, q_est)
+        if abs(new_pop - float(row.get("popularity_score") or 0.0)) >= 50.0:
+            patch["popularity_score"] = round(new_pop, 2)
+
+        old_desc = str(row.get("description_hr") or "").strip()
+        if hr_overview and (not old_desc or is_text_untranslated_to_croatian(old_desc)) and not is_text_untranslated_to_croatian(hr_overview):
+            patch["description_hr"] = hr_overview
+
+        # Žanrove osvježi samo ako film NEMA zaštićene oznake (18+, Ex-Yu, Disney, Božićni)
+        if not is_protected:
+            computed_genres = determine_primary_genres(
+                details["genre_ids"],
+                details["companies"],
+                details["orig_title"],
+                hr_title,
+                hr_overview,
+                None,
+                orig_lang=orig_lang,
+                countries=countries,
+                rel_year=rel_year,
+                vote_average=float(details.get("vote_average") or 0.0),
+                has_backdrop=bool(details.get("backdrop_path")),
+            )[:3]
+            if computed_genres and computed_genres != old_genres:
+                patch["genres"] = computed_genres
+        else:
+            with mem_lock:
+                stats["protected_kept"] += 1
+
+        if patch:
+            supabase_patch_row("catalog_items", row["id"], patch)
+            with mem_lock:
+                stats["enriched"] += 1
+
+    pool = ThreadPoolExecutor(max_workers=12)
+    try:
+        for start_i in range(0, len(target_movies), 40):
+            if time.monotonic() > deadline_ts:
+                print("  ⏱ Dostignut vremenski limit harmonizacije — uredno spremam i završavam...", flush=True)
+                break
+            chunk = target_movies[start_i:start_i + 40]
+            futs = [pool.submit(harmonize_movie, r) for r in chunk]
+            for fut in as_completed(futs, timeout=40):
+                try:
+                    fut.result(timeout=1)
+                except Exception:
+                    pass
+            if (start_i // 40 + 1) % 5 == 0:
+                flush_audit_log(force=True)
+                print(
+                    f"  ... Obrada {min(start_i + 40, len(target_movies))}/{len(target_movies)} | "
+                    f"Usklađeno: {stats['enriched']}, blokirano starih ne-mainstream: {stats['blocked_non_mainstream']}...",
+                    flush=True,
+                )
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    flush_audit_log(force=True)
+    elapsed = (time.monotonic() - start_ts) / 60.0
+    print(
+        f"=== [HARMONIZE LEGACY CATALOG] Završeno za {elapsed:.1f} min! "
+        f"Serije uređene: {series_fixed} | Filmovi usklađeni: {stats['enriched']} | "
+        f"Zaštićene kategorije očuvane: {stats['protected_kept']} | "
+        f"Stari ne-mainstream blokirani: {stats['blocked_non_mainstream']}. ===",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    run_harmonize_legacy_catalog()
+    flush_audit_log(force=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
