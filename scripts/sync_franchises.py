@@ -266,7 +266,7 @@ EXTRA_FRANCHISE_TMDB_IDS = {
 SPECIAL_FRANCHISE_ARCHIVE_EDITIONS = {
     726871: [
         {
-            "synthetic_tmdb_id": 841001,
+            "synthetic_tmdb_id": -84101,
             "base_tmdb_id": 841,
             "archive_ids": [
                 "dune-1984-alternative-edition-redux-edited-by-spicediver-multiple-subs-4-k-up",
@@ -277,7 +277,7 @@ SPECIAL_FRANCHISE_ARCHIVE_EDITIONS = {
             "description_hr": "Proširena i restaurirana alternativna montaža kultnog SF spektakla Davida Lyncha iz 1984. godine (Spicediver Redux izdanje, 179 min).",
         },
         {
-            "synthetic_tmdb_id": 841002,
+            "synthetic_tmdb_id": -84102,
             "base_tmdb_id": 841,
             "archive_ids": [
                 "DuneTheCompleteSagaVimeo",
