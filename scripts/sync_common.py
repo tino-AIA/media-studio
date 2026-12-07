@@ -2,7 +2,9 @@ import json
 import os
 import re
 import struct
+import atexit
 import threading
+import sys
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -28,6 +30,74 @@ session.headers.update({
 })
 
 state_lock = threading.RLock()
+
+def get_active_script_context():
+    script_name = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "unknown_script.py"
+    gh_run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    gh_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "").strip()
+    if gh_run_id:
+        run_id = f"gh_{gh_run_id}" + (f"_a{gh_attempt}" if gh_attempt else "")
+    else:
+        run_id = _LOCAL_RUN_ID
+    return script_name, run_id
+
+
+_LOCAL_RUN_ID = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+_AUDIT_BUFFER = []
+_AUDIT_TABLE_AVAILABLE = True
+
+CURATED_PROTECTED_GENRES = {
+    "18+ soft", "18+ hard", "18+",
+    "ex-yu filmovi", "ex-yu crtići",
+    "disney i pixar klasici", "disney kratki crtići",
+    "božićni",
+}
+
+
+def flush_audit_log(force=False):
+    global _AUDIT_TABLE_AVAILABLE
+    if not _AUDIT_TABLE_AVAILABLE or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return
+    to_send = []
+    with state_lock:
+        if len(_AUDIT_BUFFER) >= 25 or (force and _AUDIT_BUFFER):
+            to_send = list(_AUDIT_BUFFER)
+            _AUDIT_BUFFER.clear()
+    if not to_send:
+        return
+    try:
+        r = session.post(
+            f"{SUPABASE_URL}/rest/v1/catalog_audit_log",
+            headers={**SB_HEADERS, "Prefer": "return=minimal"},
+            json=to_send,
+            timeout=(3, 8),
+        )
+        if r.status_code == 404:
+            # Tablica još nije kreirana u Supabaseu — nastavi rad bez rušenja skripte
+            _AUDIT_TABLE_AVAILABLE = False
+    except Exception:
+        pass
+
+
+def record_catalog_audit(action, catalog_row_id=None, archive_id="", tmdb_id=0, title="", before_state=None, after_state=None):
+    if not _AUDIT_TABLE_AVAILABLE or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return
+    script_name, run_id = get_active_script_context()
+    entry = {
+        "run_id": run_id,
+        "script_name": script_name,
+        "action": action,
+        "catalog_row_id": catalog_row_id,
+        "archive_id": str(archive_id or "")[:250],
+        "tmdb_id": int(tmdb_id or 0),
+        "title": str(title or "")[:200],
+        "before_state": before_state,
+        "after_state": after_state,
+    }
+    with state_lock:
+        _AUDIT_BUFFER.append(entry)
+    flush_audit_log(force=False)
+
 _translation_cache = {}
 _audio_header_cache = {}
 
@@ -677,12 +747,69 @@ def supabase_upsert(table, rows, conflict_col):
 def supabase_patch_row(table, row_id, payload):
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
+    script_name, run_id = get_active_script_context()
+    before_row = None
+
+    if table == "catalog_items":
+        try:
+            r_pre = session.get(
+                f"{SUPABASE_URL}/rest/v1/catalog_items",
+                headers=SB_HEADERS,
+                params={
+                    "select": "id,archive_id,tmdb_id,title,genres,is_valid,rating,popularity_score,original_language,production_countries",
+                    "id": f"eq.{row_id}",
+                    "limit": 1,
+                },
+                timeout=(3, 8),
+            )
+            if r_pre.status_code == 200:
+                arr = r_pre.json() or []
+                if arr:
+                    before_row = arr[0]
+        except Exception:
+            pass
+
+        # Zaštita kuriranih žanrova (18+, Ex-Yu, Disney, Božićni) od slučajnog pregažavanja općim skriptama
+        if before_row and "genres" in payload and script_name not in (
+            "categorize_adult_subcategories.py",
+            "clean_exyu_and_cartoons.py",
+            "audit_disney_and_animation.py",
+            "tag_christmas_movies.py",
+            "harmonize_legacy_catalog.py",
+        ):
+            old_g = list(before_row.get("genres") or [])
+            protected_present = [g for g in old_g if str(g).lower() in CURATED_PROTECTED_GENRES]
+            if protected_present:
+                new_g = list(payload.get("genres") or [])
+                merged_g = list(dict.fromkeys(protected_present + new_g))[:3]
+                payload = dict(payload)
+                payload["genres"] = merged_g
+
+        payload = dict(payload)
+        payload["last_updated_by"] = f"{script_name} | {run_id}"
+
     url = f"{SUPABASE_URL}/rest/v1/{table}?id=eq.{row_id}"
     for attempt in range(3):
         try:
             r = session.patch(url, headers=SB_HEADERS, json=payload, timeout=(4, 15))
             if r.status_code in (200, 204):
+                if table == "catalog_items":
+                    action_type = "UPDATE"
+                    if "is_valid" in payload:
+                        action_type = "DEACTIVATE" if payload["is_valid"] is False else "RESTORE"
+                    record_catalog_audit(
+                        action=action_type,
+                        catalog_row_id=row_id,
+                        archive_id=(before_row or {}).get("archive_id", ""),
+                        tmdb_id=(before_row or {}).get("tmdb_id", 0),
+                        title=(before_row or {}).get("title", ""),
+                        before_state=before_row,
+                        after_state=payload,
+                    )
                 return
+            if r.status_code == 400 and "last_updated_by" in str(r.text) and "last_updated_by" in payload:
+                payload = {k: v for k, v in payload.items() if k != "last_updated_by"}
+                continue
             if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
                 time.sleep(1.0 * (attempt + 1))
                 continue
@@ -1892,3 +2019,5 @@ def validate_movie_match(
             return False, "credits_not_verified_in_metadata"
 
     return True, "ok"
+
+atexit.register(lambda: flush_audit_log(force=True))
