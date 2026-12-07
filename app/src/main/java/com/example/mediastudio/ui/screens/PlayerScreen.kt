@@ -2008,6 +2008,77 @@ private fun buildVersionDisplayLabel(
     }
 }
 
+private val SEQUEL_TOKEN_REGEX = Regex(
+    "(?i)(?:\\b(?:part|pt|chapter|vol|volume|episode|ep|book|act)[\\s._-]*([2-9]|ii|iii|iv|v|vi|two|three|four|five)\\b|" +
+        "(?<![a-zA-Z0-9])([2-9]|ii|iii|iv|v)(?=[\\s._)\\]-]|$))"
+)
+
+private fun extractSequelSignature(rawText: String): String {
+    val cleaned = rawText
+        .replace(Regex("\\b(19\\d{2}|20\\d{2})\\b"), " ")
+        .replace(Regex("(?i)\\b(1080p|2160p|720p|480p|360p|4k|2k|h264|h265|x264|x265|hevc|av1|aac|ac3|dts|ddp5|5\\.1|2\\.0|mp4|mkv|avi|cd1|disc1|part1|pt1)\\b"), " ")
+    val tokens = SEQUEL_TOKEN_REGEX.findAll(cleaned).map { m ->
+        val rawTok = (m.groupValues[1].ifBlank { m.groupValues[2] }).lowercase(Locale.ROOT)
+        when (rawTok) {
+            "ii", "two" -> "2"
+            "iii", "three" -> "3"
+            "iv", "four" -> "4"
+            "v", "five" -> "5"
+            "vi" -> "6"
+            else -> rawTok
+        }
+    }.filter { it != "1" }.toSet()
+    return tokens.sorted().joinToString(",")
+}
+
+private fun isCompatibleSameMovieFile(
+    candidateFilename: String,
+    targetYear: Int,
+    targetSequelSig: String,
+    targetTitleWords: Set<String>,
+    currentFileStemTitle: String,
+    strictTitleCheck: Boolean
+): Boolean {
+    val baseName = try {
+        URLDecoder.decode(candidateFilename.substringAfterLast("/").substringBeforeLast("."), "UTF-8")
+    } catch (_: Exception) {
+        candidateFilename.substringAfterLast("/").substringBeforeLast(".")
+    }
+
+    val fileYears = Regex("\\b(19\\d{2}|20\\d{2})\\b").findAll(baseName)
+        .mapNotNull { it.groupValues[1].toIntOrNull() }
+        .toList()
+    if (targetYear > 0 && fileYears.isNotEmpty()) {
+        if (fileYears.none { abs(it - targetYear) <= 1 }) {
+            return false
+        }
+    }
+
+    val candSeqSig = extractSequelSignature(baseName)
+    if (targetSequelSig != candSeqSig) {
+        return false
+    }
+
+    if (strictTitleCheck) {
+        val fileCleanTitle = cleanMovieTitleForSubtitleSearch(baseName)
+        val effectiveTargetWords = if (currentFileStemTitle.length >= 3) {
+            normalizeTitleWordsForMatch(currentFileStemTitle)
+        } else {
+            targetTitleWords
+        }
+        if (effectiveTargetWords.isNotEmpty() && fileCleanTitle.length >= 3) {
+            if (!titlesMatchStrictly(effectiveTargetWords, fileCleanTitle)) return false
+            if (currentFileStemTitle.length >= 3 &&
+                !fileCleanTitle.equals(currentFileStemTitle, ignoreCase = true) &&
+                normalizeTitleWordsForMatch(fileCleanTitle) != effectiveTargetWords
+            ) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
 private suspend fun loadAllMovieVersions(
     cleanArchiveId: String,
     currentUrl: String,
@@ -2115,6 +2186,10 @@ private suspend fun loadAllMovieVersions(
         if (isShortCartoonItem && currentFileStemTitle.length >= 3) currentFileStemTitle
         else translatedEn.ifBlank { cleanLocalized }
     )
+    val effectiveTargetYear = (sbItem?.releaseYear?.takeIf { it > 0 } ?: movieYear.toIntOrNull() ?: 0)
+    val targetSequelSig = extractSequelSignature(
+        listOf(movieTitle, currentFileStemTitle).filter { it.isNotBlank() }.joinToString(" ")
+    )
     val isUnpackedSubEntry = sbItem?.archiveId?.contains(",f", ignoreCase = true) == true ||
         sbItem?.archiveId?.contains(",tmdb-", ignoreCase = true) == true
     val isAuthorOrMultiCollection = isUnpackedSubEntry || Regex(
@@ -2193,20 +2268,18 @@ private suspend fun loadAllMovieVersions(
                         } else if (!isCurrentFile) {
                             continue
                         }
-                    } else if (detectedMultiMovieBundle) {
-                        val fileCleanTitle = cleanMovieTitleForSubtitleSearch(name.substringAfterLast("/").substringBeforeLast("."))
-                        val effectiveTargetWords = if (currentFileStemTitle.length >= 3) {
-                            normalizeTitleWordsForMatch(currentFileStemTitle)
-                        } else {
-                            targetMovieWords
+                    } else if (!isCurrentFile) {
+                        if (!isCompatibleSameMovieFile(
+                                candidateFilename = name,
+                                targetYear = effectiveTargetYear,
+                                targetSequelSig = targetSequelSig,
+                                targetTitleWords = targetMovieWords,
+                                currentFileStemTitle = currentFileStemTitle,
+                                strictTitleCheck = detectedMultiMovieBundle
+                            )
+                        ) {
+                            continue
                         }
-                        val matchesByTitle = effectiveTargetWords.isNotEmpty() &&
-                            fileCleanTitle.length >= 3 &&
-                            titlesMatchStrictly(effectiveTargetWords, fileCleanTitle) &&
-                            (currentFileStemTitle.length < 3 ||
-                                fileCleanTitle.equals(currentFileStemTitle, ignoreCase = true) ||
-                                normalizeTitleWordsForMatch(fileCleanTitle) == effectiveTargetWords)
-                        if (!matchesByTitle && !isCurrentFile) continue
                     }
 
                     val width = f.optString("width").toDoubleOrNull()?.toInt() ?: 0
