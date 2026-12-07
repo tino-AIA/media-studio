@@ -112,6 +112,12 @@ ADULT_HARD_HINT_RE = re.compile(
     r"(?i)(?:\b(?:xxx|porn|porno|erotic|erotica|softcore|soft[\s._-]*core|adult[\s._-]*vhs|adultfilm|pinku|sexploitation|playboy|penthouse|hustler|vivamax|emmanuelle)\b)"
 )
 
+NON_CONCERT_FAN_OR_KIDS_RE = re.compile(
+    r"(?i)(?:\b(?:amv|pmv|amv[\s._-]*hell|bear[\s._-]*in[\s._-]*the[\s._-]*big[\s._-]*blue[\s._-]*house|"
+    r"sesame[\s._-]*street|barney|wiggles|teletubbies|muppet\w*|fraggle[\s._-]*rock|"
+    r"blue'?s[\s._-]*clues|peppa[\s._-]*pig|paw[\s._-]*patrol|fan[\s._-]*vid\w*|anime[\s._-]*music[\s._-]*video)\b)"
+)
+
 mem_lock = threading.RLock()
 
 
@@ -188,18 +194,18 @@ RADAR_PROBES = [
         "quota": 150,
     },
     {
-        "name": "Sonda-5: Grindhouse / Adult / Sexploitation / Pinku (rotacija)",
+        "name": "Sonda-5: Grindhouse / Adult / Sexploitation / Pinku (HD/DVD downloads desc)",
         "q": (
-            "mediatype:(movies OR video) AND ("
+            "mediatype:(movies OR data) AND format:(\"MPEG4\" OR \"Matroska\" OR \"h.264\") AND ("
             "collection:adultvhs OR collection:adultfilm OR collection:pinku-eiga-society "
             "OR collection:erotica OR collection:sexploitation "
             "OR collection:grindhouse OR collection:frank-moore-archives "
             "OR subject:erotic OR subject:sexploitation OR subject:softcore OR subject:adult "
             "OR title:(emanuelle OR emmanuelle OR \"tinto brass\" OR softcore OR sexploitation OR pinku)"
             ") AND -collection:mensmagazines_post70s AND -collection:magazine_rack "
-            "AND item_size:[330000000 TO 50000000000]"
+            "AND item_size:[450000000 TO 50000000000]"
         ),
-        "sort": "publicdate desc",
+        "sort": "downloads desc",
         "max_pages": 4,
         "quota": 200,
     },
@@ -339,7 +345,7 @@ def queue_series_seed_item(ident, raw_title, arch_md):
 def run_archive_radar_sniffer():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_RADAR_DURATION_SECONDS
-    print("=== [ARCHIVE RADAR SNIFFER v5] Stabilno sondiranje 7 slijepih pjega + 18+ fallback + uploaderi ===", flush=True)
+    print("=== [ARCHIVE RADAR SNIFFER v5.1] Stabilno sondiranje 7 slijepih pjega + 18+ fallback + uploaderi ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, seen_concert_tmdb_ids, seen_concert_title_years, _ = fetch_existing_catalog_state("concert")
@@ -587,7 +593,6 @@ def run_archive_radar_sniffer():
         stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
         is_multi_pkg = len(stems) > 1
         if is_multi_pkg:
-            # group_multi_movie_files returns list of (best, grp) tuples
             movie_groups = [
                 [x for x in grp if isinstance(x, dict)]
                 for _, grp in (group_multi_movie_files(videos) or [])[:100]
@@ -627,7 +632,6 @@ def run_archive_radar_sniffer():
             if 0 < arch_rt < min_rt_allowed or arch_rt > 280:
                 continue
 
-            # Ispravan raspored povratnih vrijednosti: (imdb_id, title_candidates, detected_year)
             imdb_id, title_cands, parsed_y = extract_candidates_for_file(
                 ident, doc, best, arch_md, allow_item_fallback=(len(movie_groups) == 1)
             )
@@ -697,7 +701,6 @@ def run_archive_radar_sniffer():
                             )
                             continue
 
-                # Put B: Verificirani 18+ film iz pouzdane 18+ kolekcije bez TMDB zapisa (uključujući zapise gdje arch_rt==0 uz >=360MB)
                 eff_rt = arch_rt if arch_rt >= 35 else (65 if (arch_rt == 0 and sz_mb >= 360) else arch_rt)
                 ok_xxx, xxx_title = is_verified_non_tmdb_xxx(
                     ident, doc, arch_md, title_cands, max(eff_rt, 48) if eff_rt >= 35 else eff_rt, best
@@ -788,9 +791,11 @@ def run_archive_radar_sniffer():
             if not isinstance(search_hit, dict):
                 continue
 
-            mid = int(search_hit["id"])
+            mid = int(search_hit.get("id") or 0)
+            if mid <= 0:
+                continue
             details = get_tmdb_movie_details(mid)
-            if not details or not details.get("poster_path"):
+            if not isinstance(details, dict) or not details.get("poster_path"):
                 continue
 
             if is_future_release(details.get("release_date") or ""):
@@ -810,6 +815,8 @@ def run_archive_radar_sniffer():
             if contains_blocked_regional_or_arabic(full_text_blob):
                 continue
             if contains_hentai_or_adult(full_text_blob):
+                continue
+            if NON_CONCERT_FAN_OR_KIDS_RE.search(full_text_blob):
                 continue
 
             if re.search(r"(?i)\b(?:x-rated|adult\s+movies|mario\s+warfare|greatest\s+adult)\b", full_text_blob):
@@ -836,7 +843,7 @@ def run_archive_radar_sniffer():
                     [{
                         "archive_id": save_cid,
                         "tmdb_id": mid,
-                        "title": details["hr_title"],
+                        "title": details.get("hr_title") or clean_raw_title,
                         "media_type": "concert",
                         "genres": concert_genres,
                         "release_year": rel_year,
@@ -856,7 +863,7 @@ def run_archive_radar_sniffer():
                 item_had_valid_hit = True
                 if upl_clean and "@" in upl_clean:
                     discovered_uploaders.add(upl_clean)
-                print(f"  + [RADAR-KONCERT | {int(sz_mb)}MB] {details['hr_title']} ({rel_year}) [{clean_fn}]", flush=True)
+                print(f"  + [RADAR-KONCERT | {int(sz_mb)}MB] {details.get('hr_title')} ({rel_year}) [{clean_fn}]", flush=True)
                 continue
 
             if not is_allowed_mainstream_production(details):
@@ -878,8 +885,6 @@ def run_archive_radar_sniffer():
                 if not (int(tmdb_rt * 0.76) <= arch_rt <= int(tmdb_rt * 1.45)):
                     continue
 
-            if not isinstance(details, dict):
-                continue
             ok, _ = validate_movie_match(
                 ident,
                 arch_md,
@@ -897,9 +902,7 @@ def run_archive_radar_sniffer():
             if has_non_original_dub_audio(arch_md, ident, clean_fn, clean_raw_title, details.get("original_language", "")):
                 continue
 
-            if not isinstance(details, dict):
-                continue
-            g_ids = set((details or {}).get("genre_ids") or [])
+            g_ids = set(details.get("genre_ids") or [])
             if not (g_ids & NARRATIVE_GENRE_IDS):
                 continue
 
@@ -927,11 +930,11 @@ def run_archive_radar_sniffer():
                 continue
 
             genres = determine_primary_genres(
-                details["genre_ids"],
-                details["companies"],
-                details["orig_title"],
-                details["hr_title"],
-                details["overview_hr"],
+                details.get("genre_ids") or [],
+                details.get("companies") or [],
+                details.get("orig_title") or "",
+                details.get("hr_title") or "",
+                details.get("overview_hr") or "",
                 None,
                 orig_lang=details.get("original_language", ""),
                 countries=details.get("countries"),
@@ -945,15 +948,15 @@ def run_archive_radar_sniffer():
             rows = [{
                 "archive_id": save_aid,
                 "tmdb_id": mid,
-                "title": details["hr_title"],
+                "title": details.get("hr_title") or clean_raw_title,
                 "media_type": "movie",
                 "genres": genres,
                 "release_year": rel_year,
                 "rating": sanitize_tmdb_rating(details),
                 "popularity_score": pop_score,
-                "description_hr": details["overview_hr"],
+                "description_hr": details.get("overview_hr") or "",
                 "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
-                "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+                "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details.get("backdrop_path") else "",
                 "stream_url": best["stream_url"],
                 "is_featured": float(details.get("vote_average") or 0) >= 7.8,
                 "is_valid": True,
@@ -969,15 +972,15 @@ def run_archive_radar_sniffer():
                     rows.append({
                         "archive_id": f"{save_aid},mp4",
                         "tmdb_id": mid,
-                        "title": details["hr_title"],
+                        "title": details.get("hr_title") or clean_raw_title,
                         "media_type": "movie",
                         "genres": genres,
                         "release_year": rel_year,
                         "rating": sanitize_tmdb_rating(details),
                         "popularity_score": alt_pop,
-                        "description_hr": details["overview_hr"],
+                        "description_hr": details.get("overview_hr") or "",
                         "poster_url": f"{TMDB_IMG_POSTER}{details['poster_path']}",
-                        "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details["backdrop_path"] else "",
+                        "backdrop_url": f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}" if details.get("backdrop_path") else "",
                         "stream_url": mp4_alt["stream_url"],
                         "is_featured": False,
                         "is_valid": True,
@@ -1016,7 +1019,7 @@ def run_archive_radar_sniffer():
             tag = "RADAR-ZAMJENA" if is_upgrade else ("RADAR-PKG" if len(movie_groups) > 1 else "RADAR")
             print(
                 f"  + [{tag} {int(sz_mb)}MB | {res_lbl} | Q:{q_score} | {match_src}] "
-                f"{details['hr_title']} ({rel_year}) [{clean_fn}] -> {', '.join(genres)}",
+                f"{details.get('hr_title')} ({rel_year}) [{clean_fn}] -> {', '.join(genres)}",
                 flush=True,
             )
 
@@ -1046,7 +1049,7 @@ def run_archive_radar_sniffer():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [ARCHIVE RADAR SNIFFER v5] Završeno za {elapsed:.1f} min! "
+        f"=== [ARCHIVE RADAR SNIFFER v5.1] Završeno za {elapsed:.1f} min! "
         f"Filmovi: +{added_movies[0]} novih / ↻{upgraded_movies[0]} nadograđenih | "
         f"18+: +{added_adult[0]} | Koncerti: +{added_concerts[0]} | Serije-paketi u redu: +{queued_series[0]}. ===",
         flush=True,
