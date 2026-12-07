@@ -191,7 +191,7 @@ def detect_distinct_films_in_archive_item(videos):
 def unpack_multi_film_bundles(max_items=600, max_minutes=35):
     start_ts = time.monotonic()
     deadline_ts = start_ts + (max_minutes * 60)
-    print("=== [MULTI-FILM BUNDLE UNPACKER v2] Detekcija i razdvajanje paketa s više filmova (s trajnim checkpointom) ===", flush=True)
+    print("=== [MULTI-FILM BUNDLE UNPACKER v2.1] Detekcija i razdvajanje paketa s više filmova (Dina, trilogije, rnf-movies...) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, c_tmdb_ids, c_title_years, _ = fetch_existing_catalog_state("concert")
@@ -206,8 +206,10 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
     base_idents = {}
 
     for r in all_movie_rows:
+        if not r.get("is_valid", True):
+            continue
         s_url = str(r.get("stream_url") or "")
-        if s_url and r.get("is_valid", True):
+        if s_url:
             existing_stream_urls.add(s_url)
 
         arch_id = str(r.get("archive_id") or "").strip()
@@ -215,7 +217,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
             continue
 
         mid = int(r.get("tmdb_id") or 0)
-        if mid > 0 and r.get("is_valid", True):
+        if mid > 0:
             fn_guess = unquote(s_url.split("/")[-1]) if "/" in s_url else arch_id
             q_est = compute_true_quality_score(fn_guess)
             pop_val = float(r.get("popularity_score") or 0.0)
@@ -229,26 +231,31 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
         if not base_id:
             continue
         raw_t = str(r.get("title") or base_id)
-        has_pkg_hint = bool(re.search(r"(?i)(?:dune|dina|indiana|trilog|quadrilog|saga|collection|pack|boxset|complete|1984|2021|2024)", f"{base_id} {raw_t}"))
+        is_rnf = base_id.lower() in {"rnf-movies"}
+        has_pkg_hint = bool(re.search(r"(?i)(?:rnf-movies|dune|dina|indiana|trilog|quadrilog|saga|collection|pack|boxset|complete|1984|2021|2024)", f"{base_id} {raw_t}"))
+        prio_val = 2 if is_rnf else (1 if has_pkg_hint else 0)
         prev = base_idents.get(base_id)
         if prev is None:
             base_idents[base_id] = {
                 "base_ident": base_id,
                 "sample_title": raw_t,
-                "priority": 1 if has_pkg_hint else 0,
+                "priority": prio_val,
                 "pop_score": float(r.get("popularity_score") or 0.0),
             }
         else:
-            if has_pkg_hint:
-                prev["priority"] = 1
+            prev["priority"] = max(prev["priority"], prio_val)
             prev["pop_score"] = max(prev["pop_score"], float(r.get("popularity_score") or 0.0))
 
     for mid in tmdb_versions:
         tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
 
-    unscanned_entries = [x for x in base_idents.values() if x["base_ident"] not in scanned_checkpoint]
+    # Uvijek omogući ponovnu provjeru prioritetnih paketa (priority >= 2) ako još nisu raspakirani
+    unscanned_entries = [
+        x for x in base_idents.values()
+        if x["base_ident"] not in scanned_checkpoint or x["priority"] >= 2
+    ]
     if not unscanned_entries:
-        print("  Svi zapisi u katalogu su već prošli provjeru — resetiranje checkpointa za novi ciklus!", flush=True)
+        print("  Svi aktivni zapisi u katalogu su već prošli provjeru — resetiranje checkpointa za novi ciklus!", flush=True)
         scanned_checkpoint.clear()
         unscanned_entries = list(base_idents.values())
 
@@ -259,7 +266,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
     )[:max_items]
 
     print(
-        f"  Ukupno jedinstvenih stavki: {len(base_idents)} | Već provjereno (checkpoint): {len(scanned_checkpoint)} | "
+        f"  Aktivnih jedinstvenih stavki: {len(base_idents)} | Već provjereno (checkpoint): {len(scanned_checkpoint)} | "
         f"Odabrano u ovom prolazu: {len(candidates)}...",
         flush=True,
     )
@@ -287,6 +294,14 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
             t for t in title_candidates
             if len(t.strip()) >= 4 and not EXTRA_BUNDLE_NOISE_RE.search(t)
         ]
+
+        extra_cands = []
+        for tc in title_candidates:
+            if re.match(r"(?i)^dune\s*2$", tc.strip()):
+                extra_cands.append("Dune: Part Two")
+        for ec in extra_cands:
+            if ec not in title_candidates:
+                title_candidates.insert(0, ec)
 
         # Uvijek provjeri zaglavlje/kraj kontejnera ako naslov ili godina nisu jasni iz imena datoteke
         used_container_probe = False
@@ -318,7 +333,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
                 return False
 
         details = get_tmdb_movie_details(mid)
-        if not details or not details.get("poster_path"):
+        if not isinstance(details, dict) or not details.get("poster_path"):
             return False
 
         full_blob = " ".join(
@@ -568,7 +583,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
 
     save_bundle_checkpoint(scanned_checkpoint)
     print(
-        f"=== [MULTI-FILM BUNDLE UNPACKER v2] Gotovo! Paketa s više filmova: {bundles_detected[0]} | "
+        f"=== [MULTI-FILM BUNDLE UNPACKER v2.1] Gotovo! Paketa s više filmova: {bundles_detected[0]} | "
         f"Novih zasebnih filmova: {new_movies_added[0]} | Nadograđenih verzija: {upgraded_movies[0]} | "
         f"Ukupno provjereno kroz checkpoint: {len(scanned_checkpoint)}/{len(base_idents)}. ===",
         flush=True,
