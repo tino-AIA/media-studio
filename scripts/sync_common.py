@@ -384,16 +384,31 @@ TMDB_MOVIE_GENRE_MAP = {
 
 _STRICT_BANNED_LANGS = {
     "ko", "zh", "cn", "hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "ur",
-    "ms", "id", "tl", "th", "vi", "ar", "fa", "tr", "el", "ru", "uk", "pl", "cs", "hu", "ro"
+    "ms", "id", "tl", "th", "vi", "ar", "fa", "tr", "el", "ru", "uk", "ro"
 }
 _STRICT_BANNED_COUNTRIES = {
-    "KR", "CN", "TW", "HK", "IN", "MY", "ID", "PH", "TH", "VN", "SA", "AE", "EG", "TR", "GR", "RU", "PL", "CZ", "HU", "RO"
+    "KR", "CN", "TW", "HK", "IN", "MY", "ID", "PH", "TH", "VN", "SA", "AE", "EG", "TR", "GR", "RU", "RO"
+}
+
+CURATED_CANON_DIRECTORS = {
+    "akira kurosawa", "takeshi kitano", "andrei tarkovsky", "alejandro jodorowsky",
+    "alejandro gonzález iñárritu", "krzysztof kieślowski", "roman polanski",
+    "ingmar bergman", "federico fellini", "sergio leone", "pier paolo pasolini",
+    "francois truffaut", "françois truffaut", "jean-luc godard", "werner herzog",
+    "wim wenders", "lars von trier", "michael haneke", "pedro almodóvar",
+    "guillermo del toro", "alfonso cuarón", "hayao miyazaki", "isao takahata",
+    "satoshi kon", "mamoru oshii", "katsuhiro otomo", "bong joon-ho", "park chan-wook",
+    "wong kar-wai", "zhang yimou", "ang lee", "abbas kiarostami", "asghar farhadi",
+    "ruggero deodato", "mario bava", "dario argento", "lucio fulci", "bernardo bertolucci",
+    "giuseppe tornatore", "costa-gavras", "louis malle", "jacques rivette", "carl theodor dreyer",
+    "gaspar noé", "leos carax", "sion sono", "takashi miike", "nobuhiko obayashi",
+    "kenji mizoguchi", "yasujiro ozu", "masaki kobayashi",
 }
 
 
 def is_allowed_mainstream_production(details):
-    """Dopušta Hollywood (US/CA/AU/NZ/IE), relevantnu EU produkciju i Ex-Yu,
-    uz blokiranje čistih azijskih, turskih, indijskih, arapskih, ruskih i brazilskih naslova."""
+    """Dopušta Hollywood (US/CA/AU/NZ/IE), cijelu EU produkciju (uklj. PL/CZ/HU), Ex-Yu
+    te sve filmove kuriranih svjetskih autora i kultne svjetske klasike."""
     if not details:
         return False
     orig_lang = str(details.get("original_language") or "").lower().strip()
@@ -410,7 +425,16 @@ def is_allowed_mainstream_production(details):
     ):
         return True
 
-    # Isključi brazilski portugalac (BR bez PT)
+    # Kurirani svjetski redatelji (Kurosawa, Kitano, Tarkovski, Jodorowsky, Kieślowski, Polanski, Iñárritu, Obayashi...)
+    directors_low = {str(d).strip().lower() for d in (details.get("directors") or []) if d}
+    if directors_low & CURATED_CANON_DIRECTORS:
+        return True
+
+    # Kultni svjetski klasici (npr. Stalker / Zona, Hausu / Kuća, Seven Samurai, Rashomon, Amélie...)
+    if (vote_avg >= 7.4 and vote_cnt >= 350) or (vote_avg >= 7.0 and vote_cnt >= 1200):
+        return True
+
+    # Isključi brazilski portugalac (BR bez PT) osim ako je riječ o gore odobrenom klasiku/autoru
     if orig_lang == "pt" and "BR" in countries and "PT" not in countries:
         return False
 
@@ -422,7 +446,7 @@ def is_allowed_mainstream_production(details):
     is_mainstream_lang = orig_lang in MAINSTREAM_PRODUCTION_LANGS
     is_mainstream_country = bool(countries & MAINSTREAM_PRODUCTION_COUNTRIES)
 
-    # Koprodukcije poput US,KR ili IS,RO,US prolaze ako je jezik/glavna zemlja Hollywood ili EU
+    # Koprodukcije poput US,KR ili GB,IT (latinski/nepoznat jezik) prolaze ako je glavna zemlja Hollywood ili EU
     if orig_lang in _STRICT_BANNED_LANGS:
         return False
     if bool(countries & _STRICT_BANNED_COUNTRIES) and not (is_mainstream_lang and is_mainstream_country):
@@ -431,7 +455,7 @@ def is_allowed_mainstream_production(details):
     if is_mainstream_lang and (not countries or is_mainstream_country):
         return vote_cnt >= 1
 
-    if is_mainstream_country and not orig_lang:
+    if is_mainstream_country and (not orig_lang or orig_lang in {"xx", "und", "la", "yi", "eo"}):
         return vote_cnt >= 1
 
     return False
