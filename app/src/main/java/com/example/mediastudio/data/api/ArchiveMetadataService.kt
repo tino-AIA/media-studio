@@ -80,7 +80,7 @@ object PosterFetcher {
 
         val cacheKey = "${isSeries}_$cleanTitle"
         cache[cacheKey]?.let { return@withContext it }
-        if (negativeCache.containsKey(cacheKey)) return@withContext 
+        if (negativeCache.containsKey(cacheKey)) return@withContext ""
 
         val fallback = "https://archive.org/services/img/$archiveId"
         if (cleanTitle.isBlank() || cleanTitle.length < 2) return@withContext fallback
