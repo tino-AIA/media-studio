@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sys
@@ -61,12 +62,72 @@ from sync_franchises import run_franchises_sync
 
 mem_lock = threading.RLock()
 
+CHECKPOINT_ARCHIVE_ID = "checkpoint:multi_film_bundle_unpacker_v1"
+
 SEQUEL_SIG_RE = re.compile(
     r"(?i)(?:\b(?:part|pt|chapter|vol|volume|book|act)[\s._-]*([2-9]|ii|iii|iv|v|vi|two|three|four|five)\b|"
     r"(?<![a-zA-Z0-9])([2-9]|ii|iii|iv|v)(?=[\s._)\]-]|$))"
 )
 
 ROMAN_NORM = {"ii": "2", "two": "2", "iii": "3", "three": "3", "iv": "4", "four": "4", "v": "5", "five": "5", "vi": "6"}
+
+EXTRA_BUNDLE_NOISE_RE = re.compile(
+    r"(?i)(?:\b(?:conversations?|interview|q&a|q\s*and\s*a|stand[\s._-]*up|conscientious[\s._-]*objector|"
+    r"bonus[\s._-]*feature|special[\s._-]*feature|deleted[\s._-]*scenes?|blooper\w*|outtake\w*)\b)"
+)
+
+NON_CONCERT_KIDS_OR_STAGE_RE = re.compile(
+    r"(?i)(?:\b(?:barney|sesame[\s._-]*street|wiggles|teletubbies|muppet\w*|fraggle[\s._-]*rock|"
+    r"blue'?s[\s._-]*clues|peppa[\s._-]*pig|paw[\s._-]*patrol|musical)\b)"
+)
+
+
+def load_bundle_checkpoint():
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return set()
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            headers=SB_HEADERS,
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}",
+                "limit": 1,
+            },
+            timeout=(5, 15),
+        )
+        rows = r.json() if r.status_code == 200 else []
+        if rows and rows[0].get("description_hr"):
+            data = json.loads(rows[0]["description_hr"])
+            if isinstance(data, dict):
+                return set(data.get("scanned_idents") or [])
+    except Exception:
+        pass
+    return set()
+
+
+def save_bundle_checkpoint(scanned_idents):
+    recent_list = list(scanned_idents)[-45000:]
+    supabase_upsert(
+        "catalog_items",
+        [{
+            "archive_id": CHECKPOINT_ARCHIVE_ID,
+            "tmdb_id": 0,
+            "title": "Multi-Film Bundle Unpacker Checkpoint v1",
+            "media_type": "movie",
+            "genres": [],
+            "release_year": 0,
+            "rating": 0.0,
+            "popularity_score": -9999.0,
+            "description_hr": json.dumps({"scanned_idents": recent_list}),
+            "poster_url": "",
+            "backdrop_url": "",
+            "stream_url": "",
+            "is_featured": False,
+            "is_valid": False,
+        }],
+        "archive_id",
+    )
 
 
 def get_sequel_sig(text):
@@ -87,6 +148,7 @@ def detect_distinct_films_in_archive_item(videos):
         v for v in videos
         if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB
         and not JUNK_NOISE_RE.search(v.get("filename") or "")
+        and not EXTRA_BUNDLE_NOISE_RE.search(v.get("filename") or "")
         and not PART2_ONLY_RE.search(v.get("filename") or "")
     ]
     if len(valid_sized) < 2:
@@ -100,10 +162,10 @@ def detect_distinct_films_in_archive_item(videos):
         seq_sig = get_sequel_sig(stem)
         dur = int(v.get("duration_mins") or 0)
 
-        # Ako je ime datoteke generičko (npr. movie1.mp4, disc2.mkv), sondiraj početak i kraj kontejnera!
-        if not cleaned or len(cleaned) < 3:
+        # Ako je ime datoteke generičko ili prekratko (< 4 znaka, npr. MC.mp4), sondiraj početak i kraj kontejnera!
+        if not cleaned or len(cleaned) < 4:
             c_title, c_year = probe_video_container_title(v.get("stream_url") or "")
-            if c_title and not re.match(r"^tt\d{7,8}$", c_title, re.I):
+            if c_title and len(c_title) >= 4 and not re.match(r"^tt\d{7,8}$", c_title, re.I):
                 cleaned = c_title
                 if not yr and c_year:
                     yr = c_year
@@ -129,13 +191,15 @@ def detect_distinct_films_in_archive_item(videos):
 def unpack_multi_film_bundles(max_items=600, max_minutes=35):
     start_ts = time.monotonic()
     deadline_ts = start_ts + (max_minutes * 60)
-    print("=== [MULTI-FILM BUNDLE UNPACKER] Detekcija i razdvajanje paketa s više filmova (Dina, Indiana Jones, trilogije...) ===", flush=True)
+    print("=== [MULTI-FILM BUNDLE UNPACKER v2] Detekcija i razdvajanje paketa s više filmova (s trajnim checkpointom) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, c_tmdb_ids, c_title_years, _ = fetch_existing_catalog_state("concert")
     existing_archive_ids.update(c_arch_ids)
     seen_concert_tmdb_ids = set(c_tmdb_ids)
     seen_concert_title_years = set(c_title_years)
+
+    scanned_checkpoint = load_bundle_checkpoint()
 
     tmdb_versions = {}
     existing_stream_urls = set()
@@ -147,7 +211,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
             existing_stream_urls.add(s_url)
 
         arch_id = str(r.get("archive_id") or "").strip()
-        if not arch_id or arch_id.startswith(("http", "checkpoint:", "series_seed:", "tv_queue:")):
+        if not arch_id or arch_id.startswith(("http", "checkpoint:", "series_seed:", "tv_queue:", "bundle_checked:")):
             continue
 
         mid = int(r.get("tmdb_id") or 0)
@@ -182,13 +246,23 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
     for mid in tmdb_versions:
         tmdb_versions[mid].sort(key=lambda x: (x["quality_score"], x["pop_score"]), reverse=True)
 
+    unscanned_entries = [x for x in base_idents.values() if x["base_ident"] not in scanned_checkpoint]
+    if not unscanned_entries:
+        print("  Svi zapisi u katalogu su već prošli provjeru — resetiranje checkpointa za novi ciklus!", flush=True)
+        scanned_checkpoint.clear()
+        unscanned_entries = list(base_idents.values())
+
     candidates = sorted(
-        base_idents.values(),
+        unscanned_entries,
         key=lambda x: (x["priority"], x["pop_score"]),
         reverse=True,
     )[:max_items]
 
-    print(f"  Odabrano {len(candidates)} Archive.org zapisa za provjeru ugniježđenih filmova...", flush=True)
+    print(
+        f"  Ukupno jedinstvenih stavki: {len(base_idents)} | Već provjereno (checkpoint): {len(scanned_checkpoint)} | "
+        f"Odabrano u ovom prolazu: {len(candidates)}...",
+        flush=True,
+    )
 
     bundles_detected = [0]
     new_movies_added = [0]
@@ -201,7 +275,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
             return False
         if best["stream_url"] in existing_stream_urls:
             return False
-        if JUNK_NOISE_RE.search(best["filename"]):
+        if JUNK_NOISE_RE.search(best["filename"]) or EXTRA_BUNDLE_NOISE_RE.search(best["filename"]):
             return False
         if BLOCKED_LGBT_RE.search(f"{base_ident} {best['filename']} {sample_title}"):
             return False
@@ -209,15 +283,19 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
         imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
             base_ident, {}, best, arch_md, allow_item_fallback=False
         )
+        title_candidates = [
+            t for t in title_candidates
+            if len(t.strip()) >= 4 and not EXTRA_BUNDLE_NOISE_RE.search(t)
+        ]
 
         # Uvijek provjeri zaglavlje/kraj kontejnera ako naslov ili godina nisu jasni iz imena datoteke
         used_container_probe = False
         if not imdb_id and (not title_candidates or parsed_y == 0):
             c_title, c_year = probe_video_container_title(best.get("stream_url") or "")
-            if c_title:
+            if c_title and not EXTRA_BUNDLE_NOISE_RE.search(c_title):
                 if re.match(r"^tt\d{7,8}$", c_title, re.I):
                     imdb_id = c_title.lower()
-                elif c_title.lower() not in {t.lower() for t in title_candidates}:
+                elif len(c_title.strip()) >= 4 and c_title.lower() not in {t.lower() for t in title_candidates}:
                     title_candidates.insert(0, c_title)
                 if not parsed_y and c_year:
                     parsed_y = c_year
@@ -252,10 +330,17 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
                 details.get("overview_hr") or "",
             ] if x
         )
-        if BLOCKED_LGBT_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob) or DOCTOR_WHO_RE.search(full_blob):
+        if (
+            BLOCKED_LGBT_RE.search(full_blob)
+            or PRO_WRESTLING_AND_PPV_RE.search(full_blob)
+            or DOCTOR_WHO_RE.search(full_blob)
+            or EXTRA_BUNDLE_NOISE_RE.search(full_blob)
+        ):
             return False
 
         concert_mtype, concert_genres = classify_concert_route(details, arch_md, base_ident, best["filename"], sample_title)
+        if concert_mtype == "concert" and NON_CONCERT_KIDS_OR_STAGE_RE.search(full_blob):
+            concert_mtype, concert_genres = None, None
         target_media_type = concert_mtype or "movie"
 
         if target_media_type == "movie" and not is_allowed_mainstream_production(details):
@@ -437,6 +522,8 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
         base_ident = entry["base_ident"]
         sample_title = entry["sample_title"]
         videos, arch_md = get_archive_item_details(base_ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
+        with mem_lock:
+            scanned_checkpoint.add(base_ident)
         if not videos or len(videos) < 2:
             return
         ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
@@ -468,12 +555,22 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
             except Exception:
                 for f in futs:
                     f.cancel()
+
+            if (start_i // 24 + 1) % 5 == 0:
+                save_bundle_checkpoint(scanned_checkpoint)
+                print(
+                    f"  ... Provjereno {min(start_i + 24, len(candidates))}/{len(candidates)} stavki "
+                    f"(checkpoint ukupno: {len(scanned_checkpoint)}, paketa: {bundles_detected[0]}, novih filmova: {new_movies_added[0]})...",
+                    flush=True,
+                )
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
+    save_bundle_checkpoint(scanned_checkpoint)
     print(
-        f"=== [MULTI-FILM BUNDLE UNPACKER] Gotovo! Paketa s više filmova: {bundles_detected[0]} | "
-        f"Novih zasebnih filmova: {new_movies_added[0]} | Nadograđenih verzija: {upgraded_movies[0]}. ===",
+        f"=== [MULTI-FILM BUNDLE UNPACKER v2] Gotovo! Paketa s više filmova: {bundles_detected[0]} | "
+        f"Novih zasebnih filmova: {new_movies_added[0]} | Nadograđenih verzija: {upgraded_movies[0]} | "
+        f"Ukupno provjereno kroz checkpoint: {len(scanned_checkpoint)}/{len(base_idents)}. ===",
         flush=True,
     )
 
