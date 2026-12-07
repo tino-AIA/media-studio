@@ -53,6 +53,8 @@ import com.example.mediastudio.data.api.VideoQualityOption
 import com.example.mediastudio.data.model.ArchiveMovie
 import com.example.mediastudio.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -326,19 +328,33 @@ fun DetailsScreen(
                 )
                 isLoading = false
 
-                // Brzo dopunjavanje detalja na hrvatskom isključivo s TMDB / Wikipedije (bez Archive.org opisa)
-                val dbDescription = sbItem.descriptionHr.ifBlank {
-                    SupabaseRepository.loadItemDescription(movie.identifier)
+                // Paralelno učitavanje opisa iz baze i TMDB detalja za instantan prikaz
+                val built = coroutineScope {
+                    val descDeferred = async {
+                        sbItem.descriptionHr.ifBlank {
+                            SupabaseRepository.loadItemDescription(movie.identifier)
+                        }
+                    }
+                    val sheetDeferred = async {
+                        buildStructuredSheet(
+                            title = sbItem.title.ifBlank { movie.title },
+                            identifier = movie.identifier,
+                            sbItem = sbItem,
+                            yearHint = yearStr,
+                            directorHint = matchedAuthor,
+                            dbDescription = sbItem.descriptionHr,
+                            archiveFallbackDesc = ""
+                        )
+                    }
+                    val dbDescription = descDeferred.await()
+                    val s = sheetDeferred.await()
+                    if (s.synopsis.isBlank() && dbDescription.isNotBlank()) {
+                        val safeDb = cleanWikiMarkupHr(ensureHrText(dbDescription))
+                        s.copy(synopsis = safeDb)
+                    } else {
+                        s
+                    }
                 }
-                val built = buildStructuredSheet(
-                    title = sbItem.title.ifBlank { movie.title },
-                    identifier = movie.identifier,
-                    sbItem = sbItem,
-                    yearHint = yearStr,
-                    directorHint = matchedAuthor,
-                    dbDescription = dbDescription,
-                    archiveFallbackDesc = ""
-                )
                 movieInfo = MovieFullInfo(
                     qualities = emptyList(),
                     description = built.synopsis,
@@ -1130,8 +1146,8 @@ private suspend fun fetchTmdbMovieFullDetailsHr(tmdbId: Int, title: String, year
                 val yearParam = yearStr.toIntOrNull()?.takeIf { it > 1880 }?.let { "&year=$it" } ?: ""
                 val searchUrl = "https://api.themoviedb.org/3/search/movie?api_key=$DETAILS_TMDB_API_KEY&query=$encodedQ$yearParam&language=hr-HR"
                 val conn = URL(searchUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
+                conn.connectTimeout = 2500
+                conn.readTimeout = 2500
                 val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                 val first = obj.optJSONArray("results")?.optJSONObject(0)
                 resolvedId = first?.optInt("id", 0) ?: 0
@@ -1141,8 +1157,8 @@ private suspend fun fetchTmdbMovieFullDetailsHr(tmdbId: Int, title: String, year
 
         val hrUrl = "https://api.themoviedb.org/3/movie/$resolvedId?api_key=$DETAILS_TMDB_API_KEY&language=hr-HR&append_to_response=credits"
         val hrConn = URL(hrUrl).openConnection() as HttpURLConnection
-        hrConn.connectTimeout = 5000
-        hrConn.readTimeout = 5000
+        hrConn.connectTimeout = 2500
+        hrConn.readTimeout = 2500
         val hrObj = JSONObject(hrConn.inputStream.bufferedReader().use { it.readText() })
 
         val hrTitle = hrObj.optString("title", "").trim()
@@ -1154,8 +1170,8 @@ private suspend fun fetchTmdbMovieFullDetailsHr(tmdbId: Int, title: String, year
         if (overviewHr.isBlank()) {
             val enUrl = "https://api.themoviedb.org/3/movie/$resolvedId?api_key=$DETAILS_TMDB_API_KEY&language=en-US"
             val enConn = URL(enUrl).openConnection() as HttpURLConnection
-            enConn.connectTimeout = 5000
-            enConn.readTimeout = 5000
+            enConn.connectTimeout = 2500
+            enConn.readTimeout = 2500
             val enObj = JSONObject(enConn.inputStream.bufferedReader().use { it.readText() })
             val enOverview = enObj.optString("overview", "").trim()
             if (enOverview.isNotBlank()) {
@@ -1256,8 +1272,13 @@ private suspend fun buildStructuredSheet(
         .filter { it.isNotBlank() }
         .distinct()
 
+    // Ako TMDB već ima hrvatski kratki sadržaj, preskoči višestruke Wikipedia HTTP upite radi brzine
     val wikiRaw = if (!isConcert) {
-        fetchMoviePlotHr(wikiTitlesToTry, yearHr.toIntOrNull() ?: 0)
+        if (tmdbDetails.overviewHr.isBlank()) {
+            fetchMoviePlotHr(wikiTitlesToTry, yearHr.toIntOrNull() ?: 0)
+        } else {
+            ""
+        }
     } else {
         fetchWikiTextHr(wikiTitlesToTry.firstOrNull().orEmpty())
     }
