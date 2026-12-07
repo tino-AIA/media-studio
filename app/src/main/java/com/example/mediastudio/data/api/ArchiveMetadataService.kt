@@ -118,12 +118,35 @@ object PosterFetcher {
                     return@withContext httpsPoster
                 }
             }
+
+            // 3. Wikipedia (HR / EN) službeni poster/naslovnica ako TMDB i OMDb nemaju pogodak
+            for (wikiLang in listOf("hr", "en")) {
+                val wikiUrl = URL("https://$wikiLang.wikipedia.org/w/api.php?action=query&titles=$encoded&prop=pageimages&pithumbsize=500&format=json&redirects=1")
+                val wConn = wikiUrl.openConnection() as HttpURLConnection
+                wConn.setRequestProperty("User-Agent", USER_AGENT)
+                wConn.connectTimeout = 2500
+                wConn.readTimeout = 2500
+                if (wConn.responseCode == 200) {
+                    val wJson = JSONObject(wConn.inputStream.bufferedReader().use { it.readText() })
+                    val pages = wJson.optJSONObject("query")?.optJSONObject("pages")
+                    if (pages != null) {
+                        val firstKey = pages.keys().next()
+                        if (firstKey != "-1") {
+                            val thumb = pages.optJSONObject(firstKey)?.optJSONObject("thumbnail")?.optString("source").orEmpty()
+                            if (thumb.startsWith("http") && !thumb.endsWith(".svg", ignoreCase = true)) {
+                                cache[cacheKey] = thumb
+                                return@withContext thumb
+                            }
+                        }
+                    }
+                }
+            }
         } catch (e: Exception) {
             e.printStackTrace()
         }
 
-        cache[cacheKey] = fallback
-        fallback
+        // Ne spremamo generic archive.org/services/img/ u trajni cache nego vraćamo prazan string da UI prikaže čistu filmsku karticu
+        ""
     }
 }
 
