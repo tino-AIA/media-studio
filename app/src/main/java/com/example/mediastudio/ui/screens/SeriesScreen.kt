@@ -57,6 +57,8 @@ import com.example.mediastudio.data.api.SupabaseRepository
 import com.example.mediastudio.data.model.ArchiveMovie
 import com.example.mediastudio.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -197,8 +199,8 @@ private suspend fun fetchTmdbSeriesDetailsHr(tmdbId: Int, title: String): TmdbSe
                 val encodedQ = URLEncoder.encode(cleanTitle, "UTF-8")
                 val searchUrl = "https://api.themoviedb.org/3/search/tv?api_key=$SERIES_TMDB_API_KEY&query=$encodedQ&language=hr-HR"
                 val conn = URL(searchUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
+                conn.connectTimeout = 2500
+                conn.readTimeout = 2500
                 val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                 resolvedId = obj.optJSONArray("results")?.optJSONObject(0)?.optInt("id", 0) ?: 0
             }
@@ -207,8 +209,8 @@ private suspend fun fetchTmdbSeriesDetailsHr(tmdbId: Int, title: String): TmdbSe
 
         val hrUrl = "https://api.themoviedb.org/3/tv/$resolvedId?api_key=$SERIES_TMDB_API_KEY&language=hr-HR&append_to_response=credits"
         val hrConn = URL(hrUrl).openConnection() as HttpURLConnection
-        hrConn.connectTimeout = 5000
-        hrConn.readTimeout = 5000
+        hrConn.connectTimeout = 2500
+        hrConn.readTimeout = 2500
         val hrObj = JSONObject(hrConn.inputStream.bufferedReader().use { it.readText() })
 
         val hrName = hrObj.optString("name", "").trim()
@@ -218,8 +220,8 @@ private suspend fun fetchTmdbSeriesDetailsHr(tmdbId: Int, title: String): TmdbSe
         if (overviewHr.isBlank()) {
             val enUrl = "https://api.themoviedb.org/3/tv/$resolvedId?api_key=$SERIES_TMDB_API_KEY&language=en-US"
             val enConn = URL(enUrl).openConnection() as HttpURLConnection
-            enConn.connectTimeout = 5000
-            enConn.readTimeout = 5000
+            enConn.connectTimeout = 2500
+            enConn.readTimeout = 2500
             val enObj = JSONObject(enConn.inputStream.bufferedReader().use { it.readText() })
             val enOverview = enObj.optString("overview", "").trim()
             if (enOverview.isNotBlank()) {
@@ -272,8 +274,8 @@ private suspend fun fetchSeriesWikiHr(titlesToTry: List<String>): String = withC
                 val url = URL("https://hr.wikipedia.org/w/api.php?action=query&titles=$encoded&prop=extracts&exintro=1&explaintext=1&format=json&redirects=1")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.setRequestProperty("User-Agent", "Mozilla/5.0")
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
+                conn.connectTimeout = 2500
+                conn.readTimeout = 2500
                 val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                 val pages = json.getJSONObject("query").getJSONObject("pages")
                 val pageId = pages.keys().next()
@@ -355,16 +357,25 @@ fun SeriesScreen(
                 .ifBlank { "https://archive.org/services/img/$firstArchiveId" }
         }
         seriesGenreHr = formatSeriesGenresHr(item?.genres.orEmpty())
-        val dbDesc = SupabaseRepository.loadItemDescription(series.identifier)
-        SupabaseRepository.loadSeriesEpisodes(series.identifier)
-        val fullInfo = ArchiveMetadataModule.fetchSeriesFullInfo(series.identifier, series.title)
+        val (dbDesc, fullInfo, tmdbSeries) = coroutineScope {
+            val descDef = async { SupabaseRepository.loadItemDescription(series.identifier) }
+            val infoDef = async {
+                SupabaseRepository.loadSeriesEpisodes(series.identifier)
+                ArchiveMetadataModule.fetchSeriesFullInfo(series.identifier, series.title)
+            }
+            val tmdbDef = async { fetchTmdbSeriesDetailsHr(item?.tmdbId ?: 0, series.title) }
+            Triple(descDef.await(), infoDef.await(), tmdbDef.await())
+        }
         val archiveDesc = fullInfo.description.takeIf {
             it.isNotBlank() && !it.startsWith("Opis za ovaj naslov")
         }.orEmpty()
 
-        // 1. TMDB (hr-HR) -> 2. Hrvatska Wikipedija -> 3. Baza/Archive prevedeno na hrvatski
-        val tmdbSeries = fetchTmdbSeriesDetailsHr(item?.tmdbId ?: 0, series.title)
-        val wikiHr = fetchSeriesWikiHr(listOf(tmdbSeries.hrName, series.title, tmdbSeries.origName))
+        // Wikipediju zovemo samo ako ni TMDB ni baza nemaju kratki sadržaj
+        val wikiHr = if (tmdbSeries.overviewHr.isBlank() && dbDesc.isBlank()) {
+            fetchSeriesWikiHr(listOf(tmdbSeries.hrName, series.title, tmdbSeries.origName))
+        } else {
+            ""
+        }
         val dbDescHr = translateSeriesDescriptionToCroatian(dbDesc)
         val archiveDescHr = translateSeriesDescriptionToCroatian(archiveDesc)
 
