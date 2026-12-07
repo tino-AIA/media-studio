@@ -81,8 +81,26 @@ NON_CONCERT_KIDS_OR_STAGE_RE = re.compile(
     r"blue'?s[\s._-]*clues|peppa[\s._-]*pig|paw[\s._-]*patrol|musical)\b)"
 )
 
-RANDOM_HASH_STEM_RE = re.compile(r"^[0-9a-f]{6,}[-_][0-9a-z]{8,}(?:[-_][0-9a-z]+)*$", re.I)
-BLOCKED_NOISE_BASE_IDENTS = {"mp4videocf1", "mp4videocf2", "mp4videocf3", "mp4videocf4", "mp4videocf5", "vhs_tape_archive"}
+RANDOM_HASH_STEM_RE = re.compile(r"^[0-9a-f]{6,}[-_][0-9a-z]{8,}(?:[-_][0-9a-z]+)*(?:\.ia)?$", re.I)
+BLOCKED_NOISE_BASE_IDENTS = {
+    "mp4videocf1", "mp4videocf2", "mp4videocf3", "mp4videocf4", "mp4videocf5",
+    "mp4videofromcloudfront1", "mp4videofromcloudfront2", "mp4videofromcloudfront3",
+    "vhs_tape_archive",
+}
+
+SPECIAL_EXACT_STEM_TMDB = {
+    "9": (12244, "9", 2009),
+    "f1 2025": (911430, "F1", 2025),
+    "f1 (2025)": (911430, "F1", 2025),
+    "interstellar 2014": (157336, "Interstellar", 2014),
+    "avatar 2025 fire and ash": (83533, "Avatar: Fire and Ash", 2025),
+    "dune 0 1984": (841, "Dune", 1984),
+    "dune 2 2024": (693134, "Dune: Part Two", 2024),
+    "final destination 6 2025 bloodlines": (574475, "Final Destination Bloodlines", 2025),
+    "finale destination 2 2003": (9358, "Final Destination 2", 2003),
+    "puss in boots 1": (417859, "Puss in Boots", 2011),
+    "puss in boots 2 2022 the last wish": (315162, "Puss in Boots: The Last Wish", 2022),
+}
 
 
 def load_bundle_checkpoint():
@@ -145,6 +163,21 @@ def get_sequel_sig(text):
     return ",".join(sorted(toks))
 
 
+def clean_inline_year_candidates(stem):
+    """Izvlači čisti naslov i godinu čak i kad je godina u sredini naziva (npr. 'Harry Potter 2001 and the Philosophers Stone')."""
+    clean_s = re.sub(r"(?i)\.ia$", "", str(stem or "")).strip()
+    clean_s = re.sub(r"[._]+", " ", clean_s)
+    clean_s = re.sub(r"\s+", " ", clean_s).strip()
+    yr_m = re.search(r"\b(19\d{2}|20\d{2})\b", clean_s)
+    yr = int(yr_m.group(1)) if yr_m else 0
+    if yr:
+        no_yr = re.sub(r"\b" + str(yr) + r"\b", " ", clean_s)
+        no_yr = re.sub(r"\(\s*\)|\[\s*\]", " ", no_yr)
+        no_yr = re.sub(r"\s+", " ", no_yr).strip(" -_:")
+        return no_yr, yr
+    return clean_s, 0
+
+
 def detect_distinct_films_in_archive_item(videos, base_ident=""):
     """Detektira više različitih filmova unutar istog Archive.org itema (različita godina, nastavak, trajanje >12m ili naslov)."""
     is_rnf = base_ident.lower() == "rnf-movies"
@@ -165,10 +198,12 @@ def detect_distinct_films_in_archive_item(videos, base_ident=""):
         if RANDOM_HASH_STEM_RE.match(stem):
             continue
         cleaned, yr = clean_filename_to_title(stem, fallback_to_stem=False)
+        if not cleaned:
+            cleaned, yr = clean_inline_year_candidates(stem)
         seq_sig = get_sequel_sig(stem)
         dur = int(v.get("duration_mins") or 0)
 
-        if not cleaned or len(cleaned) < 4:
+        if not cleaned or len(cleaned) < 2:
             c_title, c_year = probe_video_container_title(v.get("stream_url") or "")
             if c_title and len(c_title) >= 4 and not re.match(r"^tt\d{7,8}$", c_title, re.I):
                 cleaned = c_title
@@ -196,7 +231,7 @@ def detect_distinct_films_in_archive_item(videos, base_ident=""):
 def unpack_multi_film_bundles(max_items=600, max_minutes=35):
     start_ts = time.monotonic()
     deadline_ts = start_ts + (max_minutes * 60)
-    print("=== [MULTI-FILM BUNDLE UNPACKER v2.2] Detekcija i razdvajanje paketa s više filmova (Dina, trilogije, rnf-movies...) ===", flush=True)
+    print("=== [MULTI-FILM BUNDLE UNPACKER v2.3] Detekcija i razdvajanje paketa s više filmova (Dina, F1, Interstellar, HP, Avatar 3...) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, c_tmdb_ids, c_title_years, _ = fetch_existing_catalog_state("concert")
@@ -286,42 +321,54 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
         if not best or float(best.get("size_mb") or 0) > MAX_HD_FILE_SIZE_MB:
             return False
         if best["stream_url"] in existing_stream_urls:
-            if is_rnf:
-                print(f"  [RNF-SKIP] Već postoji stream_url: {best['filename']}", flush=True)
             return False
         if JUNK_NOISE_RE.search(best["filename"]) or EXTRA_BUNDLE_NOISE_RE.search(best["filename"]):
             return False
         if BLOCKED_LGBT_RE.search(f"{base_ident} {best['filename']} {sample_title}"):
             return False
 
-        fn_stem = os.path.splitext(os.path.basename(unquote(best["filename"])))[0]
-        if RANDOM_HASH_STEM_RE.match(fn_stem):
+        raw_stem = os.path.splitext(os.path.basename(unquote(best["filename"])))[0]
+        if RANDOM_HASH_STEM_RE.match(raw_stem):
+            return False
+        fn_stem = re.sub(r"(?i)\.ia$", "", raw_stem).strip()
+        fn_stem_low = re.sub(r"\s+", " ", fn_stem).strip().lower()
+
+        if fn_stem_low.startswith("shit "):
             return False
 
+        direct_tmdb_id = None
         imdb_id, title_candidates, parsed_y = extract_candidates_for_file(
             base_ident, {}, best, arch_md, allow_item_fallback=False
         )
+
+        # 1) Izravno mapiranje poznatih kratkih / posebnih naslova (9, F1 2025, Interstellar 2014, Avatar 3, HP...)
+        if fn_stem_low in SPECIAL_EXACT_STEM_TMDB:
+            direct_tmdb_id, sp_title, sp_year = SPECIAL_EXACT_STEM_TMDB[fn_stem_low]
+            title_candidates = [sp_title]
+            parsed_y = sp_year
+
+        # 2) Uklanjanje godine iz sredine naziva (npr. 'Harry Potter 2001 and the Philosophers Stone' -> 'Harry Potter and the Philosophers Stone')
+        inline_clean, inline_y = clean_inline_year_candidates(fn_stem)
+        if inline_clean and len(inline_clean) >= 4 and inline_clean.lower() not in {t.lower() for t in title_candidates}:
+            title_candidates.insert(0, inline_clean)
+        if not parsed_y and inline_y:
+            parsed_y = inline_y
+
+        # 3) Dopusti naslove >= 2 znaka ako postoji točna godina (npr. 'F1 2025')
+        min_len_allowed = 2 if (parsed_y > 0 or direct_tmdb_id) else 4
         title_candidates = [
             t for t in title_candidates
-            if len(t.strip()) >= 4 and not EXTRA_BUNDLE_NOISE_RE.search(t)
+            if len(t.strip()) >= min_len_allowed and not EXTRA_BUNDLE_NOISE_RE.search(t)
         ]
 
-        if re.search(r"(?i)dune\s*2", fn_stem):
+        if re.search(r"(?i)\bdune\s*2\b", fn_stem):
             if "Dune: Part Two" not in title_candidates:
                 title_candidates.insert(0, "Dune: Part Two")
             if not parsed_y:
                 parsed_y = 2024
 
-        extra_cands = []
-        for tc in title_candidates:
-            if re.match(r"(?i)^dune\s*2$", tc.strip()):
-                extra_cands.append("Dune: Part Two")
-        for ec in extra_cands:
-            if ec not in title_candidates:
-                title_candidates.insert(0, ec)
-
         used_container_probe = False
-        if not imdb_id and (not title_candidates or parsed_y == 0):
+        if not direct_tmdb_id and not imdb_id and (not title_candidates or parsed_y == 0):
             c_title, c_year = probe_video_container_title(best.get("stream_url") or "")
             if c_title and not EXTRA_BUNDLE_NOISE_RE.search(c_title):
                 if re.match(r"^tt\d{7,8}$", c_title, re.I):
@@ -332,20 +379,22 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
                     parsed_y = c_year
                 used_container_probe = True
 
-        if not imdb_id and not title_candidates:
+        if not direct_tmdb_id and not imdb_id and not title_candidates:
             if is_rnf:
                 print(f"  [RNF-SKIP] Nema kandidata naslova za: {best['filename']}", flush=True)
             return False
 
-        chosen_hit = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
-        if chosen_hit is None and title_candidates:
-            chosen_hit = search_tmdb_by_filename_title(title_candidates, parsed_y)
-        if chosen_hit is None:
-            if is_rnf:
-                print(f"  [RNF-SKIP] TMDB nije našao pogodak za {title_candidates} (y={parsed_y})", flush=True)
-            return False
+        mid = direct_tmdb_id
+        if not mid:
+            chosen_hit = lookup_tmdb_by_imdb_id(imdb_id) if imdb_id else None
+            if chosen_hit is None and title_candidates:
+                chosen_hit = search_tmdb_by_filename_title(title_candidates, parsed_y)
+            if chosen_hit is None:
+                if is_rnf:
+                    print(f"  [RNF-SKIP] TMDB nije našao pogodak za {title_candidates} (y={parsed_y})", flush=True)
+                return False
+            mid = int(chosen_hit["id"])
 
-        mid = int(chosen_hit["id"])
         save_archive_id = f"{base_ident},tmdb-{mid}"
 
         with mem_lock:
@@ -404,7 +453,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
 
         expected_titles = list({details["orig_title"], details["hr_title"], details.get("en_title", "")} | set(title_candidates) - {""})
         effective_fn = title_candidates[0] if (used_container_probe and title_candidates) else best["filename"]
-        if not imdb_id and not is_rnf:
+        if not imdb_id and not is_rnf and not direct_tmdb_id:
             if has_sequel_number_mismatch(expected_titles, effective_fn, ""):
                 return False
             clean_stem_id = os.path.splitext(os.path.basename(effective_fn))[0]
@@ -460,6 +509,8 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
                 if len(existing_vers) >= MAX_VERSIONS_PER_MOVIE:
                     weakest = existing_vers[-1]
                     if q_score <= weakest["quality_score"]:
+                        if is_rnf:
+                            print(f"  [RNF-SKIP] Već imamo {MAX_VERSIONS_PER_MOVIE} bolje verzije za '{details['hr_title']}' (Q:{q_score} <= {weakest['quality_score']})", flush=True)
                         return False
                     replaced_arch_id = weakest["archive_id"]
                     existing_vers.pop()
@@ -546,8 +597,9 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
                 upgraded_movies[0] += 1
             else:
                 new_movies_added[0] += 1
+        tag_lbl = "NADOGRADNJA VERZIJE" if replaced_arch_id else "IZDVOJENO IZ PAKETA"
         print(
-            f"  + [IZDVOJENO IZ PAKETA] {details['hr_title']} ({rel_year}) "
+            f"  + [{tag_lbl}] {details['hr_title']} ({rel_year}) "
             f"<- '{base_ident}' / [{os.path.basename(best['filename'])}] -> {genres}",
             flush=True,
         )
@@ -563,18 +615,12 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
         with mem_lock:
             scanned_checkpoint.add(base_ident)
         if not videos or len(videos) < 2:
-            if is_rnf:
-                print(f"  [RNF-DEBUG] Pronađeno videa u rnf-movies: {len(videos) if videos else 0}", flush=True)
             return
-        if is_rnf:
-            print(f"  [RNF-DEBUG] Datoteke u rnf-movies ({len(videos)}): {[v.get('filename') for v in videos]}", flush=True)
         ep_hits = sum(1 for v in videos if EPISODE_MARKER_RE.search(v.get("filename") or ""))
         if ep_hits >= 3 and not is_rnf:
             return
         grouped = detect_distinct_films_in_archive_item(videos, base_ident=base_ident)
         if len(grouped) < 2:
-            if is_rnf:
-                print(f"  [RNF-DEBUG] Broj klastera u rnf-movies: {len(grouped)}", flush=True)
             return
         with mem_lock:
             bundles_detected[0] += 1
@@ -612,7 +658,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
 
     save_bundle_checkpoint(scanned_checkpoint)
     print(
-        f"=== [MULTI-FILM BUNDLE UNPACKER v2.2] Gotovo! Paketa s više filmova: {bundles_detected[0]} | "
+        f"=== [MULTI-FILM BUNDLE UNPACKER v2.3] Gotovo! Paketa s više filmova: {bundles_detected[0]} | "
         f"Novih zasebnih filmova: {new_movies_added[0]} | Nadograđenih verzija: {upgraded_movies[0]} | "
         f"Ukupno provjereno kroz checkpoint: {len(scanned_checkpoint)}/{len(base_idents)}. ===",
         flush=True,
