@@ -53,28 +53,49 @@ def fetch_paginated_small(endpoint_with_query, page_size=500):
 
 
 def build_home_lite_items(catalog_items):
-    """Izdvaja top ~1.100 stavki za instantno otvaranje početne stranice (<300 KB GZIP)."""
+    """Izdvaja top ~1.100 JEDINSTVENIH stavki za instantno otvaranje početne stranice (<320 KB GZIP)."""
     selected = []
     seen_ids = set()
+    seen_media_tmdb = set()
+    seen_title_keys = set()
 
-    def add_slice(items_slice):
+    def add_unique_slice(items_slice, limit_count):
+        added = 0
         for it in items_slice:
+            if added >= limit_count:
+                break
             aid = it.get("archive_id")
-            if aid and aid not in seen_ids:
-                seen_ids.add(aid)
-                selected.append(it)
+            if not aid or aid in seen_ids:
+                continue
+            mtype = it.get("media_type") or "movie"
+            mid = int(it.get("tmdb_id") or 0)
+            if mid > 0:
+                mt_key = (mtype, mid)
+                if mt_key in seen_media_tmdb:
+                    continue
+                seen_media_tmdb.add(mt_key)
+            t_norm = "".join(ch for ch in str(it.get("title") or "").lower() if ch.isalnum())
+            yr = int(it.get("release_year") or 0)
+            if t_norm:
+                tk = (mtype, t_norm, yr)
+                if tk in seen_title_keys:
+                    continue
+                seen_title_keys.add(tk)
+            seen_ids.add(aid)
+            selected.append(it)
+            added += 1
 
     movies = [x for x in catalog_items if x.get("media_type") == "movie"]
     series = [x for x in catalog_items if x.get("media_type") == "series"]
     concerts = [x for x in catalog_items if x.get("media_type") == "concert"]
 
-    # Featured + Top 650 filmova/crtića po popularnosti
-    add_slice([x for x in movies if x.get("is_featured")][:80])
-    add_slice(movies[:650])
-    # Top 250 serija
-    add_slice(series[:250])
-    # Top 250 koncerata
-    add_slice(concerts[:250])
+    # Featured + Top 650 jedinstvenih filmova/crtića po popularnosti
+    add_unique_slice([x for x in movies if x.get("is_featured")], 80)
+    add_unique_slice(movies, 650)
+    # Top 250 jedinstvenih serija
+    add_unique_slice(series, 250)
+    # Top 250 jedinstvenih koncerata
+    add_unique_slice(concerts, 250)
 
     return selected
 
