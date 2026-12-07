@@ -72,7 +72,7 @@ from sync_series_and_cartoons import (
 )
 
 mem_lock = threading.RLock()
-MAX_DURATION_SECONDS = 42 * 60
+MAX_DURATION_SECONDS = 52 * 60
 
 PROTECTED_GENRE_SET = {
     "18+ soft", "18+ hard", "18+",
