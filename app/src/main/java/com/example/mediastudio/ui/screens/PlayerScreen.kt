@@ -1565,7 +1565,7 @@ fun PlayerScreen(
                                                         if (trCues.isNotEmpty()) {
                                                             cachedAutoTranslatedCues = trCues
                                                             rawActiveCues = trCues
-                                                            subtitleList = listOf(PlayerSubtitleOption(autoName, "HR-DB", "cached://$safeCacheSlug")) + subs
+                                                            subtitleList = listOf(PlayerSubtitleOption(autoName, "HR-DB", "cached://$safeSlug")) + subs
                                                             saveSubtitleToSupabase(dbKey, bestSub.fileName, trCues)
                                                             quickHudMessage = "✅ Prevedeno na hrvatski"
                                                             quickHudTick++
