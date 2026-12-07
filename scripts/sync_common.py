@@ -698,9 +698,40 @@ def verify_stream_url_playable(url):
     return False
 
 
+def _log_upserted_catalog_rows(saved_list, script_name, run_id):
+    if not saved_list:
+        return
+    for item in saved_list:
+        if not isinstance(item, dict):
+            continue
+        aid = str(item.get("archive_id") or "")
+        if aid.startswith(("checkpoint:", "tv_queue:", "tv_queue_done:", "series_seed:", "bundle_checked:")):
+            continue
+        if float(item.get("popularity_score") or 0.0) <= -900.0 and not item.get("is_valid", True):
+            continue
+        record_catalog_audit(
+            action="UPSERT",
+            catalog_row_id=item.get("id"),
+            archive_id=aid,
+            tmdb_id=item.get("tmdb_id") or 0,
+            title=item.get("title") or "",
+            before_state=None,
+            after_state={
+                "archive_id": aid,
+                "tmdb_id": item.get("tmdb_id") or 0,
+                "title": item.get("title") or "",
+                "media_type": item.get("media_type") or "",
+                "genres": item.get("genres") or [],
+                "is_valid": item.get("is_valid", True),
+                "last_updated_by": f"{script_name} | {run_id}",
+            },
+        )
+
+
 def supabase_upsert(table, rows, conflict_col):
     if not rows or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return []
+    script_name, run_id = get_active_script_context()
     conflict_cols = [c.strip() for c in conflict_col.split(",") if c.strip()]
     if conflict_cols:
         deduped_map = {}
@@ -712,11 +743,29 @@ def supabase_upsert(table, rows, conflict_col):
             deduped_map[key] = row
         rows = list(deduped_map.values())
 
+    if table == "catalog_items":
+        stamped_rows = []
+        for row in rows:
+            r_copy = dict(row)
+            r_copy["last_updated_by"] = f"{script_name} | {run_id}"
+            stamped_rows.append(r_copy)
+        rows = stamped_rows
+
     url = f"{SUPABASE_URL}/rest/v1/{table}?on_conflict={conflict_col}"
     try:
         r = session.post(url, headers=SB_HEADERS, json=rows, timeout=(3, 8))
         if r.status_code in (200, 201):
-            return r.json()
+            res_json = r.json()
+            if table == "catalog_items":
+                _log_upserted_catalog_rows(res_json, script_name, run_id)
+            return res_json
+        if r.status_code == 400 and "last_updated_by" in str(r.text) and table == "catalog_items":
+            rows = [{k: v for k, v in row.items() if k != "last_updated_by"} for row in rows]
+            r_retry = session.post(url, headers=SB_HEADERS, json=rows, timeout=(3, 8))
+            if r_retry.status_code in (200, 201):
+                res_json = r_retry.json()
+                _log_upserted_catalog_rows(res_json, script_name, run_id)
+                return res_json
         print(
             f"[Supabase greška {table}] HTTP {r.status_code} (paket {len(rows)}): {r.text}",
             flush=True
@@ -729,7 +778,10 @@ def supabase_upsert(table, rows, conflict_col):
         try:
             r_one = session.post(url, headers=SB_HEADERS, json=[single], timeout=(3, 6))
             if r_one.status_code in (200, 201):
-                saved_rows.extend(r_one.json())
+                one_json = r_one.json()
+                if table == "catalog_items":
+                    _log_upserted_catalog_rows(one_json, script_name, run_id)
+                saved_rows.extend(one_json)
             else:
                 ident = single.get("archive_id") or single.get("name") or single.get("id")
                 title = single.get("title") or single.get("name") or ""
