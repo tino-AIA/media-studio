@@ -293,53 +293,59 @@ fun DetailsScreen(
             val sbItem = SupabaseRepository.getCatalogItem(movie.identifier)
             if (sbItem != null) {
                 resolvedStreamUrl = sbItem.streamUrl.takeIf { it.startsWith("http") } ?: ""
-                imageUrl = sbItem.posterUrl.ifBlank {
-                    PosterFetcher.fetchPoster(movie.title, isSeries = false, movie.identifier)
+                val rawSbPoster = sbItem.posterUrl.trim()
+                val isGenericArchivePoster = rawSbPoster.isBlank() || rawSbPoster.contains("archive.org/services/img/")
+                imageUrl = if (!isGenericArchivePoster) {
+                    rawSbPoster
+                } else {
+                    PosterFetcher.fetchPoster(sbItem.title.ifBlank { movie.title }, isSeries = (sbItem.mediaType == "series"), movie.identifier)
                 }
                 val yearStr = if (sbItem.releaseYear > 0) sbItem.releaseYear.toString() else (movie.year ?: "")
+                val matchedAuthor = if (movie.identifier.contains(",tmdb-")) {
+                    val authorSlug = movie.identifier.substringBefore(",tmdb-")
+                    SupabaseRepository.getAuthors()
+                        .find { it.archiveId.equals(authorSlug, ignoreCase = true) }?.name ?: ""
+                } else {
+                    ""
+                }
+
+                // Instantni prikaz osnovnih podataka iz Supabasea bez čekanja na Archive.org!
+                val initialSheet = StructuredDetailSheet(
+                    kind = if (sbItem.mediaType == "concert") DetailKind.CONCERT else DetailKind.MOVIE_OR_FEATURE_ANIM,
+                    genre = formatGenresHr(sbItem.genres, isGenuineExYuSource(sbItem.title, movie.identifier, sbItem.genres)),
+                    year = yearStr,
+                    director = matchedAuthor,
+                    synopsis = sbItem.descriptionHr.takeIf { it.isNotBlank() && !needsCroatianTranslation(it) }.orEmpty()
+                )
+                detailSheet = initialSheet
+                movieInfo = MovieFullInfo(
+                    qualities = emptyList(),
+                    description = initialSheet.synopsis,
+                    year = yearStr,
+                    director = matchedAuthor
+                )
+                isLoading = false
+
+                // Brzo dopunjavanje detalja na hrvatskom isključivo s TMDB / Wikipedije (bez Archive.org opisa)
                 val dbDescription = sbItem.descriptionHr.ifBlank {
                     SupabaseRepository.loadItemDescription(movie.identifier)
                 }
-
-                if (movie.identifier.contains(",tmdb-")) {
-                    val authorSlug = movie.identifier.substringBefore(",tmdb-")
-                    val matchedAuthor = SupabaseRepository.getAuthors()
-                        .find { it.archiveId.equals(authorSlug, ignoreCase = true) }?.name ?: ""
-                    val built = buildStructuredSheet(
-                        title = sbItem.title,
-                        identifier = movie.identifier,
-                        sbItem = sbItem,
-                        yearHint = yearStr,
-                        directorHint = matchedAuthor,
-                        dbDescription = dbDescription,
-                        archiveFallbackDesc = ""
-                    )
-                    movieInfo = MovieFullInfo(
-                        qualities = emptyList(),
-                        description = built.synopsis,
-                        year = built.year.ifBlank { yearStr },
-                        director = built.director.ifBlank { matchedAuthor }
-                    )
-                    detailSheet = built
-                } else {
-                    val info = ArchiveMetadataModule.fetchMovieFullInfo(movie.identifier)
-                    val mergedYear = yearStr.ifEmpty { info.year }
-                    val cleanArchiveDesc = if (info.description.startsWith("Opis za ovaj naslov")) "" else info.description
-                    val built = buildStructuredSheet(
-                        title = sbItem.title.ifBlank { movie.title },
-                        identifier = movie.identifier,
-                        sbItem = sbItem,
-                        yearHint = mergedYear,
-                        directorHint = info.director,
-                        dbDescription = dbDescription,
-                        archiveFallbackDesc = cleanArchiveDesc
-                    )
-                    movieInfo = info.copy(
-                        year = built.year.ifBlank { mergedYear },
-                        description = built.synopsis
-                    )
-                    detailSheet = built
-                }
+                val built = buildStructuredSheet(
+                    title = sbItem.title.ifBlank { movie.title },
+                    identifier = movie.identifier,
+                    sbItem = sbItem,
+                    yearHint = yearStr,
+                    directorHint = matchedAuthor,
+                    dbDescription = dbDescription,
+                    archiveFallbackDesc = ""
+                )
+                movieInfo = MovieFullInfo(
+                    qualities = emptyList(),
+                    description = built.synopsis,
+                    year = built.year.ifBlank { yearStr },
+                    director = built.director.ifBlank { matchedAuthor }
+                )
+                detailSheet = built
             } else {
                 imageUrl = PosterFetcher.fetchPoster(movie.title, isSeries = false, movie.identifier)
                 val info = ArchiveMetadataModule.fetchMovieFullInfo(movie.identifier)
@@ -1260,9 +1266,10 @@ private suspend fun buildStructuredSheet(
     val dbDescHr = cleanWikiMarkupHr(ensureHrText(dbDescription))
     val archiveDescHr = cleanWikiMarkupHr(ensureHrText(archiveFallbackDesc))
 
+    val safeDbHr = dbDescHr.takeIf { it.isNotBlank() && !needsCroatianTranslation(it) }.orEmpty()
     var synopsisHr = tmdbDetails.overviewHr
         .ifBlank { wikiHr }
-        .ifBlank { dbDescHr }
+        .ifBlank { safeDbHr }
         .ifBlank { archiveDescHr }
 
     val combinedMetaSource = listOf(wikiHr, dbDescHr)
@@ -1528,3 +1535,4 @@ private fun TvHighlightIconButton(
         content()
     }
 }
+    
