@@ -923,7 +923,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private val bannedCountriesSet = setOf(
-        "KR", "CN", "TW", "HK", "IN", "MY", "ID", "PH", "TH", "VN",
+        "KR", "CN", "TW", "HK", "JP", "IN", "MY", "ID", "PH", "TH", "VN",
         "SA", "AE", "EG", "TR", "GR", "RU", "UA", "RO"
     )
 
@@ -938,18 +938,25 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             """croatia|croatian|serbia|serbian|bosnia|bosnian|slovenia|slovenian|yugoslavia|yugoslav)\b"""
     )
 
-    private fun isProtectedCuratedOrClassicItem(item: SupabaseCatalogItem): Boolean {
+    private fun isExplicitAuthorFilmographyItem(item: SupabaseCatalogItem): Boolean {
         val aidLow = item.archiveId.lowercase()
         if (aidLow.contains("filmography") || aidLow.contains("complete-films")) return true
         val baseId = aidLow.substringBefore(",tmdb-").substringBefore(",mp4").trim()
-        if (baseId in authorArchiveIds.values.map { it.lowercase() }) return true
+        return baseId in authorArchiveIds.values.map { it.lowercase() }
+    }
+
+    private fun isProtectedCuratedOrClassicItem(item: SupabaseCatalogItem): Boolean {
+        if (item.mediaType == "series") return false
+        if (isExplicitAuthorFilmographyItem(item)) return true
+        val lang = item.originalLanguage.trim().lowercase()
+        if (lang in bannedLanguagesSet) return false
         // Kultni svjetski klasici i autorski filmovi s visokom TMDB ocjenom (Stalker, Kurosawa, Kitano, Hausu, Jodorowsky...)
         if (item.tmdbId > 0 && item.rating >= 7.3 && item.popularityScore >= 800.0) return true
         return false
     }
 
     private fun isAllowedRegionAndLanguage(item: SupabaseCatalogItem): Boolean {
-        if (isExYuItem(item) || isProtectedCuratedOrClassicItem(item)) return true
+        if (isExYuItem(item) || isExplicitAuthorFilmographyItem(item)) return true
         if (nonLatinTitleRegex.containsMatchIn(item.title)) return false
 
         val lang = item.originalLanguage.trim().lowercase()
@@ -963,6 +970,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
         if (lang in bannedLanguagesSet) return false
         if (countries.any { it in bannedCountriesSet } && !(langOk && countryOk)) return false
+        if (isProtectedCuratedOrClassicItem(item)) return true
 
         // Kad R2/baza ima popunjen jezik ili državu, zahtijevaj Hollywood / englesko govorno područje / EU produkciju
         if (lang.isNotEmpty() || countries.isNotEmpty()) {
