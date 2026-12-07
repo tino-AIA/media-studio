@@ -1405,8 +1405,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             concerts = concertList
         )
         cachedSnapshot = snapshot
-        cachedGenreKey = null
-        cachedGenreFullRated = emptyList()
+        clearGenreLru()
         return snapshot
     }
 
