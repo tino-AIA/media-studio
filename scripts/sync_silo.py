@@ -70,6 +70,13 @@ SILO_SEED_IDENTIFIERS = [
     "silo-2023-s02",
     "silo.2023.s02",
     "silo.-s-02",
+    "silo.-s-02-e-04.1080p.-atvp.-web-dl",
+    "silo.-s-02-e-05.1080p.-atvp.-web-dl",
+    "silo.-s-02-e-06.1080p.-atvp.-web-dl",
+    "silo.-s-02-e-07.1080p.-atvp.-web-dl",
+    "silo.-s-02-e-08.1080p.-atvp.-web-dl",
+    "silo.-s-02-e-09.1080p.-atvp.-web-dl",
+    "silo.-s-02-e-10.1080p.-atvp.-web-dl",
     "silo_season-3",
     "silo-season-3",
     "silo_s03",
@@ -81,13 +88,18 @@ SILO_SEED_IDENTIFIERS = [
     "silo.-s-03-e-04.1080p.-atvp.-web-dl",
     "silo.-s-03-e-05.1080p.-atvp.-web-dl",
     "silo.-s-03-e-06.1080p.-atvp.-web-dl",
+    "silo.s03e07.1080p.web",
+    "silo.s03e08.1080p.web",
+    "silo.s03e09.1080p.web",
 ]
 
+# Wildcard upiti (silo*) + nazivi epizoda S02E04-E10 jer uploadi s točkama/crticama (silo.s02e04 / silo.-s-02-e-04)
+# nisu pogodeni obicnim upitom title:"Silo"
 SILO_ARCHIVE_QUERIES = [
-    'title:"Silo" AND ("Season 1" OR "S01" OR "S 01" OR "1x01" OR "1x02") AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
-    'title:"Silo" AND ("Season 2" OR "S02" OR "S 02" OR "2x01" OR "2x02" OR "The Engineer") AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
-    'title:"Silo" AND ("Season 3" OR "S03" OR "S 03" OR "3x01" OR "3x02") AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
-    '(identifier:silo*s02* OR identifier:silo*s-02* OR identifier:silo*season*2* OR identifier:silo*s03* OR identifier:silo*s-03* OR identifier:silo*season*3*) AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
+    '(title:silo* OR identifier:silo*) AND (s02* OR s-02* OR "season 2" OR season-2 OR 2x0* OR 2x10) AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
+    '(title:silo* OR identifier:silo*) AND ("Harmonium" OR "Descent" OR "Barricades" OR "The Dive" OR "Book of Quinn" OR "Safeguard" OR "Into the Fire") AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
+    '(title:silo* OR identifier:silo*) AND (s03* OR s-03* OR "season 3" OR season-3 OR 3x0* OR 3x10) AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
+    '(title:silo* OR identifier:silo*) AND (s01* OR s-01* OR "season 1" OR season-1 OR 1x0* OR 1x10) AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
     'title:"Silo" AND (year:2023 OR year:2024 OR year:2025 OR year:2026) AND mediatype:(movies OR data OR texts OR software OR opensource OR web) AND -subject:trailer',
 ]
 
@@ -127,7 +139,7 @@ def summarize_episodes(eps):
 
 def run_silo_sync():
     start_ts = time.monotonic()
-    print("=== [SILO DEDICATED SYNC] Pregled baze i dubinsko prikupljanje svih epizoda (S01 / S02 / S03) ===", flush=True)
+    print("=== [SILO DEDICATED SYNC v2] Wildcard pretraga (S01 / S02E01-10 / S03) ===", flush=True)
 
     existing_rows = fetch_existing_silo_rows()
     print(f"1/4 Pronađeno {len(existing_rows)} postojećih redaka u bazi za Silos (tmdb_id={SILO_TMDB_ID}).", flush=True)
@@ -175,7 +187,7 @@ def run_silo_sync():
     if not overview_hr:
         overview_hr = ensure_croatian_overview((tv_en or {}).get("overview") or "", tmdb_id=SILO_TMDB_ID)
 
-    print("2/4 Pretraga Archive.org po svim poznatim ID-evima i upitima za Silo...", flush=True)
+    print("2/4 Pretraga Archive.org s wildcardima (title:silo* / identifier:silo*) za sve epizode...", flush=True)
     docs_by_id = {}
     for sid in SILO_SEED_IDENTIFIERS:
         docs_by_id[sid] = {"identifier": sid, "title": "Silo"}
@@ -187,7 +199,7 @@ def run_silo_sync():
                 "q": q,
                 "fl[]": ["identifier", "title", "year", "downloads"],
                 "sort[]": "downloads desc",
-                "rows": 80,
+                "rows": 120,
                 "output": "json",
             },
         )
@@ -329,7 +341,7 @@ def run_silo_sync():
     flush_audit_log(force=True)
     elapsed = time.monotonic() - start_ts
     print(
-        f"=== [SILO DEDICATED SYNC] Završeno za {elapsed:.1f}s! "
+        f"=== [SILO DEDICATED SYNC v2] Završeno za {elapsed:.1f}s! "
         f"Stanje u bazi po sezonama: {summarize_episodes(final_episodes)} (ukupno {len(final_episodes)} ep.). ===",
         flush=True,
     )
