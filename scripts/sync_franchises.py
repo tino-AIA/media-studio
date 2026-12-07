@@ -259,6 +259,7 @@ CURATED_HOLLYWOOD_FRANCHISES = [
 # Dodatni ručno uključeni TMDB ID-jevi za specifične franšize (npr. Dina 1984 + 2021 + 2024, Men in Black + International)
 EXTRA_FRANCHISE_TMDB_IDS = {
     726871: [841, 438631, 693134],
+    87096: [19995, 76600, 83533],
     86055: [607, 608, 41154, 479455],
 }
 
