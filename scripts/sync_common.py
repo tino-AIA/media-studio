@@ -115,7 +115,7 @@ EX_YU_DUB_ALLOW_RE = re.compile(
     r"(?i)(?:^|[\W_])(?:hr|hrv|cro|croatian|hrvatski|sr|srp|serbian|srpski|bs|bos|bosnian|bosanski|sl|slv|slovenian|slovenski|ex[\s._-]*yu|sinkronizirano|sinhronizovano)(?:$|[\W_])"
 )
 MAINSTREAM_PRODUCTION_LANGS = {
-    "en", "es", "fr", "it", "de", "pt", "nl", "sv", "da", "no", "fi", "is",
+    "en", "es", "ca", "gl", "eu", "fr", "it", "de", "pt", "nl", "sv", "da", "no", "fi", "is",
     "cs", "sk", "pl", "hu", "lv", "lt", "et", "ee",
 } | EX_YU_LANGUAGES
 EX_YU_COUNTRIES = {"YU", "HR", "RS", "BA", "SI", "MK", "ME"}
@@ -403,6 +403,9 @@ CURATED_CANON_DIRECTORS = {
     "giuseppe tornatore", "costa-gavras", "louis malle", "jacques rivette", "carl theodor dreyer",
     "gaspar noé", "leos carax", "sion sono", "takashi miike", "nobuhiko obayashi",
     "kenji mizoguchi", "yasujiro ozu", "masaki kobayashi",
+    "ishirō honda", "ishiro honda", "jun fukuda", "kazuki ōmori", "kazuki omori",
+    "nagisa ōshima", "nagisa oshima", "trần anh hùng", "tran anh hung",
+    "ousmane sembène", "ousmane sembene", "lou ye", "sammo hung", "king hu",
 }
 
 
@@ -452,11 +455,18 @@ def is_allowed_mainstream_production(details):
     if bool(countries & _STRICT_BANNED_COUNTRIES) and not (is_mainstream_lang and is_mainstream_country):
         return False
 
+    title_blob_low = f"{details.get('orig_title') or ''} {details.get('hr_title') or ''}".lower()
+    if "godzilla" in title_blob_low or "gojira" in title_blob_low:
+        return True
+
+    is_kids_or_anim = bool(g_ids & {16, 10751}) or bool(KIDS_AND_ANIMATED_SERIES_RE.search(title_blob_low))
+    min_votes_req = 0 if is_kids_or_anim else 1
+
     if is_mainstream_lang and (not countries or is_mainstream_country):
-        return vote_cnt >= 1
+        return vote_cnt >= min_votes_req
 
     if is_mainstream_country and (not orig_lang or orig_lang in {"xx", "und", "la", "yi", "eo"}):
-        return vote_cnt >= 1
+        return vote_cnt >= min_votes_req
 
     return False
 
