@@ -42,7 +42,10 @@ from sync_common import (
     TMDB_API_KEY,
     TMDB_BASE,
     TMDB_IMG_BACKDROP,
+    CURATED_CANON_ARCHIVE_SLUGS,
+    TALK_SHOW_OR_GAME_SHOW_RE,
     TMDB_IMG_POSTER,
+    is_future_release,
     clean_filename_to_title,
     compute_hollywood_popularity_score,
     compute_true_quality_score,
@@ -358,6 +361,15 @@ def fix_ghosted_series_and_enrich_tv(deadline_ts):
     def process_series(sr):
         if time.monotonic() > deadline_ts:
             return
+        s_title = str(sr.get("title") or "")
+        s_aid = str(sr.get("archive_id") or "")
+        if TALK_SHOW_OR_GAME_SHOW_RE.search(f"{s_title} {s_aid}"):
+            supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
+            with mem_lock:
+                fixed_genres[0] += 1
+            print(f"  ✕ [TALK-SHOW / KVIZ UGAŠEN] {s_title} [{s_aid}]", flush=True)
+            return
+
         mid = int(sr.get("tmdb_id") or 0)
         old_g = list(sr.get("genres") or [])
         has_valid_series_g = bool(set(old_g) & RECOGNIZED_SERIES_GENRES)
@@ -379,6 +391,15 @@ def fix_ghosted_series_and_enrich_tv(deadline_ts):
 
         patch = {}
         if tv_det:
+            tv_type = str(tv_det.get("type") or "").strip().lower()
+            if tv_type in {"talk show", "news"} or TALK_SHOW_OR_GAME_SHOW_RE.search(
+                f"{tv_det.get('original_name') or ''} {tv_det.get('name') or ''}"
+            ):
+                supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
+                with mem_lock:
+                    fixed_genres[0] += 1
+                print(f"  ✕ [TALK-SHOW / VIJESTI UGAŠEN] {s_title} [{s_aid}]", flush=True)
+                return
             orig_lang = str(tv_det.get("original_language") or "").lower().strip()
             countries = sorted({str(c).upper().strip() for c in (tv_det.get("origin_country") or []) if c})
             if orig_lang and str(sr.get("original_language") or "").lower() != orig_lang:
@@ -643,6 +664,9 @@ def match_zero_tmdb_movies(deadline_ts):
         print("  ✓ Nema neuparenih filmova izvan kratkih crtića i 18+.", flush=True)
         return
 
+    active_existing = fetch_paged_rows("tmdb_id", "media_type=eq.movie&is_valid=eq.true&tmdb_id=gt.0", page_size=1000)
+    existing_active_tmdbs = {int(x["tmdb_id"]) for x in active_existing if int(x.get("tmdb_id") or 0) > 0}
+
     print(f"  Provjeravam {len(candidates)} filmova bez tmdb_id na TMDB-u...", flush=True)
     matched = [0]
 
@@ -665,7 +689,11 @@ def match_zero_tmdb_movies(deadline_ts):
             return
 
         best_hit = hits[0]
+        if is_future_release(best_hit.get("release_date") or ""):
+            return
         hit_y = extract_year_from_text(best_hit.get("release_date") or "")
+        if hit_y > 2026:
+            return
         if target_y > 0 and hit_y > 0 and abs(target_y - hit_y) > 1:
             return
 
@@ -678,6 +706,12 @@ def match_zero_tmdb_movies(deadline_ts):
         mid = int(best_hit.get("id") or 0)
         if mid <= 0:
             return
+        with mem_lock:
+            if mid in existing_active_tmdbs:
+                supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+                print(f"  🧹 [DUPLIKAT UGAŠEN] {raw_t} (tmdb={mid} već aktivan u bazi)", flush=True)
+                return
+            existing_active_tmdbs.add(mid)
         det = get_tmdb_movie_details(mid)
         if not det:
             return
@@ -792,7 +826,7 @@ def harmonize_all_incomplete_movies(deadline_ts):
         aid = str(row.get("archive_id") or "")
         old_genres = list(row.get("genres") or [])
         protected_tags = [g for g in old_genres if str(g).lower() in PROTECTED_GENRE_SET]
-        is_author_protected = is_protected_author_item(aid)
+        is_author_protected = is_protected_author_item(aid) or any(s in aid.lower() for s in CURATED_CANON_ARCHIVE_SLUGS)
         is_protected = bool(protected_tags) or is_author_protected
 
         details = get_tmdb_movie_details(mid)
@@ -952,6 +986,76 @@ def run_harmonize_legacy_catalog():
                         },
                     )
                     print("  ↺ [ISPRAVAK] Song Of The South (4K) premješten iz koncerata u Disney filmove.", flush=True)
+    except Exception:
+        pass
+
+    # Popravak sintetičkog ID-a 841001 za Dina: Alternative Edition Redux (Spicediver) -> pravi tmdb_id=841
+    try:
+        r_dune = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,archive_id,tmdb_id,is_valid&archive_id=ilike.*dune-1984-alternative-edition-redux*",
+            headers=SB_HEADERS,
+            timeout=(5, 15),
+        )
+        if r_dune.status_code == 200:
+            det_dune = get_tmdb_movie_details(841)
+            for item in (r_dune.json() or []):
+                supabase_patch_row(
+                    "catalog_items",
+                    item["id"],
+                    {
+                        "tmdb_id": 841,
+                        "title": "Dina: Alternative Edition Redux (Spicediver)",
+                        "release_year": 1984,
+                        "genres": ["Sci-Fi klasici", "Akcija i avantura"],
+                        "original_language": "en",
+                        "production_countries": ["US"],
+                        "description_hr": (det_dune or {}).get("overview_hr") or "",
+                        "poster_url": f"{TMDB_IMG_POSTER}{det_dune['poster_path']}" if (det_dune or {}).get("poster_path") else "",
+                        "is_valid": True,
+                    },
+                )
+                print("  ↺ [ISPRAVAK] Dina: Alternative Edition Redux vraćena pod tmdb_id=841.", flush=True)
+    except Exception:
+        pass
+
+    # Prebacivanje Eine Armee Gretchen (Ona Vragovi SS-a) u 18+ Soft i povrat kultnih klasika / crtića
+    canon_restore_slugs = [
+        "hausu-1977-obayashi",
+        "aelita-queen-of-mars-1924",
+        "storm-over-asia-1928",
+        "the-house-on-trubnaya-1928",
+        "zvenigora.-1928",
+        "about-dry-grasses-ceylan",
+        "max-and-ruby-dvd-collection",
+        "vintage-vhs-scamper-the-penguin",
+        "vintage-vhs-aladdin-and-his-magic-lamp",
+        "the.-monkey.-king.-conquers.-the.-demon.-1985",
+    ]
+    for slug in canon_restore_slugs:
+        try:
+            r_c = requests.get(
+                f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,archive_id,is_valid&archive_id=ilike.*{slug}*",
+                headers=SB_HEADERS,
+                timeout=(5, 15),
+            )
+            if r_c.status_code == 200:
+                for it in (r_c.json() or []):
+                    if not it.get("is_valid", True):
+                        supabase_patch_row("catalog_items", it["id"], {"is_valid": True})
+                        print(f"  ↺ [VRAĆEN KLASIK/CRTIĆ] {it.get('archive_id')}", flush=True)
+        except Exception:
+            pass
+
+    try:
+        r_gretchen = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?select=id,title&tmdb_id=eq.86493",
+            headers=SB_HEADERS,
+            timeout=(5, 15),
+        )
+        if r_gretchen.status_code == 200:
+            for it in (r_gretchen.json() or []):
+                supabase_patch_row("catalog_items", it["id"], {"genres": ["18+ Soft", "Ratni"], "is_valid": True})
+                print(f"  ↺ [PREBAČENO U 18+ SOFT] {it.get('title')}", flush=True)
     except Exception:
         pass
 
