@@ -26,7 +26,7 @@ def _fast_timeout_request(self, method, url, *args, **kwargs):
 def _fast_api_request(method, url, **kwargs):
     if "supabase.co" in str(url):
         kwargs["timeout"] = (5, 25)
-        return _ORIG_API_REQUEST(self, method, url, **kwargs)
+        return _ORIG_API_REQUEST(method, url, **kwargs)
     kwargs["timeout"] = (3, 6)
     return _ORIG_API_REQUEST(method, url, **kwargs)
 
