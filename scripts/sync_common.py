@@ -413,7 +413,8 @@ CURATED_CANON_DIRECTORS = {
 
 TALK_SHOW_OR_GAME_SHOW_RE = re.compile(
     r"(?i)(?:\b(?:late\s+show|tonight\s+show|late\s+night|late\s+late\s+show|kelly\s+clarkson\s+show|"
-    r"the\s+view|hollywood\s+squares|colbert\s+report|daily\s+show|jimmy\s+kimmel|conan\b|"
+    r"the\s+view|hollywood\s+squares|colbert\s+report|daily\s+show|jimmy\s+kimmel|"
+    r"conan(?!\s+(?:the\s+)?(?:adventurer|barbarian|destroyer))\b|"
     r"ellen\s+degeneres|oprah\s+winfrey|jay\s+leno|david\s+letterman|seth\s+meyers|james\s+corden|"
     r"stephen\s+colbert|jimmy\s+fallon|jeopardy|wheel\s+of\s+fortune|price\s+is\s+right|"
     r"family\s+feud|who\s+wants\s+to\s+be\s+a\s+millionaire|das!|talk\s+show|game\s+show)\b)"
