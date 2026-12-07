@@ -725,8 +725,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _timeMachineDecade.value = decadeKey
         savedGenreScrollIndex = 0
         savedGenreScrollOffset = 0
-        cachedGenreKey = null
-        cachedGenreFullRated = emptyList()
+        clearGenreLru()
         _genreMovies.value = emptyList()
         loadGenrePage(1)
     }
@@ -783,11 +782,24 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var cachedSnapshot: CatalogSnapshot? = null
 
-    @Volatile
-    private var cachedGenreKey: String? = null
+    private val genreLruCache = object : LinkedHashMap<String, List<RatedMovie>>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<RatedMovie>>?): Boolean = size > 8
+    }
 
-    @Volatile
-    private var cachedGenreFullRated: List<RatedMovie> = emptyList()
+    @Synchronized
+    private fun getGenreFromLru(key: String): List<RatedMovie>? = genreLruCache[key]
+
+    @Synchronized
+    private fun putGenreToLru(key: String, list: List<RatedMovie>) {
+        if (list.isNotEmpty()) {
+            genreLruCache[key] = list
+        }
+    }
+
+    @Synchronized
+    private fun clearGenreLru() {
+        genreLruCache.clear()
+    }
 
     init {
         loadFavorites()
@@ -1848,8 +1860,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         savedGenreScrollIndex = 0
         savedGenreScrollOffset = 0
         _lastFocusedMovieId.value = null
-        cachedGenreKey = null
-        cachedGenreFullRated = emptyList()
         _genreMovies.value = emptyList()
         loadGenrePage(1)
     }
@@ -1902,8 +1912,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val isHardMode = subMode == "HARD"
                     val adultTargetKey = "ADULT_${subMode}_${SupabaseRepository.getCatalogItems().size}"
 
-                    val combinedAdult = if (cachedGenreKey == adultTargetKey && cachedGenreFullRated.isNotEmpty()) {
-                        cachedGenreFullRated
+                    val cachedAdultList = getGenreFromLru(adultTargetKey)
+                    val combinedAdult = if (!cachedAdultList.isNullOrEmpty()) {
+                        cachedAdultList
                     } else {
                         if (_genreMovies.value.isEmpty()) {
                             _isGenreLoading.value = true
@@ -1951,8 +1962,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                             .distinctBy { yearParenRegex.replace(it.movie.title.lowercase(), "").trim() }
 
                         if (merged.isNotEmpty()) {
-                            cachedGenreKey = adultTargetKey
-                            cachedGenreFullRated = merged
+                            putGenreToLru(adultTargetKey, merged)
                         }
                         merged
                     }
@@ -1975,9 +1985,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val decadeSuffix = if (genre.isTimeMachineCategory) "_${_timeMachineDecade.value}" else ""
-                val targetKey = "${genre.title}_${genre.isSeriesCategory}_${genre.isAnimationCategory}_${genre.isConcertCategory}$decadeSuffix"
-                val allRated = if (cachedGenreKey == targetKey && cachedGenreFullRated.isNotEmpty()) {
-                    cachedGenreFullRated
+                val catalogSizeTag = SupabaseRepository.getCatalogItems().size
+                val targetKey = "${genre.title}_${genre.isSeriesCategory}_${genre.isAnimationCategory}_${genre.isConcertCategory}${decadeSuffix}_$catalogSizeTag"
+                val cachedList = getGenreFromLru(targetKey)
+                val allRated = if (!cachedList.isNullOrEmpty()) {
+                    cachedList
                 } else {
                     if (_genreMovies.value.isEmpty()) {
                         _isGenreLoading.value = true
@@ -1992,8 +2004,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         if (mapped.isNotEmpty()) {
-                            cachedGenreKey = targetKey
-                            cachedGenreFullRated = mapped
+                            putGenreToLru(targetKey, mapped)
                         }
                         mapped
                     }
