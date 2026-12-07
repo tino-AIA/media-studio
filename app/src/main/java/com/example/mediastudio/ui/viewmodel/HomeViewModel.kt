@@ -883,35 +883,36 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val strictBannedRegionRegex = Regex(
-        """(?i)(?:\b(?:japanese|jap|jpn|korean|kor|chinese|chi|mandarin|cantonese|taiwan|taiwanese|hong\s*kong|hk|""" +
+        """(?i)(?:\b(?:korean|kor|chinese|chi|mandarin|cantonese|taiwan|taiwanese|hong\s*kong|hk|""" +
             """hindi|bollywood|tollywood|kollywood|telugu|tamil|urdu|punjabi|bengali|malayalam|marathi|gujarati|kannada|""" +
             """malay|malaysia|indonesian|indonesia|tagalog|bahasa|sinetron|telenovela|""" +
             """thai|tha|vietnamese|vie|arabic|arab|islam|quran|muslim|sheikh|persian|farsi|""" +
-            """turkish|tur|greek|gre|ell|russian|rus|ukrainian|ukr|polish|pol|hungarian|hun|czech|ces|romanian|ron|""" +
-            """anime|hentai|ecchi|yaoi|yuri|toho|toei|shochiku|kadokawa|daiei|nikkatsu|""" +
-            """kamen\s+rider|ultraman|super\s+sentai|gundam|doraemon|kurosawa|miyazaki|ghibli)\b|""" +
+            """turkish|tur|greek|gre|ell|romanian|ron|""" +
+            """hentai|ecchi|yaoi|yuri|kamen\s+rider|ultraman|super\s+sentai|gundam|doraemon)\b|""" +
             """[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0370-\u03FF\u0400-\u04FF\u0600-\u06FF\u0750-\u077F\u0900-\u0D7F])"""
     )
 
     private val allowedLanguagesSet = setOf(
         "en", "hr", "sr", "bs", "sl", "mk", "sh",
-        "fr", "de", "it", "es", "pt", "nl", "sv", "da", "no", "fi"
+        "fr", "de", "it", "es", "pt", "nl", "sv", "da", "no", "fi",
+        "pl", "cs", "sk", "hu", "is", "lv", "lt", "et", "la", "xx", "und"
     )
 
     private val allowedCountriesSet = setOf(
         "US", "GB", "UK", "CA", "AU", "NZ", "IE",
         "HR", "RS", "BA", "SI", "MK", "ME", "YU",
-        "FR", "DE", "IT", "ES", "PT", "NL", "BE", "SE", "DK", "NO", "FI", "AT", "CH"
+        "FR", "DE", "IT", "ES", "PT", "NL", "BE", "SE", "DK", "NO", "FI", "AT", "CH",
+        "PL", "CZ", "SK", "XC", "HU", "IS", "LV", "LT", "EE"
     )
 
     private val bannedLanguagesSet = setOf(
-        "ja", "ko", "zh", "cn", "hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "ur",
-        "ms", "id", "tl", "th", "vi", "ar", "fa", "tr", "el", "ru", "uk", "pl", "cs", "hu", "ro"
+        "ko", "zh", "cn", "hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "ur",
+        "ms", "id", "tl", "th", "vi", "ar", "fa", "tr", "el", "ru", "uk", "ro"
     )
 
     private val bannedCountriesSet = setOf(
-        "JP", "KR", "CN", "TW", "HK", "IN", "MY", "ID", "PH", "TH", "VN",
-        "SA", "AE", "EG", "TR", "GR", "RU", "UA", "PL", "CZ", "HU", "RO"
+        "KR", "CN", "TW", "HK", "IN", "MY", "ID", "PH", "TH", "VN",
+        "SA", "AE", "EG", "TR", "GR", "RU", "UA", "RO"
     )
 
     private val allowedHollywoodEuEnglishRegex = Regex(
@@ -921,11 +922,22 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             """canada|canadian|australia|australian|new\s+zealand|ireland|irish|""" +
             """france|french|germany|german|italy|italian|spain|spanish|portugal|portuguese|""" +
             """netherlands|dutch|belgium|belgian|sweden|swedish|denmark|danish|norway|norwegian|finland|finnish|""" +
-            """austria|austrian|switzerland|swiss|croatia|croatian|serbia|serbian|bosnia|bosnian|slovenia|slovenian|yugoslavia|yugoslav)\b"""
+            """austria|austrian|switzerland|swiss|poland|polish|czech|hungary|hungarian|""" +
+            """croatia|croatian|serbia|serbian|bosnia|bosnian|slovenia|slovenian|yugoslavia|yugoslav)\b"""
     )
 
+    private fun isProtectedCuratedOrClassicItem(item: SupabaseCatalogItem): Boolean {
+        val aidLow = item.archiveId.lowercase()
+        if (aidLow.contains("filmography") || aidLow.contains("complete-films")) return true
+        val baseId = aidLow.substringBefore(",tmdb-").substringBefore(",mp4").trim()
+        if (baseId in authorArchiveIds.values.map { it.lowercase() }) return true
+        // Kultni svjetski klasici i autorski filmovi s visokom TMDB ocjenom (Stalker, Kurosawa, Kitano, Hausu, Jodorowsky...)
+        if (item.tmdbId > 0 && item.rating >= 7.3 && item.popularityScore >= 800.0) return true
+        return false
+    }
+
     private fun isAllowedRegionAndLanguage(item: SupabaseCatalogItem): Boolean {
-        if (isExYuItem(item)) return true
+        if (isExYuItem(item) || isProtectedCuratedOrClassicItem(item)) return true
         if (nonLatinTitleRegex.containsMatchIn(item.title)) return false
 
         val lang = item.originalLanguage.trim().lowercase()
@@ -940,7 +952,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (lang in bannedLanguagesSet) return false
         if (countries.any { it in bannedCountriesSet } && !(langOk && countryOk)) return false
 
-        // Kad R2/baza ima popunjen jezik ili državu, zahtijevaj Hollywood / englesko govorno područje / relevantnu EU produkciju
+        // Kad R2/baza ima popunjen jezik ili državu, zahtijevaj Hollywood / englesko govorno područje / EU produkciju
         if (lang.isNotEmpty() || countries.isNotEmpty()) {
             val lPass = lang.isEmpty() || langOk
             val cPass = countries.isEmpty() || countryOk
