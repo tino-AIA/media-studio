@@ -406,8 +406,33 @@ CURATED_CANON_DIRECTORS = {
     "ishirō honda", "ishiro honda", "jun fukuda", "kazuki ōmori", "kazuki omori",
     "nagisa ōshima", "nagisa oshima", "trần anh hùng", "tran anh hung",
     "ousmane sembène", "ousmane sembene", "lou ye", "sammo hung", "king hu",
+    "nuri bilge ceylan", "yakov protazanov", "vsevolod pudovkin", "alexander dovzhenko", "boris barnet",
 }
 
+
+
+TALK_SHOW_OR_GAME_SHOW_RE = re.compile(
+    r"(?i)(?:\b(?:late\s+show|tonight\s+show|late\s+night|late\s+late\s+show|kelly\s+clarkson\s+show|"
+    r"the\s+view|hollywood\s+squares|colbert\s+report|daily\s+show|jimmy\s+kimmel|conan\b|"
+    r"ellen\s+degeneres|oprah\s+winfrey|jay\s+leno|david\s+letterman|seth\s+meyers|james\s+corden|"
+    r"stephen\s+colbert|jimmy\s+fallon|jeopardy|wheel\s+of\s+fortune|price\s+is\s+right|"
+    r"family\s+feud|who\s+wants\s+to\s+be\s+a\s+millionaire|das!|talk\s+show|game\s+show)\b)"
+)
+
+CURATED_CANON_ARCHIVE_SLUGS = (
+    "dune-david-lynch-1984",
+    "dune-1984-alternative-edition-redux",
+    "dunethecompletesagavimeo",
+    "hausu-1977-obayashi",
+    "aelita-queen-of-mars-1924",
+    "storm-over-asia-1928",
+    "the-house-on-trubnaya-1928",
+    "zvenigora.-1928",
+    "max-and-ruby-dvd-collection",
+    "vintage-vhs-scamper-the-penguin",
+    "vintage-vhs-aladdin-and-his-magic-lamp",
+    "the.-monkey.-king.-conquers.-the.-demon.-1985",
+)
 
 def is_allowed_mainstream_production(details):
     """Dopušta Hollywood (US/CA/AU/NZ/IE), cijelu EU produkciju (uklj. PL/CZ/HU), Ex-Yu
@@ -467,6 +492,14 @@ def is_allowed_mainstream_production(details):
 
     if is_mainstream_country and (not orig_lang or orig_lang in {"xx", "und", "la", "yi", "eo"}):
         return vote_cnt >= min_votes_req
+
+    # Klasici nijemog filma (1915-1929) za Vremeplov -> Nijemi film
+    rel_y = extract_year_from_text(details.get("release_date") or "")
+    if 1915 <= rel_y <= 1929 and vote_cnt >= 35 and vote_avg >= 6.5:
+        return True
+
+    if any(k in title_blob_low for k in ("hausu", "aelita", "storm over asia", "house on trubnaya", "zvenigora", "about dry grasses", "o suhim travama")):
+        return True
 
     return False
 
