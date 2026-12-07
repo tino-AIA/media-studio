@@ -413,7 +413,7 @@ jobs:
   harmonize-legacy-catalog:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'harmonize_legacy'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
