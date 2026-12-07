@@ -52,7 +52,8 @@ private data class TmdbSeriesValidationMeta(
 )
 
 object PosterFetcher {
-    private val cache = mutableMapOf<String, String>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val negativeCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val TMDB_API_KEY = "0eb677c7b027f3fc1502856e48f4da97"
     private const val OMDB_API_KEY = "thewdb"
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
@@ -78,7 +79,8 @@ object PosterFetcher {
         }
 
         val cacheKey = "${isSeries}_$cleanTitle"
-        if (cache.containsKey(cacheKey)) return@withContext cache[cacheKey]!!
+        cache[cacheKey]?.let { return@withContext it }
+        if (negativeCache.containsKey(cacheKey)) return@withContext 
 
         val fallback = "https://archive.org/services/img/$archiveId"
         if (cleanTitle.isBlank() || cleanTitle.length < 2) return@withContext fallback
@@ -89,8 +91,8 @@ object PosterFetcher {
             val url = URL("https://api.themoviedb.org/3/search/$type?api_key=$TMDB_API_KEY&query=$encoded")
             val conn = url.openConnection() as HttpURLConnection
             conn.setRequestProperty("User-Agent", USER_AGENT)
-            conn.connectTimeout = 3000
-            conn.readTimeout = 3000
+            conn.connectTimeout = 1800
+            conn.readTimeout = 1800
             if (conn.responseCode == 200) {
                 val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                 val results = json.optJSONArray("results")
@@ -108,7 +110,8 @@ object PosterFetcher {
             val omdbUrl = URL("https://www.omdbapi.com/?t=$encoded&type=$omdbType&apikey=$OMDB_API_KEY")
             val omdbConn = omdbUrl.openConnection() as HttpURLConnection
             omdbConn.setRequestProperty("User-Agent", USER_AGENT)
-            omdbConn.connectTimeout = 2500
+            omdbConn.connectTimeout = 1800
+            omdbConn.readTimeout = 1800
             if (omdbConn.responseCode == 200) {
                 val omdbJson = JSONObject(omdbConn.inputStream.bufferedReader().use { it.readText() })
                 val poster = omdbJson.optString("Poster")
@@ -124,8 +127,8 @@ object PosterFetcher {
                 val wikiUrl = URL("https://$wikiLang.wikipedia.org/w/api.php?action=query&titles=$encoded&prop=pageimages&pithumbsize=500&format=json&redirects=1")
                 val wConn = wikiUrl.openConnection() as HttpURLConnection
                 wConn.setRequestProperty("User-Agent", USER_AGENT)
-                wConn.connectTimeout = 2500
-                wConn.readTimeout = 2500
+                wConn.connectTimeout = 1800
+                wConn.readTimeout = 1800
                 if (wConn.responseCode == 200) {
                     val wJson = JSONObject(wConn.inputStream.bufferedReader().use { it.readText() })
                     val pages = wJson.optJSONObject("query")?.optJSONObject("pages")
@@ -145,7 +148,8 @@ object PosterFetcher {
             e.printStackTrace()
         }
 
-        // Ne spremamo generic archive.org/services/img/ u trajni cache nego vraćamo prazan string da UI prikaže čistu filmsku karticu
+        // Zapamti neuspješan upit da ne ponavlja 3 HTTP zahtjeva pri brzom listanju redova
+        negativeCache[cacheKey] = System.currentTimeMillis()
         ""
     }
 }
