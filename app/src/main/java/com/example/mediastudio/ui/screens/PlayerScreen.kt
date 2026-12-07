@@ -646,7 +646,7 @@ fun PlayerScreen(
         }
 
         launch {
-            delay(2500L)
+            delay(350L)
             val concertMode = isConcertTitleOrId(identifier, movieTitle)
             if (concertMode) {
                 val archiveOnlySubs = searchAllSubtitles(
@@ -654,7 +654,7 @@ fun PlayerScreen(
                     archiveItemId = cleanArchiveId,
                     movieTitle = movieTitle,
                     movieYear = effectiveYear,
-                    directVideoUrl = directVideoUrl,
+                    directVideoUrl = activeStreamUrl.ifBlank { directVideoUrl },
                     mediaTypeHint = sbMeta?.mediaType,
                     tmdbIdHint = sbMeta?.tmdbId ?: 0,
                     archiveOnly = true
@@ -674,12 +674,6 @@ fun PlayerScreen(
                 }
                 return@launch
             }
-
-            val archiveFpsHint = fetchArchiveVideoFps(cleanArchiveId, directVideoUrl)
-            if (detectedVideoFps <= 0f && archiveFpsHint > 0f) {
-                detectedVideoFps = archiveFpsHint
-            }
-            val targetFpsForPick = if (detectedVideoFps > 0f) detectedVideoFps else archiveFpsHint
 
             val localCached = readCachedTranslatedCues(localCacheFile)
             if (localCached != null && localCached.first.isNotEmpty()) {
@@ -701,12 +695,7 @@ fun PlayerScreen(
 
                 launch {
                     if (fetchSubtitleFromSupabase(subtitleDbKey) == null) {
-                        val storedName = if (cachedFps > 0f) {
-                            "$movieTitle [${formatFpsShort(cachedFps)}fps]"
-                        } else {
-                            movieTitle
-                        }
-                        saveSubtitleToSupabase(subtitleDbKey, storedName, cachedCues)
+                        saveSubtitleToSupabase(subtitleDbKey, movieTitle, cachedCues)
                     }
                 }
 
@@ -715,7 +704,7 @@ fun PlayerScreen(
                     archiveItemId = cleanArchiveId,
                     movieTitle = movieTitle,
                     movieYear = effectiveYear,
-                    directVideoUrl = directVideoUrl,
+                    directVideoUrl = activeStreamUrl.ifBlank { directVideoUrl },
                     mediaTypeHint = sbMeta?.mediaType,
                     tmdbIdHint = sbMeta?.tmdbId ?: 0
                 )
@@ -749,7 +738,7 @@ fun PlayerScreen(
                     archiveItemId = cleanArchiveId,
                     movieTitle = movieTitle,
                     movieYear = effectiveYear,
-                    directVideoUrl = directVideoUrl,
+                    directVideoUrl = activeStreamUrl.ifBlank { directVideoUrl },
                     mediaTypeHint = sbMeta?.mediaType,
                     tmdbIdHint = sbMeta?.tmdbId ?: 0
                 )
@@ -763,7 +752,7 @@ fun PlayerScreen(
                 archiveItemId = cleanArchiveId,
                 movieTitle = movieTitle,
                 movieYear = effectiveYear,
-                directVideoUrl = directVideoUrl,
+                directVideoUrl = activeStreamUrl.ifBlank { directVideoUrl },
                 mediaTypeHint = sbMeta?.mediaType,
                 tmdbIdHint = sbMeta?.tmdbId ?: 0
             )
@@ -776,8 +765,7 @@ fun PlayerScreen(
                 return@launch
             }
 
-            val latestVideoFps = if (detectedVideoFps > 0f) detectedVideoFps else targetFpsForPick
-            val bestSub = pickBestSubtitleOption(foundSubs, latestVideoFps)
+            val bestSub = pickBestSubtitleOption(foundSubs, detectedVideoFps)
             val rawSrt = downloadSubtitleText(bestSub)
             val initialCues = parseSrtContent(rawSrt)
 
@@ -788,14 +776,12 @@ fun PlayerScreen(
                 return@launch
             }
 
-            val fpsTag = if (bestSub.fps > 0f) " • ${formatFpsShort(bestSub.fps)} fps" else ""
-
             if (isCroatianOrRegionalSubtitle(bestSub, initialCues)) {
                 subtitleList = foundSubs
                 activeSubtitleName = bestSub.fileName
                 activeSubtitleFps = bestSub.fps
                 rawActiveCues = initialCues
-                quickHudMessage = "💬 Titlovi: [${bestSub.language}$fpsTag] ${bestSub.fileName}"
+                quickHudMessage = "💬 Titlovi: [${bestSub.language}] ${bestSub.fileName}"
                 quickHudTick++
             } else {
                 val autoOptionName = "🇭🇷 Baza titlova (${bestSub.fileName})"
@@ -807,27 +793,33 @@ fun PlayerScreen(
                 )
 
                 subtitleList = foundSubs
-                activeSubtitleName = bestSub.fileName
+                activeSubtitleName = autoOptionName
                 activeSubtitleFps = bestSub.fps
                 rawActiveCues = initialCues
                 isTranslatingSubtitles = true
-                quickHudMessage = "🌐 Prevodim engleski titl na hrvatski..."
+                quickHudMessage = "🌐 Prevodim početak titla na hrvatski..."
                 quickHudTick++
 
-                val translatedCues = translateCuesToCroatian(initialCues, localCacheFile, bestSub.fps)
+                val translatedCues = translateCuesToCroatian(
+                    cues = initialCues,
+                    cacheFile = localCacheFile,
+                    sourceFps = bestSub.fps,
+                    onFirstChunkReady = { partialHrCues ->
+                        if (activeSubtitleName == autoOptionName && partialHrCues.isNotEmpty()) {
+                            rawActiveCues = partialHrCues
+                            quickHudMessage = "🇭🇷 Hrvatski titlovi spremni (dovršavam ostatak...)"
+                            quickHudTick++
+                        }
+                    }
+                )
                 isTranslatingSubtitles = false
 
                 if (translatedCues.isNotEmpty()) {
                     cachedAutoTranslatedCues = translatedCues
                     subtitleList = listOf(autoOption) + foundSubs
-                    val storedSourceName = if (bestSub.fps > 0f) {
-                        "${bestSub.fileName} [${formatFpsShort(bestSub.fps)}fps]"
-                    } else {
-                        bestSub.fileName
-                    }
-                    val savedInCloud = saveSubtitleToSupabase(subtitleDbKey, storedSourceName, translatedCues)
+                    val savedInCloud = saveSubtitleToSupabase(subtitleDbKey, bestSub.fileName, translatedCues)
 
-                    if (activeSubtitleName == bestSub.fileName) {
+                    if (activeSubtitleName == autoOptionName) {
                         activeSubtitleName = autoOptionName
                         activeSubtitleFps = bestSub.fps
                         rawActiveCues = translatedCues
@@ -1510,10 +1502,79 @@ fun PlayerScreen(
                                     exhaustedAllFallbacks = false
                                     fallbackAttemptsUsed = 0
                                     streamAttemptToken++
+                                    subtitleOffsetMs = 0L
                                     quickHudMessage = "⏳ Učitavam: ${version.label}"
                                     quickHudTick++
                                     startStreamDirect(version.url, savedPos)
                                     showQualityDialog = false
+
+                                    val newCleanId = extractArchiveItemId(identifier, version.url)
+                                    if (rawActiveCues.isEmpty() || subtitleList.isEmpty()) {
+                                        coroutineScope.launch {
+                                            isLoadingSubtitles = true
+                                            val sbItem = resolveSupabaseItemForPlayback(identifier, version.url)
+                                            val dbKey = buildSubtitleDbKey(identifier, version.url)
+                                            val safeSlug = dbKey.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(90)
+                                            val cacheFile = File(context.cacheDir, "sub_hr_v5_$safeSlug.json")
+                                            val cloud = fetchSubtitleFromSupabase(dbKey)
+                                            if (cloud != null && cloud.second.isNotEmpty()) {
+                                                val dbOptName = "🇭🇷 Baza titlova (${cloud.first})"
+                                                cachedAutoTranslatedCues = cloud.second
+                                                activeSubtitleName = dbOptName
+                                                rawActiveCues = cloud.second
+                                                subtitleList = listOf(
+                                                    PlayerSubtitleOption(dbOptName, "HR-DB", "cached://$safeSlug")
+                                                ) + subtitleList
+                                                isLoadingSubtitles = false
+                                                quickHudMessage = "💬 Titlovi učitani iz baze"
+                                                quickHudTick++
+                                                return@launch
+                                            }
+                                            val subs = searchAllSubtitles(
+                                                rawIdentifier = identifier,
+                                                archiveItemId = newCleanId,
+                                                movieTitle = movieTitle,
+                                                movieYear = resolvedMovieYear,
+                                                directVideoUrl = version.url,
+                                                mediaTypeHint = resolvedMediaType ?: sbItem?.mediaType,
+                                                tmdbIdHint = sbItem?.tmdbId ?: 0,
+                                                archiveOnly = isConcertTitleOrId(identifier, movieTitle)
+                                            )
+                                            isLoadingSubtitles = false
+                                            if (subs.isNotEmpty()) {
+                                                subtitleList = subs
+                                                val bestSub = pickBestSubtitleOption(subs, 0f)
+                                                val cues = parseSrtContent(downloadSubtitleText(bestSub))
+                                                if (cues.isNotEmpty()) {
+                                                    if (isCroatianOrRegionalSubtitle(bestSub, cues)) {
+                                                        activeSubtitleName = bestSub.fileName
+                                                        rawActiveCues = cues
+                                                        quickHudMessage = "💬 Titlovi: [${bestSub.language}] ${bestSub.fileName}"
+                                                        quickHudTick++
+                                                    } else {
+                                                        val autoName = "🇭🇷 Baza titlova (${bestSub.fileName})"
+                                                        activeSubtitleName = autoName
+                                                        rawActiveCues = cues
+                                                        isTranslatingSubtitles = true
+                                                        val trCues = translateCuesToCroatian(cues, cacheFile, 0f) { partial ->
+                                                            if (activeSubtitleName == autoName && partial.isNotEmpty()) {
+                                                                rawActiveCues = partial
+                                                            }
+                                                        }
+                                                        isTranslatingSubtitles = false
+                                                        if (trCues.isNotEmpty()) {
+                                                            cachedAutoTranslatedCues = trCues
+                                                            rawActiveCues = trCues
+                                                            subtitleList = listOf(PlayerSubtitleOption(autoName, "HR-DB", "cached://$safeCacheSlug")) + subs
+                                                            saveSubtitleToSupabase(dbKey, bestSub.fileName, trCues)
+                                                            quickHudMessage = "✅ Prevedeno na hrvatski"
+                                                            quickHudTick++
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             )
                         }
@@ -2331,6 +2392,23 @@ private suspend fun loadAllMovieVersions(
 }
 
 private fun buildSubtitleDbKey(identifier: String, directVideoUrl: String): String {
+    val sbItem = SupabaseRepository.getCatalogItem(identifier)
+        ?: directVideoUrl.takeIf { it.isNotBlank() }?.let { SupabaseRepository.findCatalogItemByStreamUrl(it) }
+    if (sbItem != null && sbItem.tmdbId > 0) {
+        if (sbItem.mediaType == "series") {
+            val seMatch = Regex("(?i)\\bS(\\d{1,2})\\s*[-_.]?\\s*E(\\d{1,3})\\b").find(directVideoUrl)
+            if (seMatch != null) {
+                val s = seMatch.groupValues[1].toIntOrNull() ?: 1
+                val e = seMatch.groupValues[2].toIntOrNull() ?: 1
+                return String.format(Locale.US, "tmdb-tv-%d-S%02dE%02d", sbItem.tmdbId, s, e)
+            }
+        }
+        return "tmdb-${sbItem.tmdbId}"
+    }
+    val tmdbSuffix = Regex("(?i),tmdb-(\\d+)").find(identifier)?.groupValues?.get(1)
+    if (!tmdbSuffix.isNullOrBlank()) {
+        return "tmdb-$tmdbSuffix"
+    }
     if (directVideoUrl.contains("archive.org/download/")) {
         return directVideoUrl.substringAfter("archive.org/download/").substringBeforeLast(".")
     }
@@ -2432,36 +2510,7 @@ private fun convertCuesForVideoFps(
     videoFps: Float,
     videoDurationMs: Long
 ): Pair<List<SrtCue>, String> {
-    if (cues.isEmpty()) return emptyList<SrtCue>() to ""
-
-    val normSub = normalizeRuntimeFps(subFps)
-    val normVid = normalizeRuntimeFps(videoFps)
-
-    if (normSub > 0f && normVid > 0f && abs(normSub - normVid) >= 0.5f) {
-        val factor = normSub.toDouble() / normVid.toDouble()
-        val scaled = cues.map { cue ->
-            cue.copy(
-                startMs = (cue.startMs * factor).roundToLong(),
-                endMs = (cue.endMs * factor).roundToLong()
-            )
-        }
-        return scaled to "${formatFpsShort(normSub)} → ${formatFpsShort(normVid)} fps"
-    }
-
-    if (normSub == 0f && normVid == 25.0f && videoDurationMs > 600_000L) {
-        val lastEnd = cues.last().endMs
-        if (lastEnd > (videoDurationMs * 1.025).toLong() && lastEnd < (videoDurationMs * 1.055).toLong()) {
-            val factor = 23.976 / 25.0
-            val scaled = cues.map { cue ->
-                cue.copy(
-                    startMs = (cue.startMs * factor).roundToLong(),
-                    endMs = (cue.endMs * factor).roundToLong()
-                )
-            }
-            return scaled to "23.98 → 25 fps"
-        }
-    }
-
+    // SRT titlovi već koriste stvarne vremenske oznake (ms); automatsko rastezanje po FPS-u kvari početak filma
     return cues to ""
 }
 
@@ -2647,35 +2696,50 @@ private fun isCroatianOrRegionalSubtitle(sub: PlayerSubtitleOption, cues: List<S
 private suspend fun translateCuesToCroatian(
     cues: List<SrtCue>,
     cacheFile: File,
-    sourceFps: Float = 0f
+    sourceFps: Float = 0f,
+    onFirstChunkReady: ((List<SrtCue>) -> Unit)? = null
 ): List<SrtCue> = withContext(Dispatchers.IO) {
     if (cues.isEmpty()) return@withContext emptyList()
     val translatedTexts = MutableList(cues.size) { cues[it].text }
     val batches = cues.indices.chunked(18)
-    val semaphore = Semaphore(5)
+    val priorityBatches = batches.take(3)
+    val remainingBatches = batches.drop(3)
+    val semaphore = Semaphore(6)
+    val markerRegex = Regex("\\[\\s*\\[\\s*(\\d+)\\s*\\]\\s*\\]\\s*([\\s\\S]*?)(?=\\[\\s*\\[\\s*\\d+\\s*\\]\\s*\\]|$)")
 
-    coroutineScope {
-        batches.map { indices ->
-            async {
-                semaphore.withPermit {
-                    val payload = indices.joinToString("\n") { idx ->
-                        val cleanLine = cues[idx].text.replace("\n", " ").trim()
-                        "[[$idx]] $cleanLine"
-                    }
-                    val translatedBatch = requestGoogleTranslateBatch(payload)
-                    if (translatedBatch.isNotBlank()) {
-                        val markerRegex = Regex("\\[\\s*\\[\\s*(\\d+)\\s*\\]\\s*\\]\\s*([\\s\\S]*?)(?=\\[\\s*\\[\\s*\\d+\\s*\\]\\s*\\]|$)")
-                        for (match in markerRegex.findAll(translatedBatch)) {
-                            val idx = match.groupValues[1].toIntOrNull()
-                            val text = match.groupValues[2].trim()
-                            if (idx != null && idx in translatedTexts.indices && text.isNotEmpty()) {
-                                translatedTexts[idx] = text
-                            }
-                        }
+    suspend fun translateBatch(indices: List<Int>) {
+        semaphore.withPermit {
+            val payload = indices.joinToString("\n") { idx ->
+                val cleanLine = cues[idx].text.replace("\n", " ").trim()
+                "[[$idx]] $cleanLine"
+            }
+            val translatedBatch = requestGoogleTranslateBatch(payload)
+            if (translatedBatch.isNotBlank()) {
+                for (match in markerRegex.findAll(translatedBatch)) {
+                    val idx = match.groupValues[1].toIntOrNull()
+                    val text = match.groupValues[2].trim()
+                    if (idx != null && idx in translatedTexts.indices && text.isNotEmpty()) {
+                        translatedTexts[idx] = text
                     }
                 }
             }
-        }.awaitAll()
+        }
+    }
+
+    coroutineScope {
+        priorityBatches.map { b -> async { translateBatch(b) } }.awaitAll()
+    }
+    if (onFirstChunkReady != null) {
+        val partialSnapshot = cues.mapIndexed { index, cue -> cue.copy(text = translatedTexts[index]) }
+        withContext(Dispatchers.Main) {
+            onFirstChunkReady(partialSnapshot)
+        }
+    }
+
+    if (remainingBatches.isNotEmpty()) {
+        coroutineScope {
+            remainingBatches.map { b -> async { translateBatch(b) } }.awaitAll()
+        }
     }
 
     val result = cues.mapIndexed { index, cue ->
@@ -3291,44 +3355,51 @@ private suspend fun searchAllSubtitles(
     val numericImdb = imdbId.removePrefix("tt").trimStart('0')
     val langs = listOf("hrv", "srp", "bos", "eng")
     if (numericImdb.isNotBlank() && numericImdb.all { it.isDigit() }) {
-        for (lang in langs) {
-            try {
-                val apiUrl = if (episodeCtx.isSeries && episodeCtx.season > 0 && episodeCtx.episode > 0) {
-                    "https://rest.opensubtitles.org/search/episode-${episodeCtx.episode}/imdbid-$numericImdb/season-${episodeCtx.season}/sublanguageid-$lang"
-                } else {
-                    "https://rest.opensubtitles.org/search/imdbid-$numericImdb/sublanguageid-$lang"
-                }
-                val conn = URL(apiUrl).openConnection() as HttpURLConnection
-                conn.setRequestProperty("User-Agent", "VLSub 0.10.2")
-                conn.setRequestProperty("X-User-Agent", "VLSub 0.10.2")
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                if (conn.responseCode == 200) {
-                    val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
-                    for (i in 0 until arr.length().coerceAtMost(8)) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val subFile = obj.optString("SubFileName")
-                        val dlLink = obj.optString("SubDownloadLink")
-                        val apiFps = obj.optString("MovieFPS").toFloatOrNull()?.takeIf { it in 15f..120f } ?: 0f
-                        val resolvedFps = if (apiFps > 0f) apiFps else extractFpsFromText(subFile)
-                        val dlCount = obj.optString("SubDownloadsCnt").toIntOrNull() ?: 0
-                        if (subFile.isNotBlank() && dlLink.isNotBlank()) {
-                            results.add(
-                                PlayerSubtitleOption(
-                                    fileName = subFile,
-                                    language = lang.uppercase(),
-                                    downloadUrl = dlLink,
-                                    isGzipped = dlLink.endsWith(".gz", ignoreCase = true),
-                                    fps = resolvedFps,
-                                    downloads = dlCount
-                                )
-                            )
+        val parallelOsHits = coroutineScope {
+            langs.map { lang ->
+                async {
+                    val langHits = mutableListOf<PlayerSubtitleOption>()
+                    try {
+                        val apiUrl = if (episodeCtx.isSeries && episodeCtx.season > 0 && episodeCtx.episode > 0) {
+                            "https://rest.opensubtitles.org/search/episode-${episodeCtx.episode}/imdbid-$numericImdb/season-${episodeCtx.season}/sublanguageid-$lang"
+                        } else {
+                            "https://rest.opensubtitles.org/search/imdbid-$numericImdb/sublanguageid-$lang"
                         }
+                        val conn = URL(apiUrl).openConnection() as HttpURLConnection
+                        conn.setRequestProperty("User-Agent", "VLSub 0.10.2")
+                        conn.setRequestProperty("X-User-Agent", "VLSub 0.10.2")
+                        conn.connectTimeout = 3000
+                        conn.readTimeout = 3500
+                        if (conn.responseCode == 200) {
+                            val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                            for (i in 0 until arr.length().coerceAtMost(8)) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                val subFile = obj.optString("SubFileName")
+                                val dlLink = obj.optString("SubDownloadLink")
+                                val apiFps = obj.optString("MovieFPS").toFloatOrNull()?.takeIf { it in 15f..120f } ?: 0f
+                                val resolvedFps = if (apiFps > 0f) apiFps else extractFpsFromText(subFile)
+                                val dlCount = obj.optString("SubDownloadsCnt").toIntOrNull() ?: 0
+                                if (subFile.isNotBlank() && dlLink.isNotBlank()) {
+                                    langHits.add(
+                                        PlayerSubtitleOption(
+                                            fileName = subFile,
+                                            language = lang.uppercase(),
+                                            downloadUrl = dlLink,
+                                            isGzipped = dlLink.endsWith(".gz", ignoreCase = true),
+                                            fps = resolvedFps,
+                                            downloads = dlCount
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
                     }
+                    langHits
                 }
-            } catch (_: Exception) {
-            }
+            }.awaitAll().flatten()
         }
+        results.addAll(parallelOsHits)
     }
 
     if (results.none { it.language in setOf("HRV", "SRP", "BOS", "ENG") } && englishTitleForTextSearch.length >= 2) {
