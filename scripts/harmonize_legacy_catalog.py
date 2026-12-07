@@ -105,9 +105,9 @@ def fetch_all_active_rows():
 
 
 def recover_falsely_deactivated_from_audit():
-    """Vraća sve filmove koje je prethodni prekinuti run harmonize_legacy_catalog.py ugasio,
-    a pripadaju kolekcijama autora ili prolaze ažurirana pravila (EU/PL/CZ, svjetski autori/klasici)."""
-    print("0/2 Provjera i povrat eventualno ugašenih autorskih/kultnih filmova iz audit loga...", flush=True)
+    """Vraća sve filmove koje je prethodni run harmonize_legacy_catalog.py ugasio,
+    a pripadaju kolekcijama autora, dječjim/EU izdanjima ili prolaze ažurirana pravila."""
+    print("0/2 Provjera i povrat eventualno ugašenih autorskih/dječjih/EU filmova iz audit loga...", flush=True)
     try:
         r = requests.get(
             f"{SUPABASE_URL}/rest/v1/catalog_audit_log",
@@ -117,7 +117,7 @@ def recover_falsely_deactivated_from_audit():
                 "script_name": "eq.harmonize_legacy_catalog.py",
                 "action": "eq.DEACTIVATE",
                 "order": "id.desc",
-                "limit": 500,
+                "limit": 1000,
             },
             timeout=(5, 20),
         )
@@ -138,6 +138,25 @@ def recover_falsely_deactivated_from_audit():
         mid = int(entry.get("tmdb_id") or 0)
         title = str(entry.get("title") or "")
 
+        # Poseban popravak za krivo uparen Almodóvarov film 'Slomljeni zagrljaji' (2009)
+        if "los-abrazos-rotos-2009" in aid.lower():
+            almo_det = get_tmdb_movie_details(21028)
+            patch_almo = {
+                "is_valid": True,
+                "tmdb_id": 21028,
+                "title": (almo_det or {}).get("hr_title") or "Slomljeni zagrljaji",
+                "release_year": 2009,
+                "original_language": "es",
+                "production_countries": ["ES"],
+                "genres": ["Drama", "Romantični", "Triler i misterija"],
+            }
+            if (almo_det or {}).get("overview_hr"):
+                patch_almo["description_hr"] = almo_det["overview_hr"]
+            supabase_patch_row("catalog_items", rid, patch_almo)
+            restored += 1
+            print(f"  ↺ [ALMODÓVAR ISPRAVAK + POVRAT] Slomljeni zagrljaji (2009) [{aid}]", flush=True)
+            continue
+
         should_restore = is_protected_author_item(aid)
         if not should_restore and mid > 0:
             det = get_tmdb_movie_details(mid)
@@ -150,7 +169,7 @@ def recover_falsely_deactivated_from_audit():
             print(f"  ↺ [AUDIT ROLLBACK VRAĆEN] {title} [{aid}]", flush=True)
 
     if restored > 0:
-        print(f"  ✓ Vraćeno {restored} autorskih/kultnih filmova iz audit loga.", flush=True)
+        print(f"  ✓ Vraćeno {restored} autorskih/dječjih/EU filmova iz audit loga.", flush=True)
     return restored
 
 
@@ -323,11 +342,16 @@ def run_harmonize_legacy_catalog():
                 break
             chunk = target_movies[start_i:start_i + 80]
             futs = [pool.submit(harmonize_movie, r) for r in chunk]
-            for fut in as_completed(futs, timeout=45):
-                try:
-                    fut.result(timeout=1)
-                except Exception:
-                    pass
+            try:
+                for fut in as_completed(futs, timeout=45):
+                    try:
+                        fut.result(timeout=1)
+                    except Exception:
+                        pass
+            except Exception:
+                for f in futs:
+                    if not f.done():
+                        f.cancel()
             if (start_i // 80 + 1) % 5 == 0:
                 flush_audit_log(force=True)
                 print(
