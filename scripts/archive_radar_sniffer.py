@@ -199,10 +199,9 @@ RADAR_PROBES = [
             "mediatype:(movies OR data) AND format:(\"MPEG4\" OR \"Matroska\" OR \"h.264\") AND ("
             "collection:adultvhs OR collection:adultfilm OR collection:pinku-eiga-society "
             "OR collection:erotica OR collection:sexploitation "
-            "OR collection:grindhouse OR collection:frank-moore-archives "
             "OR subject:erotic OR subject:sexploitation OR subject:softcore OR subject:adult "
             "OR title:(emanuelle OR emmanuelle OR \"tinto brass\" OR softcore OR sexploitation OR pinku)"
-            ") AND -collection:mensmagazines_post70s AND -collection:magazine_rack "
+            ") AND -collection:mensmagazines_post70s AND -collection:magazine_rack AND -collection:frank-moore-archives "
             "AND item_size:[450000000 TO 50000000000]"
         ),
         "sort": "downloads desc",
@@ -710,9 +709,10 @@ def run_archive_radar_sniffer():
                     if isinstance(item_colls, str):
                         item_colls = [item_colls]
                     coll_low = {str(c).strip().lower() for c in item_colls}
+                    if "frank-moore-archives" in coll_low:
+                        continue
                     trusted_18_colls = {
-                        "adultvhs", "adultfilm", "pinku-eiga-society", "sexploitation",
-                        "erotica", "grindhouse", "frank-moore-archives",
+                        "adultvhs", "adultfilm", "pinku-eiga-society", "sexploitation", "erotica",
                     }
                     raw_cand = (title_cands[0] if title_cands else clean_raw_title).strip()
                     if (coll_low & trusted_18_colls) and len(raw_cand) >= 4 and not JUNK_NOISE_RE.search(raw_cand):
@@ -747,7 +747,7 @@ def run_archive_radar_sniffer():
                                     "media_type": "movie",
                                     "genres": a_genres,
                                     "release_year": x_year,
-                                    "rating": 6.2,
+                                    "rating": 0.0,
                                     "popularity_score": float(q_score * 10.0),
                                     "description_hr": hr_desc,
                                     "poster_url": f"https://archive.org/services/img/{ident}",
