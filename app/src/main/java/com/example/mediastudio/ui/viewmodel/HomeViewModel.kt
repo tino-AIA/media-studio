@@ -172,7 +172,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "gay sex", "gay erotic", "gay men", "gay male", "male gay", "boy love",
         "men on men", "man on man", "twink",
         "bel ami", "corbin fisher", "sean cody", "cockyboys", "lucas entertainment",
-        "falcon studios", "titan men", "raging stallion", "kristen bjorn", "cazzo film"
+        "falcon studios", "titan men", "raging stallion", "kristen bjorn", "cazzo film",
+        "kodoku"
     )
 
     private val blockedMaleGayRegex = Regex(
@@ -2217,7 +2218,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val runtimeSeconds = parseRuntimeSeconds(doc.runtime)
                 val itemSizeBytes = parseItemSizeBytes(doc.itemSize)
 
-                if (isAdultCategory && runtimeSeconds in 1..600) return@mapNotNull null
+                if (isAdultCategory) {
+                    if (runtimeSeconds in 1 until 2100) return@mapNotNull null
+                    // Osigurač kad runtime nije upisan (0 ili -1): zahtijevaj >= 350 MB kako ne bi prošli kratki klipovi od 4 min
+                    if (runtimeSeconds <= 0 && itemSizeBytes < 350_000_000L) return@mapNotNull null
+                }
 
                 if (enforceFullLength) {
                     val looksLikeSeries = seriesIndicatorRegex.containsMatchIn(combined)
