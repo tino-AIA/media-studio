@@ -354,13 +354,13 @@ def split_nested_videos_into_clusters(videos):
 
 def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years, item_hint_title="", deadline_ts=None):
     if deadline_ts and time.monotonic() > deadline_ts:
-        return 0
+        return 0, 0
     if BLOCKED_NOISE_RE.search(f"{base_ident} {item_hint_title}"):
-        return 0
+        return 0, 0
 
     videos, arch_md = get_archive_item_details(base_ident, min_size_mb=250, allow_mkv=True)
     if not videos:
-        return 0
+        return 0, 0
 
     raw_item_title = arch_md.get("title") or item_hint_title or base_ident
     if isinstance(raw_item_title, list):
@@ -371,15 +371,15 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
 
     item_blob = f"{base_ident} {raw_item_title} {subj} {raw_desc_clean}"
     if BLOCKED_NOISE_RE.search(item_blob) or PRO_WRESTLING_AND_PPV_RE.search(item_blob):
-        return 0
+        return 0, 0
 
     # Sam paket mora imati jasan 18+ signal prije raspakiravanja!
     if not has_genuine_adult_signal(str(raw_item_title), base_ident, f"{subj} {raw_desc_clean}", []):
-        return 0
+        return 0, 0
 
     clusters = split_nested_videos_into_clusters(videos)
     if not clusters:
-        return 0
+        return 0, 0
 
     is_multi = len(clusters) > 1
     added_hard = 0
@@ -483,7 +483,6 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
         existing_archive_ids.add(db_arch_id)
         if norm_t:
             seen_title_years.add(ty_key)
-        added += 1
         if subcat == "18+ Hard":
             added_hard += 1
         else:
@@ -523,7 +522,7 @@ def run_categorize_adult():
     deadline_ts = start_ts + MAX_RUN_DURATION_SECONDS
     import sync_common as _sc_mod
     _sc_mod.session = _FAST_SESSION
-    print("=== [18+ REVIZIJA & OBNOVA v4.7] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
+    print("=== [18+ REVIZIJA & OBNOVA v4.8] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
     archive_healthy = verify_archive_org_healthy()
     if not archive_healthy:
         print("  ⚠ Archive.org je trenutno nedostupan — izvodim samo brzo čišćenje baze bez mrežnih provjera.", flush=True)
@@ -742,7 +741,7 @@ def run_categorize_adult():
     if not archive_healthy:
         elapsed_min = (time.monotonic() - start_ts) / 60.0
         print(
-            f"=== [18+ REVIZIJA & OBNOVA v4.7] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
+            f"=== [18+ REVIZIJA & OBNOVA v4.8] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
             f"18+ Hard: {hard_cnt} | 18+ Soft: {soft_cnt} | "
             f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk} "
             f"(Archive.org preskočen jer je nedostupan). ===",
@@ -799,7 +798,7 @@ def run_categorize_adult():
     unpacked_added = unpacked_hard + unpacked_soft
     elapsed_min = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [18+ REVIZIJA & OBNOVA v4.7] Gotovo za {elapsed_min:.1f} min! "
+        f"=== [18+ REVIZIJA & OBNOVA v4.8] Gotovo za {elapsed_min:.1f} min! "
         f"18+ Hard: {hard_cnt + unpacked_hard} | 18+ Soft: {soft_cnt + unpacked_soft} | "
         f"Reaktivirano iz baze: {restored_direct} | Raspakirano iz paketa: {unpacked_added} | "
         f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk}. ===",
