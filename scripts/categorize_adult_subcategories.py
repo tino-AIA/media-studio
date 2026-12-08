@@ -382,7 +382,8 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
         return 0
 
     is_multi = len(clusters) > 1
-    added = 0
+    added_hard = 0
+    added_soft = 0
 
     for idx, (_, cluster_vids) in enumerate(clusters):
         if deadline_ts and time.monotonic() > deadline_ts:
@@ -483,13 +484,17 @@ def unpack_adult_archive_item(base_ident, existing_archive_ids, seen_title_years
         if norm_t:
             seen_title_years.add(ty_key)
         added += 1
+        if subcat == "18+ Hard":
+            added_hard += 1
+        else:
+            added_soft += 1
         nested_tag = f" [nested #{idx + 1}/{len(clusters)}]" if is_multi else ""
         print(
             f"  + [VRAĆENO {subcat} | {int(best['size_mb'])}MB]{nested_tag} {clean_t} ({rel_year}) [{base_ident}]",
             flush=True,
         )
 
-    return added
+    return added_hard, added_soft
 
 
 
@@ -518,7 +523,7 @@ def run_categorize_adult():
     deadline_ts = start_ts + MAX_RUN_DURATION_SECONDS
     import sync_common as _sc_mod
     _sc_mod.session = _FAST_SESSION
-    print("=== [18+ REVIZIJA & OBNOVA v4.6] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
+    print("=== [18+ REVIZIJA & OBNOVA v4.7] Strogo čišćenje uljeza + Alpha France / Šveđanke kolekcije ===", flush=True)
     archive_healthy = verify_archive_org_healthy()
     if not archive_healthy:
         print("  ⚠ Archive.org je trenutno nedostupan — izvodim samo brzo čišćenje baze bez mrežnih provjera.", flush=True)
@@ -573,8 +578,13 @@ def run_categorize_adult():
             SOFT_EROTIC_MAINSTREAM_RE.search(f"{title} {arch_id}")
         )
 
-        # Za raspakiravanje prikupljamo SAMO potvrđene 18+ studije (ne autorske filmografije!)
-        if is_specific_adult_studio:
+        # Za raspakiravanje prikupljamo SAMO potvrđene 18+ studije (nikad autorske filmografije!)
+        is_author_pkg = (
+            arch_id.lower().startswith("filmography-")
+            or "complete-films" in arch_id.lower()
+            or title.lower().startswith("filmography:")
+        )
+        if is_specific_adult_studio and not is_author_pkg:
             base_ident = arch_id.split(",")[0].strip()
             if base_ident and not BLOCKED_NOISE_RE.search(f"{base_ident} {title}"):
                 nested_candidates_to_unpack[base_ident] = title
@@ -732,7 +742,7 @@ def run_categorize_adult():
     if not archive_healthy:
         elapsed_min = (time.monotonic() - start_ts) / 60.0
         print(
-            f"=== [18+ REVIZIJA & OBNOVA v4.6] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
+            f"=== [18+ REVIZIJA & OBNOVA v4.7] Brzo čišćenje baze gotovo za {elapsed_min:.1f} min! "
             f"18+ Hard: {hard_cnt} | 18+ Soft: {soft_cnt} | "
             f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk} "
             f"(Archive.org preskočen jer je nedostupan). ===",
@@ -772,21 +782,25 @@ def run_categorize_adult():
         f"  Provjera i raspakiravanje {len(unpack_list)}/{len(nested_candidates_to_unpack)} Alpha France / Šveđanke / 18+ paketa...",
         flush=True,
     )
-    unpacked_added = 0
+    unpacked_hard = 0
+    unpacked_soft = 0
     for idx_pkg, (b_ident, hint_t) in enumerate(unpack_list, 1):
         if time.monotonic() > deadline_ts:
             print("  ⏱ Dostignut vremenski limit (12 min), uredno završavam...", flush=True)
             break
         if idx_pkg % 10 == 0:
-            print(f"  ... Obrada paketa {idx_pkg}/{len(unpack_list)} (vraćeno: {unpacked_added})...", flush=True)
-        unpacked_added += unpack_adult_archive_item(
+            print(f"  ... Obrada paketa {idx_pkg}/{len(unpack_list)} (vraćeno: {unpacked_hard + unpacked_soft})...", flush=True)
+        h_add, s_add = unpack_adult_archive_item(
             b_ident, existing_archive_ids, seen_title_years, hint_t, deadline_ts=deadline_ts
         )
+        unpacked_hard += h_add
+        unpacked_soft += s_add
 
+    unpacked_added = unpacked_hard + unpacked_soft
     elapsed_min = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [18+ REVIZIJA & OBNOVA v4.6] Gotovo za {elapsed_min:.1f} min! "
-        f"18+ Hard: {hard_cnt + unpacked_added} | 18+ Soft: {soft_cnt} | "
+        f"=== [18+ REVIZIJA & OBNOVA v4.7] Gotovo za {elapsed_min:.1f} min! "
+        f"18+ Hard: {hard_cnt + unpacked_hard} | 18+ Soft: {soft_cnt + unpacked_soft} | "
         f"Reaktivirano iz baze: {restored_direct} | Raspakirano iz paketa: {unpacked_added} | "
         f"Skinuta kriva 18+ oznaka: {cleaned_non_adult} | Ugašeno uljeza/šuma: {disabled_junk}. ===",
         flush=True,
