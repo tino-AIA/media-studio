@@ -1358,17 +1358,32 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
         ]
         was_invalid = not row.get("is_valid", True)
 
-        if was_invalid or old_sig != new_sig or meta_patch:
+        old_all_sig = [
+            (int(e.get("season") or 0), int(e.get("episode") or 0), str(e.get("url") or ""), str(e.get("fallback_url") or ""))
+            for e in raw_eps if isinstance(e, dict)
+        ]
+        new_all_sig = [
+            (int(e["season"]), int(e["episode"]), str(e.get("url") or ""), str(e.get("fallback_url") or ""))
+            for e in all_collected_eps
+        ]
+        was_invalid = not row.get("is_valid", True)
+
+        if was_invalid or old_all_sig != new_all_sig or meta_patch:
             seasons_now = len({ep["season"] for ep in valid_consecutive_eps})
             patch_payload = dict(meta_patch)
-            patch_payload["episodes"] = valid_consecutive_eps
+            # Uvijek čuvamo SVE prikupljene epizode (uklj. nekompletnu S02/S03 u pripremi), a aplikacija prikazuje samo kompletirane sezone
+            patch_payload["episodes"] = all_collected_eps
             patch_payload["stream_url"] = valid_consecutive_eps[0]["url"]
             patch_payload["is_valid"] = True
             supabase_patch_row("catalog_items", row["id"], patch_payload)
+            row["episodes"] = all_collected_eps
+            row["is_valid"] = True
             with mem_lock:
                 updated_count[0] += 1
+            staged_extra = len(all_collected_eps) - len(valid_consecutive_eps)
+            extra_note = f" (+{staged_extra} ep. u pripremi za iduću sezonu)" if staged_extra > 0 else ""
             prefix_tag = "  + Objavljena kompletirana serija:" if was_invalid else "  ↻ Ažurirana serija:"
-            return f"{prefix_tag} {desired_title} ({len(valid_consecutive_eps)} ep. / {seasons_now} sez.)"
+            return f"{prefix_tag} {desired_title} ({len(valid_consecutive_eps)} objavljenih ep. / {seasons_now} sez.{extra_note})"
 
         if tmdb_id in ONGOING_SEASON_ALLOW_TMDB_IDS:
             by_s = {}
@@ -1927,9 +1942,10 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, al
         genres = determine_tv_primary_genres(g_ids, orig_name, hr_name)
         final_title = format_series_display_title(hr_name, orig_name, year)
 
-        episodes_to_store = valid_consecutive_eps if is_ready_to_publish else all_found_episodes
+        episodes_to_store = all_found_episodes
+        published_eps = valid_consecutive_eps if is_ready_to_publish else all_found_episodes
 
-        series_pop = compute_hollywood_popularity_score(s, year, 60) + (len(episodes_to_store) * 15.0)
+        series_pop = compute_hollywood_popularity_score(s, year, 60) + (len(published_eps) * 15.0)
         row = {
             "archive_id": f"tmdb-tv-{tv_id}",
             "tmdb_id": tv_id,
@@ -2059,17 +2075,64 @@ def run_series_and_cartoons_sync():
     print("=== [SERIJE I CRTIĆI] Pokretanje hijerarhijske sinkronizacije serija, Ex-Yu i klasičnih crtića ===", flush=True)
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     _, seen_tmdb_series, _, existing_series_rows = fetch_existing_catalog_state("series")
-    empty_disabled = 0
-    for sr in existing_series_rows:
-        if sr.get("is_valid", True) and not str(sr.get("archive_id") or "").startswith("tv_queue"):
+    def enforce_complete_s1_on_all_active_series(rows):
+        active_to_check = [
+            r for r in rows
+            if r.get("is_valid", True) and not str(r.get("archive_id") or "").startswith(("tv_queue", "series_seed:"))
+        ]
+        hidden_empty = [0]
+        staged_incomplete = [0]
+
+        def audit_one_active(sr):
             eps_list = sr.get("episodes") or []
             if not isinstance(eps_list, list) or len(eps_list) == 0:
                 supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
                 sr["is_valid"] = False
-                empty_disabled += 1
-    if empty_disabled > 0:
-        print(f"  [OSIGURAČ] Automatski skriveno {empty_disabled} aktivnih serija bez epizoda.", flush=True)
+                with mem_lock:
+                    hidden_empty[0] += 1
+                return
+
+            tid = int(sr.get("tmdb_id") or 0)
+            if tid <= 0:
+                s1_valid = [e for e in eps_list if isinstance(e, dict) and int(e.get("season") or 0) == 1 and str(e.get("url") or "").startswith("http")]
+                if len(s1_valid) < 3:
+                    supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
+                    sr["is_valid"] = False
+                    with mem_lock:
+                        staged_incomplete[0] += 1
+                return
+
+            _, aired_by_s, _, _, _ = fetch_tmdb_series_guide(tid, [1])
+            if not aired_by_s or 1 not in aired_by_s:
+                return
+            valid_consec = filter_consecutive_complete_seasons(eps_list, aired_by_s, tmdb_id=tid)
+            if not valid_consec:
+                # Ne brišemo postojeće epizode! Samo prebacujemo u pripremu (is_valid=False) dok se ne skupi cijela S01
+                supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
+                sr["is_valid"] = False
+                with mem_lock:
+                    staged_incomplete[0] += 1
+                print(
+                    f"  ⏳ [OSIGURAČ S01 -> PRIPREMA] {sr.get('title')} (sačuvano {len(eps_list)} ep., čeka kompletnu S01)",
+                    flush=True,
+                )
+
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            list(pool.map(audit_one_active, active_to_check))
+
+        if hidden_empty[0] > 0 or staged_incomplete[0] > 0:
+            print(
+                f"  [OSIGURAČ SERIJA] Skriveno {hidden_empty[0]} praznih (0 ep.) + prebačeno {staged_incomplete[0]} s nepotpunom S01 u pripremu (epizode sačuvane).",
+                flush=True,
+            )
+
+    enforce_complete_s1_on_all_active_series(existing_series_rows)
     deduplicate_existing_series_by_tmdb(existing_series_rows)
+    seen_tmdb_series = {
+        int(r.get("tmdb_id") or 0)
+        for r in existing_series_rows
+        if r.get("is_valid", True) and int(r.get("tmdb_id") or 0) > 0
+    }
     print(f"  U bazi već postoji {len(seen_tmdb_series)} potvrđenih serija.", flush=True)
 
     p1_deadline = min(deadline_ts, time.monotonic() + PHASE1_CARTOONS_MAX_SECONDS)
