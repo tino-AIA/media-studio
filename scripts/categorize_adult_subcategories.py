@@ -149,7 +149,7 @@ BLOCKED_NOISE_RE = re.compile(
     r"banned[\s._-]*from[\s._-]*television|israels[\s._-]*bomb|radioactive[\s._-]*taboo|"
     r"a[\s._-]*nau[\s._-]*dos[\s._-]*loucos|terrorists[\s._-]*killers[\s._-]*and[\s._-]*middle[\s._-]*east|"
     r"bumfights|looking[\s._-]*for[\s._-]*an[\s._-]*angel|crowbar[\s._-]*crew|"
-    r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|todd[\s._-]*verow|bare_whore24|"
+    r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|todd[\s._-]*verow|bare_whore24|kodoku(?:[\s._-]*\d+)?|"
     r"e\.?\s*michael[\s._-]*jones|jew[\s._-]*taboo|palestine[\s._-]*taboo|columbia[\s._-]*college|"
     r"flushyourmeds|scott[\s._-]*barry|modern[\s._-]*day[\s._-]*neanderthals|"
     r"hardcore[\s._-]*homecoming|ryuji[\s._-]*ito|king[\s._-]*of[\s._-]*hardcore|bjw|czw|deathmatch|"
@@ -615,13 +615,31 @@ def run_categorize_adult():
         arch_rt = int(row.get("archive_runtime") or 0)
         tmdb_rt = int(row.get("tmdb_runtime") or 0)
         eff_rt = arch_rt if arch_rt > 0 else tmdb_rt
+        resolved_real_rt = eff_rt
+
+        # Osigurač za eff_rt == 0 kod aktivnih 18+ zapisa: provjeri stvarno trajanje i veličinu na Archive.org-u
+        # kako bismo ugasili kratke spotove (4 min) bez brisanja pravih dugometražnih filmova kojima samo nedostaje tag trajanja
+        if has_adult_tag and is_valid and eff_rt <= 0 and archive_healthy and stream_url.startswith("http"):
+            base_id_chk = arch_id.split(",")[0].strip()
+            if base_id_chk and not base_id_chk.startswith("http"):
+                v_chk, _ = get_archive_item_details(base_id_chk, min_size_mb=1, allow_mkv=True)
+                matched_chk = next((v for v in (v_chk or []) if v.get("stream_url") == stream_url), (v_chk[0] if v_chk else None))
+                if matched_chk:
+                    real_d = int(matched_chk.get("duration_mins") or 0)
+                    real_sz = float(matched_chk.get("size_mb") or 0)
+                    if real_d > 0:
+                        resolved_real_rt = real_d
+                        if real_d >= 35:
+                            supabase_patch_row("catalog_items", row_id, {"archive_runtime": real_d})
+                    elif 0 < real_sz < 350.0:
+                        resolved_real_rt = 5  # premala datoteka (< 350 MB) bez trajanja -> kratki klip
 
         # 1. Izbaci kratke klipove/spotove (< 35 min), šum, serije, crtiće i ne-18+ zapise
-        if (has_adult_tag and 0 < eff_rt < 35) or BLOCKED_NOISE_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob):
+        if (has_adult_tag and 0 < resolved_real_rt < 35) or BLOCKED_NOISE_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob):
             if is_valid:
                 supabase_patch_row("catalog_items", row_id, {"is_valid": False})
                 disabled_junk += 1
-                reason_rt = f"prekratak klip ({eff_rt} min)" if (0 < eff_rt < 35) else "uljez/šum"
+                reason_rt = f"prekratak klip ({resolved_real_rt} min)" if (0 < resolved_real_rt < 35) else "uljez/šum"
                 print(f"  ✕ Ugašen {reason_rt} iz 18+: {title} ({arch_id})", flush=True)
             continue
 
