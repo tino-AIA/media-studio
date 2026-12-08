@@ -137,7 +137,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "adultvhs", "adult vhs", "alpha france", "dorcel", "marc dorcel", "private gold",
         "private media", "colmax", "burdigala", "mario salieri", "joe d'amato", "lasse braun",
         "gerard kikoine", "francis leroi", "film x", "vietato ai minori", "vm18",
-        "vivid", "hustler", "penthouse", "playboy", "taboo", "deep throat", "insatiable",
+        "vivid", "hustler video", "hustler magazine", "hustler white", "penthouse", "playboy", "taboo", "deep throat", "insatiable", "satanic sluts", "sexual massage", "pianeta eros",
         "orgy", "fetish", "bdsm", "gangbang", "swinger"
     )
 
@@ -173,7 +173,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         "men on men", "man on man", "twink",
         "bel ami", "corbin fisher", "sean cody", "cockyboys", "lucas entertainment",
         "falcon studios", "titan men", "raging stallion", "kristen bjorn", "cazzo film",
-        "kodoku"
+        "kodoku", "frank-moore-archives", "sfartinstitute", "kusf-rampage", "porn of the dead", "blue angel cafe"
     )
 
     private val blockedMaleGayRegex = Regex(
@@ -1071,8 +1071,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             return true
         }
         val titleAndId = "${item.title} ${item.archiveId}".lowercase()
+        if (titleAndId.contains("the hustler") || titleAndId.contains("border caballero") || titleAndId.contains("odissea")) {
+            return false
+        }
         return adultLongKeywords.any { titleAndId.contains(it) } ||
-            adultShortRegexes.any { it.containsMatchIn(titleAndId) }
+            adultShortRegexes.any { it.containsMatchIn(titleAndId) } ||
+            hardcoreXxxKeywords.any { titleAndId.contains(it) }
     }
 
     private fun isSoftAdultItem(item: SupabaseCatalogItem): Boolean {
