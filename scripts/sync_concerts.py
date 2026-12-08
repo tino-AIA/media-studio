@@ -52,6 +52,7 @@ from sync_common import (
     supabase_patch_row,
     supabase_upsert,
     translate_to_croatian,
+    validate_media_container_and_authenticity,
     verify_stream_url_playable,
 )
 
@@ -475,7 +476,10 @@ def find_better_concert_on_archive(title, year, exclude_ids, deadline_ts):
             continue
         best = pick_best_video_file(videos)
         mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"]) if best["filename"].lower().endswith(".mkv") else None
-        if is_foreign_dub_without_english(arch_md, ident, best["filename"], orig_lang="en"):
+        ok_c, _ = validate_media_container_and_authenticity(
+            best["stream_url"], media_type="concert", archive_md=arch_md, identifier=ident, filename=best["filename"]
+        )
+        if not ok_c:
             continue
         dur = best["duration_mins"]
         if dur > 0 and dur < 20:
@@ -787,7 +791,10 @@ def run_concerts_sync():
             if current_tier > 0 or (current_tier == 0 and est_tier == 0):
                 return
         mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"]) if best["filename"].lower().endswith(".mkv") else None
-        if is_foreign_dub_without_english(arch_md, ident, best["filename"], orig_lang="en"):
+        ok_c, _ = validate_media_container_and_authenticity(
+            best["stream_url"], media_type="concert", archive_md=arch_md, identifier=ident, filename=best["filename"]
+        )
+        if not ok_c:
             return
 
         dur = best["duration_mins"]
