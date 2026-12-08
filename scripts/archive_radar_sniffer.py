@@ -723,7 +723,7 @@ def run_archive_radar_sniffer():
                     x_year = parsed_y if 1965 <= parsed_y <= MAX_MOVIE_YEAR else 0
                     if save_aid not in existing_archive_ids and (not norm_x or (norm_x, x_year) not in seen_title_years):
                         if verify_stream_url_playable(best["stream_url"]):
-                            a_genres = resolve_adult_genres(None, ident, arch_md, xxx_title)
+                            a_genres = resolve_adult_genres({}, ident, arch_md, xxx_title)
                             q_score = best.get("quality_score") or compute_true_quality_score(
                                 best["filename"], sz_mb, arch_rt, best.get("width", 0), best.get("height", 0), best.get("is_derivative", False)
                             )
@@ -902,7 +902,7 @@ def run_archive_radar_sniffer():
             if has_non_original_dub_audio(arch_md, ident, clean_fn, clean_raw_title, details.get("original_language", "")):
                 continue
 
-            g_ids = set(details.get("genre_ids") or [])
+            g_ids = set((details or {}).get("genre_ids") or [])
             if not (g_ids & NARRATIVE_GENRE_IDS):
                 continue
 
