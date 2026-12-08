@@ -348,9 +348,9 @@ def classify_concert_route(details, arch_md, ident, filename, raw_title):
     return "concert", ["Pop glazba"]
 
 
-def has_non_original_dub_audio(arch_md, ident, filename, raw_title, orig_lang):
+def has_non_original_dub_audio(arch_md, ident, filename, raw_title, orig_lang, tmdb_details=None):
     """Vraća True ako je datoteka sinkronizirana na strani jezik umjesto originalnog audija."""
-    if is_foreign_dub_without_english(arch_md, ident, filename, orig_lang):
+    if is_foreign_dub_without_english(arch_md, ident, filename, orig_lang, tmdb_details=tmdb_details):
         return True
 
     fn_clean = unquote(str(filename or ""))
@@ -1185,9 +1185,10 @@ def mine_hidden_hd_movies():
             if has_non_original_dub_audio(
                 {} if is_multi_package else arch_md,
                 ident,
-                best["filename"],
+                best["stream_url"],
                 "" if is_multi_package else str(raw_title),
                 details.get("original_language", ""),
+                tmdb_details=details,
             ):
                 return False
 
