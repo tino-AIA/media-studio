@@ -106,16 +106,45 @@ def main():
 
     print("=== [R2 MIRROR] Izvoz kataloga iz Supabasea u privatni Cloudflare R2 ===", flush=True)
 
-    # 1. Aktivni zapisi kataloga (bez teškog description_hr i episodes koje se učitavaju po potrebi)
-    catalog_cols = (
+    # 1. Aktivni zapisi kataloga (filmovi i koncerti bez teških polja; za serije provjeravamo episodes prije izvoza)
+    base_cols = (
         "id,archive_id,tmdb_id,title,media_type,genres,release_year,rating,"
         "popularity_score,poster_url,backdrop_url,stream_url,is_featured,"
         "original_language,production_countries"
     )
-    catalog_items = fetch_paginated_small(
-        f"catalog_items?select={catalog_cols}&is_valid=eq.true&order=popularity_score.desc",
+    movies_and_concerts = fetch_paginated_small(
+        f"catalog_items?select={base_cols}&media_type=neq.series&is_valid=eq.true&order=popularity_score.desc",
         page_size=500,
     )
+    raw_series = fetch_paginated_small(
+        f"catalog_items?select={base_cols},episodes&media_type=eq.series&is_valid=eq.true&order=popularity_score.desc",
+        page_size=250,
+    )
+
+    valid_series = []
+    skipped_empty_series = 0
+    for s_item in raw_series:
+        eps = s_item.pop("episodes", None)
+        s_url = str(s_item.get("stream_url") or "").strip()
+        if not s_url.startswith("http") or not isinstance(eps, list) or len(eps) == 0:
+            skipped_empty_series += 1
+            continue
+        s1_eps = [
+            e for e in eps
+            if isinstance(e, dict)
+            and int(e.get("season") or 0) == 1
+            and str(e.get("url") or "").startswith("http")
+        ]
+        if not s1_eps:
+            skipped_empty_series += 1
+            continue
+        valid_series.append(s_item)
+
+    if skipped_empty_series > 0:
+        print(f"  ⚠ Preskočeno {skipped_empty_series} serija bez valjanih epizoda u Sezoni 1 (zaštita R2 mirrora).", flush=True)
+
+    catalog_items = movies_and_concerts + valid_series
+    catalog_items.sort(key=lambda x: float(x.get("popularity_score") or 0.0), reverse=True)
 
     # Ukloni backdrop_url sa stavki koje nisu featured (štedi ~2.2 MB JSON-a na Fire TV Sticku)
     for item in catalog_items:
