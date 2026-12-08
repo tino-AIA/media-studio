@@ -61,6 +61,7 @@ from sync_common import (
     get_archive_item_details,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
+    inspect_media_container_full,
     inspect_stream_audio_tracks,
     is_allowed_mainstream_production,
     is_ex_yu_content,
@@ -245,7 +246,7 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
             )
             if not ok:
                 continue
-            if is_foreign_dub_without_english(arch_md, ident, best["stream_url"], details.get("original_language", "")):
+            if is_foreign_dub_without_english(arch_md, ident, best["stream_url"], details.get("original_language", ""), tmdb_details=details):
                 continue
             if not verify_stream_url_playable(best["stream_url"]):
                 continue
@@ -492,10 +493,20 @@ def audit_and_upgrade_catalog():
                 or int(r.get("archive_runtime") or 0) <= 0
             )
 
-            track_cnt, track_langs = (0, set())
+            c_info = inspect_media_container_full(s_url) if s_url.startswith("http") else {"audio_count": 0, "video_count": 0, "langs": set()}
+            if c_info["audio_count"] > 0 and c_info["video_count"] == 0:
+                supabase_patch_row("catalog_items", r["id"], {"is_valid": False})
+                with mem_lock:
+                    stats["dub_removed"] += 1
+                print(
+                    f"  - [UKLONJEN AUDIO-ONLY BEZ VIDEA] {hr_title} ({rel_year}) [{arch_id}]",
+                    flush=True,
+                )
+                continue
+
+            track_cnt, track_langs = c_info["audio_count"], c_info["langs"]
             videos, arch_md = ([], {})
             if needs_deep_archive_check:
-                track_cnt, track_langs = inspect_stream_audio_tracks(s_url)
                 videos, arch_md = get_archive_item_details(base_ident, min_size_mb=100, allow_mkv=True)
 
             is_multi = track_cnt >= 2
@@ -504,8 +515,8 @@ def audit_and_upgrade_catalog():
                 if not (track_langs & allowed_iso):
                     is_bad_dub = True
 
-            if not is_bad_dub and arch_md:
-                if is_foreign_dub_without_english(arch_md, base_ident, s_url, orig_lang):
+            if not is_bad_dub:
+                if is_foreign_dub_without_english(arch_md, base_ident, s_url, orig_lang, tmdb_details=details):
                     is_bad_dub = True
 
             if is_bad_dub:
