@@ -1251,6 +1251,15 @@ object SupabaseRepository {
     }
 
     fun getCatalogItems(): List<SupabaseCatalogItem> = catalogItems
+
+    fun hideEmptySeriesFromMemory(archiveId: String) {
+        val cleanId = archiveId.substringBefore(",tmdb-").trim()
+        catalogItems = catalogItems.filterNot {
+            it.mediaType == "series" && (it.archiveId == archiveId || it.archiveId.substringBefore(",tmdb-").trim() == cleanId)
+        }
+        itemByArchiveId.remove(archiveId)
+        itemByArchiveId.remove(cleanId)
+    }
     fun getAuthors(): List<SupabaseAuthor> = authors
     fun getFranchises(): List<SupabaseFranchise> = franchises
 
