@@ -80,7 +80,7 @@ SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"brigitte[\s._-]*lahaie|burd[\s._-]*tra[bn]baree|la[\s._-]*putiza|"
     r"ultimate[\s._-]*sexual[\s._-]*massage|arc[aá]njos[\s._-]*f[aá]licos|"
     r"bestials[\s._-]*in[\s._-]*celestial[\s._-]*rage|"
-    r"teresa[\s._-]*orlowski|vto|magma[\s._-]*film|caballero|vcx|alpha[\s._-]*blue|"
+    r"teresa[\s._-]*orlowski|vto|magma[\s._-]*film|caballero[\s._-]*home[\s._-]*video|caballero[\s._-]*film\w*|vcx|alpha[\s._-]*blue|"
     r"marilyn[\s._-]*chambers|sekka|seka|john[\s._-]*holmes|ginger[\s._-]*lynn|"
     r"traci[\s._-]*lords|christy[\s._-]*canyon|amber[\s._-]*lynn|hyapatia[\s._-]*lee|"
     r"moana[\s._-]*pozzi|cicciolina|ilona[\s._-]*staller|rocco[\s._-]*siffredi|"
@@ -115,11 +115,11 @@ SOFT_EROTIC_MAINSTREAM_RE = re.compile(
     r"sliver|color[\s._-]*of[\s._-]*night|boja[\s._-]*noći|wild[\s._-]*things|divlja[\s._-]*igra|"
     r"femmes[\s._-]*de[\s._-]*sade|thundercrack|resurrection[\s._-]*of[\s._-]*eve|first[\s._-]*nudie[\s._-]*musical|"
     r"flesh[\s._-]*gordon|sins[\s._-]*of[\s._-]*desire|bijou|"
-    r"vivamax|viva[\s._-]*max|vmx|vmax|playboy|penthouse|hustler|"
+    r"vivamax|viva[\s._-]*max|vmx|vmax|playboy|penthouse|hustler[\s._-]*(?:video|magazine|white|taboo)|"
     r"kekko[\s._-]*kamen|pinku|naturist|"
     r"frivolous[\s._-]*lola|all[\s._-]*ladies[\s._-]*do[\s._-]*it|cos[iì][\s._-]*fan[\s._-]*tutte|"
     r"la[\s._-]*chiave|the[\s._-]*key|l['’]uomo[\s._-]*che[\s._-]*guarda|the[\s._-]*voyeur|"
-    r"salon[\s._-]*kitty|paprika|monella|cheeky|trasgredire|senso[\s._-]*45|fermo[\s._-]*posta|"
+    r"salon[\s._-]*kitty|paprika[\s._-]*1991|monella|cheeky|trasgredire|senso[\s._-]*45|fermo[\s._-]*posta|"
     r"bikini[\s._-]*bistro|madame[\s._-]*claude|una[\s._-]*rajita[\s._-]*para[\s._-]*dos|"
     r"lina[\s._-]*romay|erotikill|les[\s._-]*aval[eé]es|female[\s._-]*vampire|eugenie|"
     r"ilsa|wicked[\s._-]*warden|la[\s._-]*nuit[\s._-]*des[\s._-]*traqu[eé]es|fascination|"
@@ -149,7 +149,7 @@ BLOCKED_NOISE_RE = re.compile(
     r"banned[\s._-]*from[\s._-]*television|israels[\s._-]*bomb|radioactive[\s._-]*taboo|"
     r"a[\s._-]*nau[\s._-]*dos[\s._-]*loucos|terrorists[\s._-]*killers[\s._-]*and[\s._-]*middle[\s._-]*east|"
     r"bumfights|looking[\s._-]*for[\s._-]*an[\s._-]*angel|crowbar[\s._-]*crew|"
-    r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|todd[\s._-]*verow|bare_whore24|kodoku(?:[\s._-]*\d+)?|"
+    r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|todd[\s._-]*verow|bare_whore24|kodoku(?:[\s._-]*\d+)?|frank[\s._-]*moore|sfartinstitute|kusf[\s._-]*rampage|adobe[\s._-]*books|bobmadigan|porn[\s._-]*of[\s._-]*the[\s._-]*dead|blue[\s._-]*angel[\s._-]*cafe|japanese[\s._-]*joe[\s._-]*d[\'’]?amato|outrageous[\s._-]*beauty[\s._-]*revue|intimate[\s._-]*playing[\s._-]*workshop|hotsexjam|aroundthehouse-199|"
     r"e\.?\s*michael[\s._-]*jones|jew[\s._-]*taboo|palestine[\s._-]*taboo|columbia[\s._-]*college|"
     r"flushyourmeds|scott[\s._-]*barry|modern[\s._-]*day[\s._-]*neanderthals|"
     r"hardcore[\s._-]*homecoming|ryuji[\s._-]*ito|king[\s._-]*of[\s._-]*hardcore|bjw|czw|deathmatch|"
@@ -259,6 +259,9 @@ NON_ADULT_GENRE_OVERRIDES = [
     (re.compile(r"(?i)\ba\s+time\s+to\s+die\b"), ["Akcija i avantura", "Triler i misterija"]),
     (re.compile(r"(?i)\btehran\s+taboo\b|\bteheran\s+tabu\b"), ["Animirani", "Drama"]),
     (re.compile(r"(?i)\bblue\s+is\s+the\s+warmest\s+colo\w*\b|\bla\s+vie\s+d['’]ad[eè]le\b"), ["Drama", "Romantični"]),
+    (re.compile(r"(?i)\bborder[\s._-]*caballero\b"), ["Vestern", "Vremeplov", "30-e"]),
+    (re.compile(r"(?i)^(?:the[\s._-]*)?hustler(?:\s*\(1961\))?$"), ["Drama", "Vremeplov", "60-e"]),
+    (re.compile(r"(?i)\bodissea\b.*(?:1991|roncato)"), ["Komedija"]),
 ]
 
 
@@ -576,7 +579,10 @@ def run_categorize_adult():
             if base_ident and not BLOCKED_NOISE_RE.search(f"{base_ident} {title}"):
                 nested_candidates_to_unpack[base_ident] = title
 
-        if not has_adult_tag and not is_specific_adult_studio and not is_soft_erotic_classic:
+        is_explicit_xxx_in_horror = bool(
+            re.search(r"(?i)\b(?:bathman[\s._-]*dal[\s._-]*pianeta[\s._-]*eros|ultimate[\s._-]*sexual[\s._-]*massage|satanic[\s._-]*sluts)\b", f"{title} {arch_id}")
+        )
+        if not has_adult_tag and not is_specific_adult_studio and not is_soft_erotic_classic and not is_explicit_xxx_in_horror:
             continue
 
         full_blob = f"{title} {arch_id} {desc} {' '.join(genres)}"
@@ -600,7 +606,15 @@ def run_categorize_adult():
                 print(f"  🎬 Sačuvana kolekcija autora (skinut 18+): {title} -> {', '.join(clean_genres)}", flush=True)
             continue
 
-        # 0b. Eksplicitni povratak regularnih filmova u pripadajuće žanrove
+        # 0b. Eksplicitni povratak regularnih filmova (uklj. Paprika 2006 anime tmdb_id=4977) u pripadajuće žanrove
+        rel_y_row = int(row.get("release_year") or 0)
+        if tmdb_id == 4977 or (re.match(r"(?i)^paprika\b", title.strip()) and (rel_y_row >= 2000 or tmdb_id != 14357)):
+            if has_adult_tag or not is_valid:
+                supabase_patch_row("catalog_items", row_id, {"genres": ["Animirani klasici", "Animirani filmovi"], "is_valid": True})
+                cleaned_non_adult += 1
+                print(f"  ↩ Vraćen anime Paprika (2006) u Animirane filmove: {title}", flush=True)
+            continue
+
         override_genres = get_non_adult_genre_override(title, arch_id)
         if override_genres is not None:
             if has_adult_tag or not is_valid:
@@ -634,12 +648,16 @@ def run_categorize_adult():
                     elif 0 < real_sz < 350.0:
                         resolved_real_rt = 5  # premala datoteka (< 350 MB) bez trajanja -> kratki klip
 
-        # 1. Izbaci kratke klipove/spotove (< 35 min), šum, serije, crtiće i ne-18+ zapise
-        if (has_adult_tag and 0 < resolved_real_rt < 35) or BLOCKED_NOISE_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob):
+        cur_rating_val = float(row.get("rating") or 0.0)
+        is_fake_radar_62 = (tmdb_id == 0 and abs(cur_rating_val - 6.2) < 0.05 and not has_genuine_adult_signal(title, arch_id, desc, [], None))
+        is_inflated_non_tmdb = (has_adult_tag and tmdb_id == 0 and cur_rating_val >= 8.5 and not SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(f"{title} {arch_id}"))
+
+        # 1. Izbaci kratke klipove/spotove (< 35 min), lažne radar-6.2/9.0 uljeze, šum, serije i crtiće
+        if (has_adult_tag and 0 < resolved_real_rt < 35) or is_fake_radar_62 or is_inflated_non_tmdb or BLOCKED_NOISE_RE.search(full_blob) or PRO_WRESTLING_AND_PPV_RE.search(full_blob):
             if is_valid:
                 supabase_patch_row("catalog_items", row_id, {"is_valid": False})
                 disabled_junk += 1
-                reason_rt = f"prekratak klip ({resolved_real_rt} min)" if (0 < resolved_real_rt < 35) else "uljez/šum"
+                reason_rt = f"prekratak klip ({resolved_real_rt} min)" if (0 < resolved_real_rt < 35) else ("lažni radar/archive unos" if (is_fake_radar_62 or is_inflated_non_tmdb) else "uljez/šum")
                 print(f"  ✕ Ugašen {reason_rt} iz 18+: {title} ({arch_id})", flush=True)
             continue
 
@@ -674,6 +692,7 @@ def run_categorize_adult():
         cleaned_genres = [
             g for g in genres
             if not g.lower().startswith("18+") and "erotsk" not in g.lower()
+            and not (is_explicit_xxx_in_horror and g.lower() == "horor")
         ]
         for eg in extra_genres:
             if eg not in cleaned_genres:
