@@ -112,7 +112,7 @@ SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"brigitte[\s._-]*lahaie|burd[\s._-]*tra[bn]baree|la[\s._-]*putiza|"
     r"ultimate[\s._-]*sexual[\s._-]*massage|arc[aá]njos[\s._-]*f[aá]licos|"
     r"bestials[\s._-]*in[\s._-]*celestial[\s._-]*rage|"
-    r"teresa[\s._-]*orlowski|vto|magma[\s._-]*film|caballero|vcx|alpha[\s._-]*blue|"
+    r"teresa[\s._-]*orlowski|vto|magma[\s._-]*film|caballero[\s._-]*home[\s._-]*video|caballero[\s._-]*film\w*|vcx|alpha[\s._-]*blue|"
     r"marilyn[\s._-]*chambers|sekka|seka|john[\s._-]*holmes|ginger[\s._-]*lynn|"
     r"traci[\s._-]*lords|christy[\s._-]*canyon|amber[\s._-]*lynn|hyapatia[\s._-]*lee|"
     r"moana[\s._-]*pozzi|cicciolina|ilona[\s._-]*staller|rocco[\s._-]*siffredi|"
@@ -164,7 +164,7 @@ BLOCKED_MALE_GAY_RE = re.compile(
     r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|"
     r"merry[\s._-]*christmas,?\s*mr\.?\s*lawrence|srpski[\s._-]*film|trilogy[\s._-]*of[\s._-]*terror|"
     r"hard[\s._-]*core[\s._-]*logo|hotel[\s._-]*hell|cannibal[\s._-]*orgy|gangsta[\s._-]*rap|"
-    r"todd[\s._-]*verow|bare_whore24|kodoku(?:[\s._-]*\d+)?)\b)"
+    r"todd[\s._-]*verow|bare_whore24|kodoku(?:[\s._-]*\d+)?|frank[\s._-]*moore|sfartinstitute|kusf[\s._-]*rampage|adobe[\s._-]*books|bobmadigan|porn[\s._-]*of[\s._-]*the[\s._-]*dead|blue[\s._-]*angel[\s._-]*cafe|japanese[\s._-]*joe[\s._-]*d[\'’]?amato)\b)"
 )
 
 TRUSTED_ADULT_COLLECTIONS = {"adultvhs", "mensmagazines_post70s"}
