@@ -44,6 +44,7 @@ from sync_common import (
     compute_true_quality_score,
     determine_primary_genres,
     extract_year_from_text,
+    EXTENDED_CUT_TAG_RE,
     fetch_existing_catalog_state,
     get_archive_item_details,
     get_tmdb_movie_details,
@@ -443,8 +444,11 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
 
         arch_rt = int(best.get("duration_mins") or 0)
         tmdb_rt = int(details.get("runtime") or 0)
+        is_ext_cut = bool(EXTENDED_CUT_TAG_RE.search(f"{base_ident} {best['filename']}"))
         if tmdb_rt >= 65 and arch_rt > 0:
-            if not (int(tmdb_rt * 0.72) <= arch_rt <= int(tmdb_rt * 1.35)):
+            max_mult = 1.75 if is_ext_cut else 1.45
+            max_rt_allowed = min(275, int(tmdb_rt * max_mult))
+            if not (int(tmdb_rt * 0.72) <= arch_rt <= max_rt_allowed):
                 if is_rnf:
                     print(f"  [RNF-SKIP] Runtime mismatch '{details['hr_title']}': arch={arch_rt}m vs tmdb={tmdb_rt}m", flush=True)
                 return False
@@ -472,7 +476,7 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
                 return False
 
         if target_media_type == "movie":
-            if has_non_original_dub_audio({}, base_ident, best["filename"], "", details.get("original_language", "")):
+            if has_non_original_dub_audio({}, base_ident, best["stream_url"], "", details.get("original_language", ""), tmdb_details=details):
                 return False
 
         if not verify_stream_url_playable(best["stream_url"]):
