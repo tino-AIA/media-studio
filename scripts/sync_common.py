@@ -1138,7 +1138,7 @@ ENGLISH_OR_ORIG_TRACK_NAME_RE = re.compile(
 )
 
 
-def get_tmdb_foreign_translations(tmdb_id, orig_lang="en", media_type="movie"):
+def get_tmdb_foreign_translations(tmdb_id, orig_lang="en", media_type="movie", extra_native_titles=None):
     """Dohvaća službene strane prijevode naslova s TMDB-a (za filmove i serije) radi otkrivanja neoznačenih sinkronizacija."""
     mid = int(tmdb_id or 0)
     if mid <= 0:
@@ -1146,8 +1146,16 @@ def get_tmdb_foreign_translations(tmdb_id, orig_lang="en", media_type="movie"):
     m_endpoint = "tv" if str(media_type or "").lower() in ("tv", "series") else "movie"
     cache_key = (m_endpoint, mid, (orig_lang or "").lower())
     with state_lock:
-        if cache_key in _TMDB_FOREIGN_TITLES_CACHE:
-            return _TMDB_FOREIGN_TITLES_CACHE[cache_key]
+        cached = _TMDB_FOREIGN_TITLES_CACHE.get(cache_key)
+
+    native_norms = set()
+    for ext_t in (extra_native_titles or []):
+        nt_ext = normalize_for_exact_title_compare(ext_t)
+        if nt_ext:
+            native_norms.add(nt_ext)
+
+    if cached is not None:
+        return {x for x in cached if x not in native_norms}
 
     data = safe_get(f"{TMDB_BASE}/{m_endpoint}/{mid}/translations", {"api_key": TMDB_API_KEY}, timeout=5)
     translations = (data or {}).get("translations") or []
@@ -1155,7 +1163,6 @@ def get_tmdb_foreign_translations(tmdb_id, orig_lang="en", media_type="movie"):
     if orig_lang:
         allowed_langs.add(orig_lang.lower().strip())
 
-    native_norms = set()
     for tr in translations:
         iso_l = str(tr.get("iso_639_1") or "").lower().strip()
         if iso_l in allowed_langs:
@@ -1180,7 +1187,7 @@ def get_tmdb_foreign_translations(tmdb_id, orig_lang="en", media_type="movie"):
         if len(_TMDB_FOREIGN_TITLES_CACHE) > 8000:
             _TMDB_FOREIGN_TITLES_CACHE.clear()
         _TMDB_FOREIGN_TITLES_CACHE[cache_key] = foreign_norms
-    return foreign_norms
+    return {x for x in foreign_norms if x not in native_norms}
 
 
 def _text_matches_foreign_translation(text_blob, foreign_norms):
@@ -1373,7 +1380,7 @@ def inspect_media_container_full(stream_url, http_session=None):
     try:
         r_head = sess.get(
             stream_url,
-            headers={"Range": "bytes=0-524287", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            headers={"Range": "bytes=0-262143", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
             allow_redirects=True,
             timeout=(3.5, 8),
         )
@@ -1393,21 +1400,18 @@ def inspect_media_container_full(stream_url, http_session=None):
     except Exception:
         pass
 
-    if total_file_size > 6_000_000_000:
-        extra_head_end = 1_572_863
-        tail_window = 6_291_456
-    elif total_file_size > 1_500_000_000:
-        extra_head_end = 1_048_575
-        tail_window = 3_145_728
-    else:
+    if total_file_size > 4_000_000_000:
         extra_head_end = 524_287
-        tail_window = 1_048_576
+        tail_window = 1_572_864
+    else:
+        extra_head_end = 262_143
+        tail_window = 786_432
 
-    if head_bytes and len(head_bytes) >= 524288 and extra_head_end > 524287 and (total_file_size == 0 or total_file_size > extra_head_end):
+    if head_bytes and len(head_bytes) >= 262144 and extra_head_end > 262143 and (total_file_size == 0 or total_file_size > extra_head_end):
         try:
             r_head2 = sess.get(
                 stream_url,
-                headers={"Range": f"bytes=524288-{extra_head_end}", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                headers={"Range": f"bytes=262144-{extra_head_end}", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
                 allow_redirects=True,
                 timeout=(3.5, 9),
             )
@@ -1505,8 +1509,9 @@ def validate_media_container_and_authenticity(
     c_info = None
     if stream_url and str(stream_url).startswith("http"):
         c_info = inspect_media_container_full(stream_url)
-        # 1) Za SVE vrste sadržaja: ako kontejner ima audio traku, a 0 video traka -> audio-only datoteka pod .mp4/.mkv!
-        if c_info["audio_count"] > 0 and c_info["video_count"] == 0:
+        # 1) Za SVE vrste sadržaja: ako je mala datoteka (<220 MB) i ima audio traku, a 0 video traka -> audio-only!
+        f_sz = int(c_info.get("file_size") or 0)
+        if c_info["audio_count"] > 0 and c_info["video_count"] == 0 and (0 < f_sz < 220_000_000):
             return False, "audio_only_container_no_video_track"
 
     # 2) Koncerti: ne blokiramo strane jezike/gradove u naslovima koncerata; provjera video trake je već obavljena gore
@@ -1578,7 +1583,8 @@ def is_foreign_dub_without_english(
 
     if filename and filename.startswith("http"):
         c_info = inspect_media_container_full(filename)
-        if c_info["audio_count"] > 0 and c_info["video_count"] == 0:
+        f_sz2 = int(c_info.get("file_size") or 0)
+        if c_info["audio_count"] > 0 and c_info["video_count"] == 0 and (0 < f_sz2 < 220_000_000):
             return True
 
         track_cnt = c_info["audio_count"]
@@ -1624,7 +1630,16 @@ def is_foreign_dub_without_english(
 
     # Usporedba sa službenim TMDB prijevodima naslova (nulta tolerancija za animaciju i nepotvrđene kopije)
     if tmdb_mid > 0 and (not container_confirmed_allowed or is_anim_item):
-        foreign_norms = get_tmdb_foreign_translations(tmdb_mid, orig_lang or "en", media_type=media_type)
+        native_candidates = [
+            (tmdb_details or {}).get("orig_title") or "",
+            (tmdb_details or {}).get("en_title") or "",
+            (tmdb_details or {}).get("hr_title") or "",
+            (tmdb_details or {}).get("original_name") or "",
+            (tmdb_details or {}).get("name") or "",
+        ]
+        foreign_norms = get_tmdb_foreign_translations(
+            tmdb_mid, orig_lang or "en", media_type=media_type, extra_native_titles=native_candidates
+        )
         if foreign_norms:
             check_title_blob = " ".join([
                 urllib.parse.unquote(os.path.basename(str(filename or ""))),
