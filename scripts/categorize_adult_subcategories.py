@@ -606,9 +606,16 @@ def run_categorize_adult():
                 print(f"  🎬 Sačuvana kolekcija autora (skinut 18+): {title} -> {', '.join(clean_genres)}", flush=True)
             continue
 
-        # 0b. Eksplicitni povratak regularnih filmova (uklj. Paprika 2006 anime tmdb_id=4977) u pripadajuće žanrove
+        # 0b. Eksplicitni povratak regularnih filmova (uklj. Paprika 2006 anime tmdb_id=4977, ali NIKAD Tinto Brass 1991 Paprika!)
         rel_y_row = int(row.get("release_year") or 0)
-        if tmdb_id == 4977 or (re.match(r"(?i)^paprika\b", title.strip()) and (rel_y_row >= 2000 or tmdb_id != 14357)):
+        is_tinto_paprika = bool(re.search(r"(?i)(?:tinto[\s._-]*brass|1991|deborah[\s._-]*caprioglio)", f"{title} {arch_id} {desc}"))
+        is_anime_paprika = (tmdb_id == 4977) or (
+            not is_tinto_paprika
+            and tmdb_id != 14357
+            and re.match(r"(?i)^paprika\b", title.strip())
+            and (rel_y_row >= 2005 or bool(re.search(r"(?i)(?:satoshi[\s._-]*kon|2006|anime)", f"{title} {arch_id} {desc}")))
+        )
+        if is_anime_paprika:
             if has_adult_tag or not is_valid:
                 supabase_patch_row("catalog_items", row_id, {"genres": ["Animirani klasici", "Animirani filmovi"], "is_valid": True})
                 cleaned_non_adult += 1
