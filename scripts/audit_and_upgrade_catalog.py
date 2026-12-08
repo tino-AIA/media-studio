@@ -1,8 +1,22 @@
 import json
 import os
 import re
+import signal
 import socket
 import sys
+
+
+def _immediate_cancel_exit(signum, _frame):
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(128 + signum)
+
+
+signal.signal(signal.SIGINT, _immediate_cancel_exit)
+signal.signal(signal.SIGTERM, _immediate_cancel_exit)
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -93,7 +107,7 @@ _HTTP_SESSION = _create_fresh_http_session()
 MAX_AUDIT_DURATION_SECONDS = 48 * 60
 BATCH_MOVIES_PER_RUN = 6500
 MAX_COPIES_PER_MOVIE = 3
-CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_2"
 
 
 def load_audit_checkpoint():
@@ -301,7 +315,7 @@ def restore_falsely_blocked_us_eu_movies():
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
-    print("=== [CATALOG AUDIT & UPGRADE v5.0] Top 3 kopije po filmu, brzi završetak i zaštita od timeouta ===", flush=True)
+    print("=== [CATALOG AUDIT & UPGRADE v5.2] Top 3 kopije po filmu, brzi završetak i zaštita od timeouta ===", flush=True)
     restore_falsely_blocked_us_eu_movies()
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
@@ -358,7 +372,7 @@ def audit_and_upgrade_catalog():
                 return True
             if "Sci-Fi klasici" in gs and "Akcija i avantura" in gs:
                 return True
-        return len(rows) >= 2
+        return False
 
     def priority_key(m):
         rows = by_tmdb[m]
@@ -688,7 +702,7 @@ def audit_and_upgrade_catalog():
 
         return True
 
-    pool = ThreadPoolExecutor(max_workers=20)
+    pool = ThreadPoolExecutor(max_workers=14)
     consecutive_chunk_timeouts = 0
     try:
         for start_i in range(0, len(batch_mids), 32):
@@ -698,7 +712,9 @@ def audit_and_upgrade_catalog():
             fut_map = {pool.submit(audit_single_movie, m): m for m in chunk}
             chunk_timed_out = False
             try:
-                for fut in as_completed(fut_map, timeout=min(90, max(5.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(fut_map, timeout=min(40, max(3.0, deadline_ts - time.monotonic()))):
+                    if time.monotonic() > deadline_ts:
+                        break
                     m_done = fut_map[fut]
                     try:
                         if fut.result(timeout=1):
@@ -714,7 +730,7 @@ def audit_and_upgrade_catalog():
             if chunk_timed_out:
                 consecutive_chunk_timeouts += 1
                 is_near_end = (start_i + 32) >= int(len(batch_mids) * 0.90)
-                if is_near_end or consecutive_chunk_timeouts >= 8:
+                if is_near_end or consecutive_chunk_timeouts >= 4:
                     print(
                         f"  ⚡ Paket je pri kraju ({min(start_i + 32, len(batch_mids))}/{len(batch_mids)}) — "
                         f"preskačem zapečenu dretvu i odmah zaključujem run.",
@@ -738,7 +754,7 @@ def audit_and_upgrade_catalog():
     save_audit_checkpoint(audited_ids)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v5.0] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v5.2] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
