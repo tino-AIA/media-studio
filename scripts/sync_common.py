@@ -151,6 +151,9 @@ ISO_639_1_TO_2 = {
     "no": {"nor", "nob", "nno"},
     "fi": {"fin"},
     "nl": {"dut", "nld"},
+    "ca": {"cat"},
+    "gl": {"glg"},
+    "eu": {"baq", "eus"},
     "el": {"gre", "ell"},
     "tr": {"tur"},
     "he": {"heb"},
@@ -267,7 +270,8 @@ SPAM_OR_FAKE_KEYWORDS = [
     "tv burp", "benny hill", "smeg outs", "smeg ups", "outtakes", "gag reel",
     "wwe", "wwf", "wcw", "ecw", "aew", "tna", "wrestlemania", "summerslam",
     "royal rumble", "survivor series", "smackdown", "monday night raw",
-    "pro wrestling", "wrestling"
+    "pro wrestling", "wrestling", "lucha underground",
+    "global health media", "story of cholera", "cholera", "unicef", "world health organization"
 ] + HENTAI_AND_ADULT_KEYWORDS + BLOCKED_REGIONAL_AND_ARABIC_KEYWORDS
 
 NON_MOVIE_SUBTITLE_SUFFIX_RE = re.compile(
@@ -286,7 +290,8 @@ EXPLICIT_DUB_KEYWORDS = [
     "lektor pl", "lektor polski", "polski lektor", "dubbing pl", "polski dubbing", "polish dub", "pldub",
     "staffel", "german audio", "deutsch dub",
     "thuyet minh", "thuyetminh", "vietsub", "viet sub", "long tieng", "longtieng",
-    "tagalog dub", "indonesian dub", "bahasa dub"
+    "tagalog dub", "indonesian dub", "bahasa dub",
+    "dutch dub", "dutch dubbed", "nederlands", "vlaams", "nl dub"
 ]
 
 NON_ENGLISH_LANG_TOKENS = {
@@ -297,7 +302,8 @@ NON_ENGLISH_LANG_TOKENS = {
     "ger", "deu", "german", "deutsch", "staffel", "folge",
     "ita", "italian", "italiano", "stagione",
     "hin", "hindi", "ara", "arabic", "tur", "turkish",
-    "pol", "polish", "polski", "lektor", "ind", "indonesian", "may", "malay"
+    "pol", "polish", "polski", "lektor", "ind", "indonesian", "may", "malay",
+    "dut", "nld", "dutch", "nederlands", "vlaams", "cat", "catalan", "català"
 }
 
 RELEASE_TAG_PATTERN = re.compile(
@@ -417,7 +423,7 @@ TALK_SHOW_OR_GAME_SHOW_RE = re.compile(
     r"conan(?!\s+(?:the\s+)?(?:adventurer|barbarian|destroyer))\b|"
     r"ellen\s+degeneres|oprah\s+winfrey|jay\s+leno|david\s+letterman|seth\s+meyers|james\s+corden|"
     r"stephen\s+colbert|jimmy\s+fallon|jeopardy|wheel\s+of\s+fortune|price\s+is\s+right|"
-    r"family\s+feud|who\s+wants\s+to\s+be\s+a\s+millionaire|das!|talk\s+show|game\s+show)\b)"
+    r"family\s+feud|who\s+wants\s+to\s+be\s+a\s+millionaire|das!|talk\s+show|game\s+show|real\s+time\s+with\s+bill\s+maher|live\s+with\s+kelly|judge\s+judy|match\s+game|harald\s+schmidt|kapil\s+sharma|celebrity\s+juice|top\s+of\s+the\s+pops|big\s+brother|antiques\s+roadshow)\b)"
 )
 
 CURATED_CANON_ARCHIVE_SLUGS = (
@@ -1107,30 +1113,168 @@ def contains_blocked_regional_or_arabic(*texts, orig_lang=""):
     return any(re.search(rf"\b{re.escape(kw)}\b", blob_lower) for kw in BLOCKED_REGIONAL_AND_ARABIC_KEYWORDS)
 
 
-def _parse_mkv_audio_header(head):
+_CONTAINER_INSPECT_CACHE = {}
+_TMDB_FOREIGN_TITLES_CACHE = {}
+
+HARDCODED_SUBS_RE = re.compile(
+    r"(?i)(?:^|[\W_])(?:"
+    r"subtitulado|sub[\s._-]*espa[nñ]ol|sub[\s._-]*esp|sub[\s._-]*lat|vostfr|"
+    r"hardsub\w*|hard[\s._-]*sub\w*|legendas|legendado|napisy[\s._-]*pl|"
+    r"sub[\s._-]*ita|sub[\s._-]*ger|sub[\s._-]*por|sub[\s._-]*fra|"
+    r"embedded[\s._-]*subs?|burnt[\s._-]*in[\s._-]*subs?"
+    r")(?:$|[\W_])"
+)
+
+FOREIGN_TRACK_NAME_RE = re.compile(
+    r"(?i)(?:^|[\W_])(?:"
+    r"portugu[eê]s|portuguese|espa[nñ]ol|spanish|castellano|latino|catal[aà]|catalan|"
+    r"fran[cç]ais|french|truefrench|vf|vff|vfq|deutsch|german|italiano|italian|"
+    r"русский|russian|dublado|doblado|lektor|ozvuchka|дубляж|polski|polish|t[uü]rk[cç]e|turkish"
+    r")(?:$|[\W_])"
+)
+
+ENGLISH_OR_ORIG_TRACK_NAME_RE = re.compile(
+    r"(?i)(?:^|[\W_])(?:eng|english|original|orig|hrv|hrvatski|srp|srpski|bos|bosanski|slv|slovenski)(?:$|[\W_])"
+)
+
+
+def get_tmdb_foreign_translations(tmdb_id, orig_lang="en", media_type="movie"):
+    """Dohvaća službene strane prijevode naslova s TMDB-a (za filmove i serije) radi otkrivanja neoznačenih sinkronizacija."""
+    mid = int(tmdb_id or 0)
+    if mid <= 0:
+        return set()
+    m_endpoint = "tv" if str(media_type or "").lower() in ("tv", "series") else "movie"
+    cache_key = (m_endpoint, mid, (orig_lang or "").lower())
+    with state_lock:
+        if cache_key in _TMDB_FOREIGN_TITLES_CACHE:
+            return _TMDB_FOREIGN_TITLES_CACHE[cache_key]
+
+    data = safe_get(f"{TMDB_BASE}/{m_endpoint}/{mid}/translations", {"api_key": TMDB_API_KEY}, timeout=5)
+    translations = (data or {}).get("translations") or []
+    allowed_langs = {"en", "hr", "sr", "bs", "sl", "mk", "sh"}
+    if orig_lang:
+        allowed_langs.add(orig_lang.lower().strip())
+
+    native_norms = set()
+    for tr in translations:
+        iso_l = str(tr.get("iso_639_1") or "").lower().strip()
+        if iso_l in allowed_langs:
+            d_obj = tr.get("data") or {}
+            t_val = (d_obj.get("title") or d_obj.get("name") or "").strip()
+            nt = normalize_for_exact_title_compare(t_val)
+            if nt:
+                native_norms.add(nt)
+
+    foreign_norms = set()
+    for tr in translations:
+        iso_l = str(tr.get("iso_639_1") or "").lower().strip()
+        if not iso_l or iso_l in allowed_langs:
+            continue
+        d_obj = tr.get("data") or {}
+        t_val = (d_obj.get("title") or d_obj.get("name") or "").strip()
+        nt = normalize_for_exact_title_compare(t_val)
+        if nt and len(nt) >= 7 and nt not in native_norms:
+            foreign_norms.add(nt)
+
+    with state_lock:
+        if len(_TMDB_FOREIGN_TITLES_CACHE) > 8000:
+            _TMDB_FOREIGN_TITLES_CACHE.clear()
+        _TMDB_FOREIGN_TITLES_CACHE[cache_key] = foreign_norms
+    return foreign_norms
+
+
+def _text_matches_foreign_translation(text_blob, foreign_norms):
+    if not text_blob or not foreign_norms:
+        return False
+    norm_blob = normalize_for_exact_title_compare(text_blob)
+    if not norm_blob or len(norm_blob) < 7:
+        return False
+    for fn in foreign_norms:
+        if len(fn) >= 8 and fn in norm_blob:
+            return True
+    return False
+
+
+def _parse_mkv_container_bytes(raw_bytes):
     audio_count = 0
+    video_count = 0
     langs = set()
-    for m in re.finditer(b"\xae", head):
+    track_names = []
+    titles = []
+
+    for m in re.finditer(b"\xae", raw_bytes):
         pos = m.start()
-        chunk = head[pos:pos + 220]
-        if b"\x83\x81\x02" in chunk or b"\x83\x02" in chunk:
+        chunk = raw_bytes[pos:pos + 280]
+        if b"\x83\x81\x01" in chunk or b"\x83\x01" in chunk:
+            video_count += 1
+        elif b"\x83\x81\x02" in chunk or b"\x83\x02" in chunk:
             audio_count += 1
-            lm = re.search(b"\x22\xb5\x9c[\x82-\x84]([a-z]{2,3})", chunk)
+            found_lang = None
+            lm = re.search(b"\x22\xb5\x9c[\x82-\x88]([a-zA-Z]{2,3})", chunk)
             if lm:
-                langs.add(lm.group(1).decode("ascii", errors="ignore").lower())
-            else:
-                langs.add("und")
-    return audio_count, langs
+                found_lang = lm.group(1).decode("ascii", errors="ignore").lower()
+            if not found_lang:
+                lm_ietf = re.search(b"\x22\xb5\x9d[\x82-\x8a]([a-zA-Z]{2,3})(?:-[a-zA-Z0-9]+)?", chunk)
+                if lm_ietf:
+                    found_lang = lm_ietf.group(1).decode("ascii", errors="ignore").lower()
+            langs.add(found_lang or "und")
+
+            nm = re.search(b"\x53\x6e([\x81-\xfe])", chunk)
+            if nm:
+                slen = nm.group(1)[0] & 0x7F
+                s_start = nm.end()
+                val_b = chunk[s_start:s_start + slen]
+                if len(val_b) == slen:
+                    tname = val_b.decode("utf-8", errors="ignore").strip()
+                    if tname and len(tname) >= 2:
+                        track_names.append(tname)
+
+    for m in re.finditer(b"\x7b\xa9", raw_bytes):
+        pos = m.end()
+        if pos < len(raw_bytes):
+            vint = raw_bytes[pos]
+            if 0x83 <= vint <= 0xFE:
+                slen = vint & 0x7F
+                val_bytes = raw_bytes[pos + 1:pos + 1 + slen]
+                if len(val_bytes) == slen and all(32 <= b < 127 or b >= 0xC2 for b in val_bytes):
+                    titles.append(val_bytes.decode("utf-8", errors="ignore").strip())
+            elif 0x40 <= vint <= 0x7F and pos + 1 < len(raw_bytes):
+                slen = ((vint & 0x3F) << 8) | raw_bytes[pos + 1]
+                if 3 <= slen <= 200:
+                    val_bytes = raw_bytes[pos + 2:pos + 2 + slen]
+                    if len(val_bytes) == slen and all(32 <= b < 127 or b >= 0xC2 for b in val_bytes):
+                        titles.append(val_bytes.decode("utf-8", errors="ignore").strip())
+
+    return {
+        "audio_count": audio_count,
+        "video_count": video_count,
+        "langs": langs,
+        "track_names": track_names,
+        "titles": titles,
+    }
 
 
-def _parse_mp4_audio_header(head):
+def _parse_mp4_container_bytes(raw_bytes):
     audio_count = 0
+    video_count = len(re.findall(b"hdlr.{8}vide", raw_bytes, flags=re.DOTALL))
     langs = set()
-    for m in re.finditer(b"hdlr.{8}soun", head, flags=re.DOTALL):
-        start = max(0, m.start() - 220)
-        window = head[start:m.start() + 32]
+    track_names = []
+    titles = []
+
+    for m in re.finditer(b"hdlr.{8}soun", raw_bytes, flags=re.DOTALL):
+        start = max(0, m.start() - 260)
+        end = min(len(raw_bytes), m.end() + 64)
+        window = raw_bytes[start:end]
         audio_count += 1
-        md = re.search(b"mdhd(.{20})", window, flags=re.DOTALL)
+
+        tail_hdlr = raw_bytes[m.end():min(len(raw_bytes), m.end() + 48)]
+        nm_m = re.match(b"([A-Za-z\xc0-\xff0-9 ._()\-]{3,40})\x00?", tail_hdlr)
+        if nm_m:
+            tname = nm_m.group(1).decode("utf-8", errors="ignore").strip()
+            if tname and not re.match(r"^(?:SoundHandler|IsoMedia|GPAC|Core Media Audio)$", tname, re.I):
+                track_names.append(tname)
+
+        md = re.search(b"mdhd(.{20,32})", window, flags=re.DOTALL)
         if md:
             body = md.group(1)
             ver = body[0]
@@ -1144,53 +1288,264 @@ def _parse_mp4_audio_header(head):
                     langs.add(chr(c1) + chr(c2) + chr(c3))
                     continue
         langs.add("und")
-    return audio_count, langs
+
+    for atom_tag in (b"\xa9nam", b"\xa9cmt"):
+        for m in re.finditer(atom_tag, raw_bytes):
+            pos = m.end()
+            window = raw_bytes[pos:pos + 260]
+            dm = re.search(b"data\x00\x00\x00[\x01\x15]\x00\x00\x00\x00([^\x00-\x1f]{3,160})", window)
+            if dm:
+                titles.append(dm.group(1).decode("utf-8", errors="ignore").strip())
+
+    return {
+        "audio_count": audio_count,
+        "video_count": video_count,
+        "langs": langs,
+        "track_names": track_names,
+        "titles": titles,
+    }
 
 
-def inspect_stream_audio_tracks(stream_url):
-    if not stream_url or not stream_url.startswith("http"):
-        return 0, set()
+def _parse_avi_container_bytes(raw_bytes):
+    video_count = len(re.findall(b"strh.{4}vids", raw_bytes, flags=re.DOTALL))
+    audio_count = len(re.findall(b"strh.{4}auds", raw_bytes, flags=re.DOTALL))
+    langs = {"und"} if audio_count > 0 else set()
+    titles = []
+    for tag in (b"INAM", b"ICMT", b"ILNG"):
+        for m in re.finditer(tag + b"(.{4})", raw_bytes, flags=re.DOTALL):
+            slen = struct.unpack("<I", m.group(1))[0]
+            if 2 <= slen <= 200:
+                val = raw_bytes[m.end():m.end() + slen].rstrip(b"\x00 ").decode("utf-8", errors="ignore").strip()
+                if val:
+                    titles.append(val)
+    return {
+        "audio_count": audio_count,
+        "video_count": video_count,
+        "langs": langs,
+        "track_names": [],
+        "titles": titles,
+    }
+
+
+def _find_mp4_mdat_moov_offset(head_bytes):
+    """Ako veliki MP4 ima mdat na početku, izračunava točan byte-offset gdje počinje moov atom."""
+    pos = 0
+    limit = min(len(head_bytes), 4096)
+    while pos + 8 <= limit:
+        size32 = struct.unpack(">I", head_bytes[pos:pos + 4])[0]
+        box_type = head_bytes[pos + 4:pos + 8]
+        if size32 == 1 and pos + 16 <= limit:
+            box_size = struct.unpack(">Q", head_bytes[pos + 8:pos + 16])[0]
+        elif size32 >= 8:
+            box_size = size32
+        else:
+            break
+        if box_type == b"mdat" and box_size > 1_000_000:
+            return pos + box_size
+        pos += box_size
+    return 0
+
+
+def inspect_media_container_full(stream_url, http_session=None):
+    """Adaptivno čitanje početka (HEAD) i kraja (TAIL) kontejnera za sve veličine datoteka (MP4, M4V, MOV, MKV, WebM, AVI)."""
+    empty_res = {
+        "audio_count": 0,
+        "video_count": 0,
+        "langs": set(),
+        "track_names": [],
+        "titles": [],
+        "imdb_id": "",
+        "file_size": 0,
+    }
+    if not stream_url or not str(stream_url).startswith("http"):
+        return empty_res
+
     with state_lock:
-        if stream_url in _audio_header_cache:
-            return _audio_header_cache[stream_url]
+        if stream_url in _CONTAINER_INSPECT_CACHE:
+            return _CONTAINER_INSPECT_CACHE[stream_url]
 
+    sess = http_session or session
     low = stream_url.lower().split("?")[0]
-    audio_count = 0
-    langs = set()
+    chunks = []
+    total_file_size = 0
+
+    head_bytes = b""
     try:
-        r = session.get(
+        r_head = sess.get(
             stream_url,
-            headers={"Range": "bytes=0-262143"},
+            headers={"Range": "bytes=0-524287", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
             allow_redirects=True,
-            timeout=(2.5, 4),
+            timeout=(3.5, 8),
         )
-        if r.status_code in (200, 206) and r.content:
-            head = r.content
-            if low.endswith(".mkv"):
-                audio_count, langs = _parse_mkv_audio_header(head)
-            elif low.endswith((".mp4", ".m4v")):
-                audio_count, langs = _parse_mp4_audio_header(head)
-                if audio_count == 0 and r.status_code == 206:
-                    r_tail = session.get(
-                        stream_url,
-                        headers={"Range": "bytes=-524288"},
-                        allow_redirects=True,
-                        timeout=(2.5, 5),
-                    )
-                    if r_tail.status_code in (200, 206) and r_tail.content:
-                        audio_count, langs = _parse_mp4_audio_header(r_tail.content)
+        if r_head.status_code in (200, 206):
+            ctype = (r_head.headers.get("Content-Type") or "").lower()
+            if "text/html" not in ctype and r_head.content:
+                head_bytes = r_head.content
+                chunks.append(head_bytes)
+                cr = r_head.headers.get("Content-Range") or ""
+                if "/" in cr:
+                    try:
+                        total_file_size = int(cr.split("/")[-1].strip())
+                    except Exception:
+                        total_file_size = 0
+                if total_file_size <= 0 and r_head.status_code == 200:
+                    total_file_size = len(head_bytes)
     except Exception:
         pass
 
-    result = (audio_count, langs)
+    if total_file_size > 6_000_000_000:
+        extra_head_end = 1_572_863
+        tail_window = 6_291_456
+    elif total_file_size > 1_500_000_000:
+        extra_head_end = 1_048_575
+        tail_window = 3_145_728
+    else:
+        extra_head_end = 524_287
+        tail_window = 1_048_576
+
+    if head_bytes and len(head_bytes) >= 524288 and extra_head_end > 524287 and (total_file_size == 0 or total_file_size > extra_head_end):
+        try:
+            r_head2 = sess.get(
+                stream_url,
+                headers={"Range": f"bytes=524288-{extra_head_end}", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                allow_redirects=True,
+                timeout=(3.5, 9),
+            )
+            if r_head2.status_code == 206 and r_head2.content:
+                head_bytes = head_bytes + r_head2.content
+                chunks[0] = head_bytes
+        except Exception:
+            pass
+
+    if head_bytes and (total_file_size == 0 or total_file_size > len(head_bytes)):
+        try:
+            r_tail = sess.get(
+                stream_url,
+                headers={"Range": f"bytes=-{tail_window}", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                allow_redirects=True,
+                timeout=(4.0, 12),
+            )
+            if r_tail.status_code in (200, 206) and r_tail.content:
+                ctype_t = (r_tail.headers.get("Content-Type") or "").lower()
+                if "text/html" not in ctype_t:
+                    chunks.append(r_tail.content)
+        except Exception:
+            pass
+
+    if not chunks:
+        return empty_res
+
+    raw_bytes = b"\n".join(chunks)
+    if low.endswith(".mkv") or low.endswith(".webm") or raw_bytes[:4] == b"\x1a\x45\xdf\xa3":
+        parsed = _parse_mkv_container_bytes(raw_bytes)
+    elif low.endswith(".avi") or raw_bytes[:4] == b"RIFF":
+        parsed = _parse_avi_container_bytes(raw_bytes)
+    else:
+        parsed = _parse_mp4_container_bytes(raw_bytes)
+        if parsed["audio_count"] == 0 and parsed["video_count"] == 0 and head_bytes:
+            moov_offset = _find_mp4_mdat_moov_offset(head_bytes)
+            if moov_offset > 0 and (total_file_size == 0 or moov_offset < total_file_size):
+                try:
+                    r_seek = sess.get(
+                        stream_url,
+                        headers={
+                            "Range": f"bytes={moov_offset}-{moov_offset + 1_572_863}",
+                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                        },
+                        allow_redirects=True,
+                        timeout=(4.0, 12),
+                    )
+                    if r_seek.status_code in (200, 206) and r_seek.content:
+                        raw_bytes = raw_bytes + b"\n" + r_seek.content
+                        parsed = _parse_mp4_container_bytes(raw_bytes)
+                except Exception:
+                    pass
+
+    imdb_m = re.search(b"\b(tt\d{7,8})\b", raw_bytes)
+    imdb_id = imdb_m.group(1).decode("ascii", errors="ignore").lower() if imdb_m else ""
+
+    res = {
+        "audio_count": parsed["audio_count"],
+        "video_count": parsed["video_count"],
+        "langs": parsed["langs"],
+        "track_names": parsed["track_names"],
+        "titles": parsed["titles"],
+        "imdb_id": imdb_id,
+        "file_size": total_file_size,
+    }
     with state_lock:
-        if len(_audio_header_cache) > 8000:
-            _audio_header_cache.clear()
-        _audio_header_cache[stream_url] = result
-    return result
+        if len(_CONTAINER_INSPECT_CACHE) > 8000:
+            _CONTAINER_INSPECT_CACHE.clear()
+        _CONTAINER_INSPECT_CACHE[stream_url] = res
+    return res
 
 
-def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lang=""):
+def inspect_stream_audio_tracks(stream_url):
+    info = inspect_media_container_full(stream_url)
+    return info["audio_count"], info["langs"]
+
+
+def validate_media_container_and_authenticity(
+    stream_url,
+    media_type="movie",
+    archive_md=None,
+    identifier="",
+    filename="",
+    orig_lang="",
+    tmdb_details=None,
+    genre_ids=None,
+    is_ex_yu=False,
+):
+    """Jedinstvena centralna provjera kontejnera i autentičnosti za sve niše (movie, animation, series, concert, adult, Ex-Yu)."""
+    archive_md = archive_md if isinstance(archive_md, dict) else {}
+    mtype = str(media_type or "movie").lower().strip()
+    g_set = set(genre_ids or (tmdb_details or {}).get("genre_ids") or [])
+    is_animated = (16 in g_set)
+
+    c_info = None
+    if stream_url and str(stream_url).startswith("http"):
+        c_info = inspect_media_container_full(stream_url)
+        # 1) Za SVE vrste sadržaja: ako kontejner ima audio traku, a 0 video traka -> audio-only datoteka pod .mp4/.mkv!
+        if c_info["audio_count"] > 0 and c_info["video_count"] == 0:
+            return False, "audio_only_container_no_video_track"
+
+    # 2) Koncerti: ne blokiramo strane jezike/gradove u naslovima koncerata; provjera video trake je već obavljena gore
+    if mtype == "concert":
+        return True, "ok_concert"
+
+    # 3) 18+ sadržaj: europska erotika ima izvorne strane jezike (fr/it/de/sv/es); dovoljno je da ima video traku
+    if mtype == "adult":
+        return True, "ok_adult"
+
+    # 4) Ex-Yu filmovi i crtići: povlaštena niša (dopušta domaće naslove i domaće sinkronizacije crtića)
+    if is_ex_yu or (orig_lang and orig_lang.lower() in EX_YU_LANGUAGES):
+        return True, "ok_exyu"
+
+    # 5) Filmovi, animirani filmovi, serije i crtane serije -> stroga jezična i kontejnerska validacija
+    check_target = stream_url if (stream_url and str(stream_url).startswith("http")) else filename
+    if is_foreign_dub_without_english(
+        archive_md,
+        identifier,
+        check_target,
+        orig_lang=orig_lang,
+        tmdb_details=tmdb_details,
+        media_type=("tv" if mtype == "series" else "movie"),
+        force_strict_animation=is_animated,
+    ):
+        return False, "foreign_dub_or_translated_release"
+
+    return True, "ok"
+
+
+def is_foreign_dub_without_english(
+    archive_md,
+    identifier,
+    filename="",
+    orig_lang="",
+    tmdb_details=None,
+    media_type="movie",
+    force_strict_animation=False,
+):
     if orig_lang and orig_lang.lower() in EX_YU_LANGUAGES:
         return False
 
@@ -1212,16 +1567,36 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
     if EX_YU_DUB_ALLOW_RE.search(ex_yu_check_blob):
         return False
 
-    has_english_or_multi_tag = bool(
+    has_filename_eng_or_multi_tag = bool(
         re.search(r"(?i)(?:^|[\W_])(eng|english|dual|multi|2audio|3audio|orig|original)(?:$|[\W_])", blob)
     )
 
     allowed_iso = {"eng", "und", "zxx"} | EX_YU_ISO_639_2 | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
+    container_confirmed_allowed = False
+    container_titles = []
+    container_track_names = []
 
     if filename and filename.startswith("http"):
-        track_cnt, track_langs = inspect_stream_audio_tracks(filename)
+        c_info = inspect_media_container_full(filename)
+        if c_info["audio_count"] > 0 and c_info["video_count"] == 0:
+            return True
+
+        track_cnt = c_info["audio_count"]
+        track_langs = c_info["langs"]
+        container_titles = c_info.get("titles") or []
+        container_track_names = c_info.get("track_names") or []
+
+        if container_track_names:
+            has_allowed_tname = any(ENGLISH_OR_ORIG_TRACK_NAME_RE.search(tn) for tn in container_track_names)
+            has_foreign_tname = any(FOREIGN_TRACK_NAME_RE.search(tn) for tn in container_track_names)
+            if has_foreign_tname and not has_allowed_tname:
+                return True
+            if has_allowed_tname:
+                container_confirmed_allowed = True
+
         if track_cnt >= 2:
-            if track_langs & allowed_iso:
+            if track_langs & (allowed_iso - {"und", "zxx"}):
+                container_confirmed_allowed = True
                 return False
             if track_langs and not (track_langs & {"und", "zxx"}):
                 return True
@@ -1230,29 +1605,55 @@ def is_foreign_dub_without_english(archive_md, identifier, filename="", orig_lan
             if single_lang not in ("und", "zxx"):
                 if single_lang not in allowed_iso:
                     return True
+                container_confirmed_allowed = True
                 return False
 
-    if has_english_or_multi_tag:
-        return False
+    full_blob = blob
+    if container_titles:
+        full_blob = (blob + " " + " ".join(container_titles)).lower()
 
-    lang_field = archive_md.get("language")
-    if isinstance(lang_field, list) and len(lang_field) >= 2:
-        return False
-
-    if any(kw in blob for kw in EXPLICIT_DUB_KEYWORDS):
+    if HARDCODED_SUBS_RE.search(full_blob) and not container_confirmed_allowed:
         return True
 
-    if orig_lang == "en":
+    if any(kw in full_blob for kw in EXPLICIT_DUB_KEYWORDS):
+        return True
+
+    tmdb_mid = int((tmdb_details or {}).get("tmdb_id") or (tmdb_details or {}).get("id") or 0)
+    g_ids_det = set((tmdb_details or {}).get("genre_ids") or [])
+    is_anim_item = force_strict_animation or (16 in g_ids_det)
+
+    # Usporedba sa službenim TMDB prijevodima naslova (nulta tolerancija za animaciju i nepotvrđene kopije)
+    if tmdb_mid > 0 and (not container_confirmed_allowed or is_anim_item):
+        foreign_norms = get_tmdb_foreign_translations(tmdb_mid, orig_lang or "en", media_type=media_type)
+        if foreign_norms:
+            check_title_blob = " ".join([
+                urllib.parse.unquote(os.path.basename(str(filename or ""))),
+                urllib.parse.unquote(str(identifier or "")),
+                str(archive_md.get("title") or ""),
+                " ".join(container_titles),
+            ])
+            if _text_matches_foreign_translation(check_title_blob, foreign_norms):
+                return True
+
+    if orig_lang == "en" or is_anim_item:
+        lang_field = archive_md.get("language")
         lang_list = lang_field if isinstance(lang_field, list) else ([lang_field] if lang_field else [])
         lang_tokens = {
-            tok for item in lang_list for tok in re.split(r"[^a-zA-Zčćžšđãõáéíóúñ]+", str(item).lower()) if tok
+            tok for item in lang_list for tok in re.split(r"[^a-zA-Zčćžšđãõáéíóúñàèìòù]+", str(item).lower()) if tok
         }
         if lang_tokens and not (lang_tokens & {"eng", "english", "hrv", "srp", "bos", "slv", "croatian", "serbian"}) and (lang_tokens & NON_ENGLISH_LANG_TOKENS):
             return True
 
-        words = set(re.split(r"[^a-zA-Zčćžšđãõáéíóúñ]+", urllib.parse.unquote(f"{identifier} {filename}").lower()))
+        words = set(re.split(r"[^a-zA-Zčćžšđãõáéíóúñàèìòù]+", urllib.parse.unquote(f"{identifier} {filename} {' '.join(container_titles)}").lower()))
         if words & NON_ENGLISH_LANG_TOKENS:
             return True
+
+    if has_filename_eng_or_multi_tag and container_confirmed_allowed:
+        return False
+
+    lang_field = archive_md.get("language")
+    if isinstance(lang_field, list) and len(lang_field) >= 2 and container_confirmed_allowed:
+        return False
 
     return False
 
@@ -1700,78 +2101,11 @@ CONTAINER_JUNK_TITLE_RE = re.compile(
 
 
 def probe_video_container_title(stream_url, http_session=None):
-    if not stream_url or not str(stream_url).startswith("http"):
-        return "", 0
-    low_url = str(stream_url).lower()
-    if not any(ext in low_url for ext in (".mp4", ".m4v", ".mkv", ".mov")):
-        return "", 0
-
-    sess = http_session or session
-    chunks = []
-    for rng in ("bytes=0-196607", "bytes=-393216"):
-        try:
-            r = sess.get(
-                stream_url,
-                headers={
-                    "Range": rng,
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                },
-                allow_redirects=True,
-                timeout=(5, 10),
-            )
-            if r.status_code in (200, 206):
-                ctype = (r.headers.get("Content-Type") or "").lower()
-                if "text/html" not in ctype and r.content:
-                    chunks.append(r.content)
-                    if r.status_code == 200:
-                        break
-        except Exception:
-            pass
-
-    if not chunks:
-        return "", 0
-
-    raw_bytes = b"\n".join(chunks)
-    raw_candidates = []
-
-    for m in re.finditer(b"\xa9nam", raw_bytes):
-        pos = m.end()
-        window = raw_bytes[pos:pos + 260]
-        dm = re.search(b"data\x00\x00\x00[\x01\x15]\x00\x00\x00\x00([^\x00-\x1f]{3,160})", window)
-        if dm:
-            try:
-                raw_candidates.append(dm.group(1).decode("utf-8", errors="ignore").strip())
-            except Exception:
-                pass
-
-    for m in re.finditer(b"\x7b\xa9", raw_bytes):
-        pos = m.end()
-        if pos < len(raw_bytes):
-            vint = raw_bytes[pos]
-            if 0x83 <= vint <= 0xFE:
-                slen = vint & 0x7F
-                val_bytes = raw_bytes[pos + 1:pos + 1 + slen]
-                if len(val_bytes) == slen and all(32 <= b < 127 or b >= 0xC2 for b in val_bytes):
-                    try:
-                        raw_candidates.append(val_bytes.decode("utf-8", errors="ignore").strip())
-                    except Exception:
-                        pass
-            elif 0x40 <= vint <= 0x7F and pos + 1 < len(raw_bytes):
-                slen = ((vint & 0x3F) << 8) | raw_bytes[pos + 1]
-                if 3 <= slen <= 200:
-                    val_bytes = raw_bytes[pos + 2:pos + 2 + slen]
-                    if len(val_bytes) == slen and all(32 <= b < 127 or b >= 0xC2 for b in val_bytes):
-                        try:
-                            raw_candidates.append(val_bytes.decode("utf-8", errors="ignore").strip())
-                        except Exception:
-                            pass
-
-    imdb_m = re.search(b"\b(tt\d{7,8})\b", raw_bytes)
-    if imdb_m:
-        raw_candidates.append(imdb_m.group(1).decode("ascii", errors="ignore"))
-
-    for cand in raw_candidates:
-        cand_clean = re.sub(r"[\x00-\x1f]+", " ", cand).strip()
+    c_info = inspect_media_container_full(stream_url, http_session=http_session)
+    if c_info.get("imdb_id"):
+        return c_info["imdb_id"], 0
+    for cand in c_info.get("titles") or []:
+        cand_clean = re.sub(r"[\x00-\x1f]+", " ", str(cand)).strip()
         if not cand_clean or len(cand_clean) < 3 or len(cand_clean) > 140:
             continue
         if re.match(r"^tt\d{7,8}$", cand_clean, re.I):
@@ -1781,7 +2115,6 @@ def probe_video_container_title(stream_url, http_session=None):
         cleaned, yr = clean_filename_to_title(cand_clean, fallback_to_stem=False)
         if cleaned and len(cleaned) >= 3 and not CONTAINER_JUNK_TITLE_RE.match(cleaned):
             return cleaned, yr
-
     return "", 0
 
 
@@ -2048,7 +2381,7 @@ def validate_movie_match(
     if tmdb_details and not is_allowed_mainstream_production(tmdb_details):
         return False, "non_mainstream_country_or_obscure_title"
 
-    if is_foreign_dub_without_english(archive_md, identifier, chosen_filename, orig_lang):
+    if is_foreign_dub_without_english(archive_md, identifier, chosen_filename, orig_lang, tmdb_details=tmdb_details):
         return False, "foreign_dub_without_english"
 
     is_anim = 16 in g_ids
@@ -2115,9 +2448,9 @@ def validate_movie_match(
 
     if tmdb_runtime > 0:
         if archive_mins > 0:
-            min_allowed = int(tmdb_runtime * 0.85)
-            max_multiplier = 1.45 if is_extended_cut else 1.18
-            max_allowed = int(tmdb_runtime * max_multiplier)
+            min_allowed = max(45, int(tmdb_runtime * 0.72))
+            max_multiplier = 1.75 if is_extended_cut else 1.45
+            max_allowed = min(275, int(tmdb_runtime * max_multiplier))
             if archive_mins < min_allowed or archive_mins > max_allowed:
                 return False, f"runtime_mismatch (archive={archive_mins}m vs tmdb={tmdb_runtime}m)"
         else:
@@ -2125,8 +2458,8 @@ def validate_movie_match(
             if chosen_size_mb < min_size_when_no_runtime:
                 return False, f"too_small_without_runtime ({chosen_size_mb:.0f}MB)"
     else:
-        if archive_mins > 0 and archive_mins < 60:
-            return False, f"too_short_no_tmdb_runtime ({archive_mins}m)"
+        if archive_mins > 0 and (archive_mins < 45 or archive_mins > 275):
+            return False, f"invalid_duration_no_tmdb_runtime ({archive_mins}m)"
         if archive_mins <= 0 and chosen_size_mb < 150:
             return False, f"too_small_no_runtime ({chosen_size_mb:.0f}MB)"
 
