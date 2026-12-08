@@ -328,16 +328,26 @@ def repair_missing_stream_urls(deadline_ts):
     def process_missing(row):
         if time.monotonic() > deadline_ts:
             return
-        # Ako je serija i već ima epizode s URL-om, samo popuni stream_url iz prve epizode
+        # Ako je serija, provjeri ima li stvarne epizode; prazne serije odmah gasi
         eps = row.get("episodes") or []
-        if row.get("media_type") == "series" and isinstance(eps, list) and eps:
+        if row.get("media_type") == "series":
+            if not isinstance(eps, list) or not eps:
+                supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+                with mem_lock:
+                    disabled[0] += 1
+                print(f"  ✕ [SERIJA BEZ EPIZODA -> FALSE] {row.get('title')} [{row.get('archive_id')}]", flush=True)
+                return
             first_u = next((str(e.get("url") or "").strip() for e in eps if isinstance(e, dict) and str(e.get("url") or "").startswith("http")), "")
             if first_u and verify_stream_url_playable(first_u):
                 supabase_patch_row("catalog_items", row["id"], {"stream_url": first_u})
                 with mem_lock:
                     repaired[0] += 1
                 print(f"  ✓ [POPUNJEN STREAM IZ EPIZODA] {row.get('title')} [{row.get('archive_id')}]", flush=True)
-                return
+            else:
+                supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+                with mem_lock:
+                    disabled[0] += 1
+            return
 
         mid = int(row.get("tmdb_id") or 0)
         tmdb_det = get_tmdb_movie_details(mid) if (mid > 0 and row.get("media_type") == "movie") else None
