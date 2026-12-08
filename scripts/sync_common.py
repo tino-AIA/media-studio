@@ -1098,7 +1098,7 @@ def is_ex_yu_content(orig_lang="", countries=None, *texts):
 def contains_hentai_or_adult(*texts, genre_ids=None):
     blob = " ".join(str(t) for t in texts if t).lower()
     if genre_ids and (set(genre_ids) & NON_ADULT_GENRE_OVERRIDE_IDS):
-        if not re.search(r"\b(?:hentai|xxx|porn|porno|pornography|softcore|hardcore|nsfw|la putiza|putiza|jotos|maricones|chichifos|analife|puss bucket)\b", blob):
+        if not re.search(r"\b(?:hentai|xxx|porn|porno|pornography|softcore|hardcore|nsfw|satanic\s+sluts|ultimate\s+sexual\s+massage|pianeta\s+eros|la putiza|putiza|jotos|maricones|chichifos|analife|puss bucket)\b", blob):
             return False
     return any(kw in blob for kw in HENTAI_AND_ADULT_KEYWORDS)
 
