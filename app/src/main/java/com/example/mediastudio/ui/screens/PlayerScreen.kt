@@ -235,6 +235,9 @@ fun PlayerScreen(
     var activeSubtitleFps by remember { mutableFloatStateOf(0f) }
     var rawActiveCues by remember { mutableStateOf<List<SrtCue>>(emptyList()) }
     var parsedCues by remember { mutableStateOf<List<SrtCue>>(emptyList()) }
+    var manualFpsRatio by remember { mutableFloatStateOf(1.0f) }
+    var manualFpsLabel by remember { mutableStateOf("") }
+    var showFpsDialog by remember { mutableStateOf(false) }
     var appliedFpsConversionLabel by remember { mutableStateOf("") }
     var lastNotifiedFpsKey by remember { mutableStateOf("") }
     var currentSubtitleText by remember { mutableStateOf("") }
@@ -462,33 +465,25 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(rawActiveCues, activeSubtitleFps, detectedVideoFps, duration, activeSubtitleName) {
+    LaunchedEffect(rawActiveCues, manualFpsRatio, manualFpsLabel) {
         if (rawActiveCues.isEmpty()) {
             parsedCues = emptyList()
             appliedFpsConversionLabel = ""
             return@LaunchedEffect
         }
-        val (converted, convLabel) = convertCuesForVideoFps(
+        val (converted, convLabel) = applyManualSubtitleFpsRatio(
             cues = rawActiveCues,
-            subFps = activeSubtitleFps,
-            videoFps = detectedVideoFps,
-            videoDurationMs = duration
+            ratio = manualFpsRatio,
+            label = manualFpsLabel
         )
         parsedCues = converted
         appliedFpsConversionLabel = convLabel
-        if (convLabel.isNotEmpty()) {
-            val notifyKey = "${activeSubtitleName.orEmpty()}|$convLabel"
-            if (notifyKey != lastNotifiedFpsKey) {
-                lastNotifiedFpsKey = notifyKey
-                quickHudMessage = "🎞️ Titl prilagođen: $convLabel"
-                quickHudTick++
-            }
-        }
     }
 
     BackHandler {
         when {
             showQualityDialog -> showQualityDialog = false
+            showFpsDialog -> showFpsDialog = false
             showSubtitleDialog -> showSubtitleDialog = false
             showAudioDialog -> showAudioDialog = false
             showControls -> {
@@ -531,6 +526,8 @@ fun PlayerScreen(
 
         activeSubtitleName = null
         activeSubtitleFps = 0f
+        manualFpsRatio = 1.0f
+        manualFpsLabel = ""
         rawActiveCues = emptyList()
         parsedCues = emptyList()
         appliedFpsConversionLabel = ""
@@ -850,8 +847,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, controlsInteractionTick, isPlaying, showQualityDialog, showSubtitleDialog, showAudioDialog) {
-        if (showControls && isPlaying && !showQualityDialog && !showSubtitleDialog && !showAudioDialog) {
+    LaunchedEffect(showControls, controlsInteractionTick, isPlaying, showQualityDialog, showSubtitleDialog, showAudioDialog, showFpsDialog) {
+        if (showControls && isPlaying && !showQualityDialog && !showSubtitleDialog && !showAudioDialog && !showFpsDialog) {
             delay(5000L)
             showControls = false
             try {
@@ -992,7 +989,7 @@ fun PlayerScreen(
                 val native = keyEvent.nativeKeyEvent
                 val keyCode = native.keyCode
 
-                if (showQualityDialog || showSubtitleDialog || showAudioDialog) {
+                if (showQualityDialog || showSubtitleDialog || showAudioDialog || showFpsDialog) {
                     return@onPreviewKeyEvent false
                 }
 
@@ -1611,6 +1608,8 @@ fun PlayerScreen(
                                     onClick = {
                                         activeSubtitleName = null
                                         activeSubtitleFps = 0f
+                                        manualFpsRatio = 1.0f
+                                        manualFpsLabel = ""
                                         rawActiveCues = emptyList()
                                         parsedCues = emptyList()
                                         appliedFpsConversionLabel = ""
@@ -1619,6 +1618,35 @@ fun PlayerScreen(
                                         showSubtitleDialog = false
                                     }
                                 )
+                            }
+
+                            if (rawActiveCues.isNotEmpty() && activeSubtitleName != null) {
+                                item {
+                                    val fpsBtnSuffix = if (manualFpsLabel.isNotEmpty()) " ($manualFpsLabel)" else ""
+                                    DialogFocusableRow(
+                                        label = "⏱ Prilagodi FPS titla$fpsBtnSuffix",
+                                        isSelected = manualFpsLabel.isNotEmpty(),
+                                        onClick = {
+                                            showSubtitleDialog = false
+                                            showFpsDialog = true
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (subtitleOffsetMs != 0L && activeSubtitleName != null) {
+                                item {
+                                    DialogFocusableRow(
+                                        label = "↺ Resetiraj pomak titla (${String.format(Locale.US, "%+.1f", subtitleOffsetMs / 1000.0)}s)",
+                                        isSelected = false,
+                                        onClick = {
+                                            subtitleOffsetMs = 0L
+                                            showSubtitleDialog = false
+                                            quickHudMessage = "💬 Pomak titla resetiran na 0.0s"
+                                            quickHudTick++
+                                        }
+                                    )
+                                }
                             }
 
                             if (rawActiveCues.isNotEmpty() && activeSubtitleName != null && !activeSubtitleName!!.startsWith("🇭🇷 Baza titlova") && !isTranslatingSubtitles) {
@@ -1686,6 +1714,8 @@ fun PlayerScreen(
                                         onClick = {
                                             activeSubtitleName = sub.fileName
                                             activeSubtitleFps = sub.fps
+                                            manualFpsRatio = 1.0f
+                                            manualFpsLabel = ""
                                             subtitleOffsetMs = 0L
                                             lastNotifiedFpsKey = ""
                                             showSubtitleDialog = false
@@ -1706,6 +1736,58 @@ fun PlayerScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = { showSubtitleDialog = false }) {
+                        Text("Zatvori", color = Color.Red)
+                    }
+                }
+            )
+        }
+
+        if (showFpsDialog) {
+            val videoFpsInfo = if (detectedVideoFps > 0f) " • Video: ${formatFpsShort(detectedVideoFps)} fps" else ""
+            val fpsOptions = listOf(
+                Triple("Originalna brzina (1:1 • bez promjene)", 1.0f, ""),
+                Triple("25 → 23.976 fps (PAL titl na 24p/NTSC video • uspori)", 25.0f / 23.976f, "25→23.98"),
+                Triple("23.976 → 25 fps (24p/NTSC titl na PAL video • ubrzaj)", 23.976f / 25.0f, "23.98→25"),
+                Triple("24 → 23.976 fps (kino 24p titl na 23.976 video)", 24.0f / 23.976f, "24→23.98"),
+                Triple("23.976 → 24 fps (23.976 titl na kino 24p video)", 23.976f / 24.0f, "23.98→24"),
+                Triple("25 → 24 fps (PAL titl na kino 24p video)", 25.0f / 24.0f, "25→24"),
+                Triple("24 → 25 fps (kino 24p titl na PAL video)", 24.0f / 25.0f, "24→25")
+            )
+            AlertDialog(
+                onDismissRequest = { showFpsDialog = false },
+                containerColor = Color(0xFF1A1A1A),
+                title = { Text("Ručna prilagodba FPS-a titla$videoFpsInfo", color = Color.White) },
+                text = {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(fpsOptions) { (optLabel, optRatio, optShort) ->
+                            val isSelectedOpt = if (optShort.isEmpty()) {
+                                manualFpsLabel.isEmpty()
+                            } else {
+                                manualFpsLabel == optShort
+                            }
+                            DialogFocusableRow(
+                                label = optLabel,
+                                isSelected = isSelectedOpt,
+                                onClick = {
+                                    manualFpsRatio = optRatio
+                                    manualFpsLabel = optShort
+                                    showFpsDialog = false
+                                    quickHudMessage = if (optShort.isEmpty()) {
+                                        "🎞️ Vraćena izvorna brzina titla (1:1)"
+                                    } else {
+                                        "🎞️ Primijenjen FPS titla: $optShort"
+                                    }
+                                    quickHudTick++
+                                }
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showFpsDialog = false }) {
                         Text("Zatvori", color = Color.Red)
                     }
                 }
@@ -2577,14 +2659,22 @@ private fun formatFpsShort(fps: Float): String {
     }
 }
 
-private fun convertCuesForVideoFps(
+private fun applyManualSubtitleFpsRatio(
     cues: List<SrtCue>,
-    subFps: Float,
-    videoFps: Float,
-    videoDurationMs: Long
+    ratio: Float,
+    label: String
 ): Pair<List<SrtCue>, String> {
-    // SRT titlovi već koriste stvarne vremenske oznake (ms); automatsko rastezanje po FPS-u kvari početak filma
-    return cues to ""
+    if (cues.isEmpty() || label.isBlank() || abs(ratio - 1.0f) < 0.0001f) {
+        return cues to ""
+    }
+    val factor = ratio.toDouble()
+    val scaled = cues.map { cue ->
+        val newStart = (cue.startMs * factor).toLong().coerceAtLeast(0L)
+        val rawEnd = (cue.endMs * factor).toLong()
+        val newEnd = rawEnd.coerceAtLeast(newStart + 350L)
+        cue.copy(startMs = newStart, endMs = newEnd)
+    }
+    return scaled to label
 }
 
 private suspend fun fetchSubtitleFromSupabase(archiveId: String): Pair<String, List<SrtCue>>? = withContext(Dispatchers.IO) {
