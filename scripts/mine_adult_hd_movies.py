@@ -164,7 +164,7 @@ BLOCKED_MALE_GAY_RE = re.compile(
     r"sacanagens[\s._-]*bestiais|arcanjos[\s._-]*f[aá]licos|"
     r"merry[\s._-]*christmas,?\s*mr\.?\s*lawrence|srpski[\s._-]*film|trilogy[\s._-]*of[\s._-]*terror|"
     r"hard[\s._-]*core[\s._-]*logo|hotel[\s._-]*hell|cannibal[\s._-]*orgy|gangsta[\s._-]*rap|"
-    r"todd[\s._-]*verow|bare_whore24)\b)"
+    r"todd[\s._-]*verow|bare_whore24|kodoku(?:[\s._-]*\d+)?)\b)"
 )
 
 TRUSTED_ADULT_COLLECTIONS = {"adultvhs", "mensmagazines_post70s"}
@@ -893,7 +893,11 @@ def mine_adult_hd_movies():
                 continue
 
             arch_rt = int(best.get("duration_mins") or 0)
-            if 0 < arch_rt < 48:
+            size_mb_val = float(best.get("size_mb") or 0)
+            if 0 < arch_rt < 35:
+                continue
+            # Osigurač kad Archive.org nije indeksirao trajanje (arch_rt == 0): dopusti samo datoteke >= 550 MB
+            if arch_rt <= 0 and size_mb_val < 550.0:
                 continue
 
             imdb_id, title_candidates, parsed_y = extract_title_candidates_for_cluster(
