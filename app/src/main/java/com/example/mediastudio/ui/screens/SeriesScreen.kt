@@ -393,6 +393,12 @@ fun SeriesScreen(
         seriesCastHr = tmdbSeries.cast.ifBlank { extractSeriesCastHr(combinedText) }
         seriesAwardsHr = extractSeriesAwardsHr(combinedText)
 
+        if (fullInfo.seasons.isEmpty()) {
+            SupabaseRepository.hideEmptySeriesFromMemory(series.identifier)
+            isLoading = false
+            onBackClick()
+            return@LaunchedEffect
+        }
         seasons = fullInfo.seasons
         selectedSeasonIndex = 0
         isLoading = false
