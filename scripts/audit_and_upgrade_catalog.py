@@ -104,8 +104,17 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_AUDIT_DURATION_SECONDS = 48 * 60
-BATCH_MOVIES_PER_RUN = 6500
+def _parse_cli_int(flag, default_val):
+    for i, arg in enumerate(sys.argv[1:], start=1):
+        if arg == flag and i + 1 < len(sys.argv) and sys.argv[i + 1].isdigit():
+            return int(sys.argv[i + 1])
+        if arg.startswith(f"{flag}=") and arg.split("=", 1)[1].isdigit():
+            return int(arg.split("=", 1)[1])
+    return default_val
+
+
+MAX_AUDIT_DURATION_SECONDS = _parse_cli_int("--minutes", 10) * 60
+BATCH_MOVIES_PER_RUN = _parse_cli_int("--limit", 1500)
 MAX_COPIES_PER_MOVIE = 3
 CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_2"
 
