@@ -679,8 +679,11 @@ def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season, tmdb
                     result.append(found_map[e_no])
                 continue
             break
-        if req_eps.issubset(set(found_map.keys())):
-            for e_no in sorted(req_eps):
+        found_keys = set(found_map.keys())
+        # Za duge sezone (>= 18 ep.) dopuštamo max 1 spojenu dvodijelnu epizodu u S01 (npr. Pilot 1+2 u jednom fajlu)
+        s1_two_part_ok = (s_num == 1 and len(req_eps) >= 18 and len(req_eps - found_keys) <= 1 and len(found_keys & req_eps) >= len(req_eps) - 1)
+        if req_eps.issubset(found_keys) or s1_two_part_ok:
+            for e_no in sorted(req_eps & found_keys):
                 result.append(found_map[e_no])
         elif allow_ongoing and s_num >= 2 and found_map:
             for e_no in sorted(found_map.keys()):
@@ -1191,7 +1194,9 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
     ]
 
     ongoing_priority = []
-    staging_or_mkv_priority = []
+    near_complete_s1 = []
+    staging_other = []
+    mkv_only_active = []
     regular_pool = []
     for r in all_candidates:
         tid = int(r.get("tmdb_id") or 0)
@@ -1206,14 +1211,24 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
         )
         if is_ongoing_priority:
             ongoing_priority.append(r)
-        elif is_staging or has_mkv_no_fb:
-            staging_or_mkv_priority.append(r)
+        elif is_staging:
+            s1_eps_cnt = sum(1 for e in eps if isinstance(e, dict) and int(e.get("season") or 0) == 1)
+            # Serije koje već imaju >= 15 epizoda u S01 (npr. HIMYM 21 ep., Dr. House 20 ep.) dobivaju najviši prioritet!
+            if s1_eps_cnt >= 15:
+                near_complete_s1.append(r)
+            else:
+                staging_other.append(r)
+        elif has_mkv_no_fb:
+            mkv_only_active.append(r)
         else:
             regular_pool.append(r)
 
-    staging_or_mkv_priority = ongoing_priority + staging_or_mkv_priority
+    # Nasumična rotacija unutar svake skupine kako se nikada ne bi vrtjelo istih 70 serija po ID-u!
+    random.shuffle(near_complete_s1)
+    random.shuffle(staging_other)
+    random.shuffle(mkv_only_active)
 
-    priority_slice = staging_or_mkv_priority[:70]
+    priority_slice = (ongoing_priority + near_complete_s1[:30] + staging_other[:25] + mkv_only_active[:15])[:70]
     remaining_slots = max(0, MAX_REFRESH_SERIES_PER_RUN - len(priority_slice))
     candidates = priority_slice + random.sample(regular_pool, k=min(remaining_slots, len(regular_pool)))
 
@@ -1494,6 +1509,8 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
         if isinstance(raw_title, list):
             raw_title = raw_title[0]
         if SERIES_IN_CARTOON_CLOTHING_RE.search(f"{ident} {raw_title}"):
+            return
+        if re.search(r"(?i)\b(?:cholera|global\s+health|unicef|psa|public\s+service|dutch[\s._-]*dub|nederlands)\b", f"{ident} {raw_title} {doc.get('description') or ''}"):
             return
         if contains_hentai_or_adult(ident, raw_title, doc.get("description")) or \
            contains_blocked_regional_or_arabic(ident, raw_title, doc.get("description")):
@@ -2084,6 +2101,21 @@ def run_series_and_cartoons_sync():
         staged_incomplete = [0]
 
         def audit_one_active(sr):
+            s_title = str(sr.get("title") or "")
+            s_aid = str(sr.get("archive_id") or "")
+            if (
+                TALK_SHOW_OR_GAME_SHOW_RE.search(f"{s_title} {s_aid}")
+                or contains_blocked_regional_or_arabic(s_title, s_aid)
+                or re.search(r"[\u0400-\u04FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]", s_title)
+            ):
+                supabase_patch_row("catalog_items", sr["id"], {"is_valid": False, "episodes": []})
+                sr["is_valid"] = False
+                sr["episodes"] = []
+                with mem_lock:
+                    hidden_empty[0] += 1
+                print(f"  ✕ [TRAJNO UGAŠEN TALK-SHOW / STRANI PROGRAM] {s_title} [{s_aid}]", flush=True)
+                return
+
             eps_list = sr.get("episodes") or []
             if not isinstance(eps_list, list) or len(eps_list) == 0:
                 supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
