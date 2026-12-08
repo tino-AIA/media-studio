@@ -554,8 +554,25 @@ fun PlayerScreen(
         val initialUrl = if (directVideoUrl.isNotEmpty()) {
             directVideoUrl
         } else {
+            val initTargetWords = normalizeTitleWordsForMatch(cleanMovieTitleForSubtitleSearch(movieTitle))
+            val initTargetYear = effectiveYear.toIntOrNull() ?: 0
+            val initSeqSig = extractSequelSignature(movieTitle)
+            val initIsMulti = identifier.contains(",f", ignoreCase = true) ||
+                identifier.contains(",tmdb-", ignoreCase = true) ||
+                Regex("(?i)\\b(filmography|complete\\s+films|collection|anthology|trilogy|quadrilogy|pack|boxset|box\\s*set|cartoons|shorts|volumes|films\\s+culte|erotica)\\b")
+                    .containsMatchIn("$cleanArchiveId $movieTitle")
             val moduleQualities = ArchiveMetadataModule.fetchAvailableQualities(cleanArchiveId)
                 .filterNot { UNWANTED_CLIP_REGEX.containsMatchIn("${it.label} ${it.url}") }
+                .filter { q ->
+                    !initIsMulti || isCompatibleSameMovieFile(
+                        candidateFilename = q.url,
+                        targetYear = initTargetYear,
+                        targetSequelSig = initSeqSig,
+                        targetTitleWords = initTargetWords,
+                        currentFileStemTitle = cleanMovieTitleForSubtitleSearch(movieTitle),
+                        strictTitleCheck = true
+                    )
+                }
             val mapped = moduleQualities.map {
                 PlayerVersionOption(
                     label = it.label,
@@ -2113,18 +2130,36 @@ private fun extractSequelSignature(rawText: String): String {
     return tokens.sorted().joinToString(",")
 }
 
+private fun normalizeRawStemWithoutDerivative(rawStem: String): String {
+    return rawStem
+        .replace(Regex("(?i)\\.ia$"), "")
+        .replace(Regex("[._\\s-]+"), " ")
+        .trim()
+        .lowercase(Locale.ROOT)
+}
+
 private fun isCompatibleSameMovieFile(
     candidateFilename: String,
     targetYear: Int,
     targetSequelSig: String,
     targetTitleWords: Set<String>,
     currentFileStemTitle: String,
-    strictTitleCheck: Boolean
+    strictTitleCheck: Boolean,
+    currentRawStem: String = ""
 ): Boolean {
     val baseName = try {
         URLDecoder.decode(candidateFilename.substringAfterLast("/").substringBeforeLast("."), "UTF-8")
     } catch (_: Exception) {
         candidateFilename.substringAfterLast("/").substringBeforeLast(".")
+    }
+
+    // Isti osnovni naziv datoteke ili njezin .ia.mp4 derivat uvijek pripada istom filmu
+    if (currentRawStem.isNotBlank()) {
+        val normCandStem = normalizeRawStemWithoutDerivative(baseName)
+        val normCurStem = normalizeRawStemWithoutDerivative(currentRawStem)
+        if (normCandStem.isNotEmpty() && normCandStem == normCurStem) {
+            return true
+        }
     }
 
     val fileYears = Regex("\\b(19\\d{2}|20\\d{2})\\b").findAll(baseName)
@@ -2148,14 +2183,16 @@ private fun isCompatibleSameMovieFile(
         } else {
             targetTitleWords
         }
-        if (effectiveTargetWords.isNotEmpty() && fileCleanTitle.length >= 3) {
-            if (!titlesMatchStrictly(effectiveTargetWords, fileCleanTitle)) return false
-            if (currentFileStemTitle.length >= 3 &&
-                !fileCleanTitle.equals(currentFileStemTitle, ignoreCase = true) &&
-                normalizeTitleWordsForMatch(fileCleanTitle) != effectiveTargetWords
-            ) {
-                return false
-            }
+        // U paketima s više različitih filmova odbij generičke/brojčane datoteke bez stvarnog podudaranja naslova
+        if (effectiveTargetWords.isEmpty() || fileCleanTitle.length < 3) {
+            return false
+        }
+        if (!titlesMatchStrictly(effectiveTargetWords, fileCleanTitle)) return false
+        if (currentFileStemTitle.length >= 3 &&
+            !fileCleanTitle.equals(currentFileStemTitle, ignoreCase = true) &&
+            normalizeTitleWordsForMatch(fileCleanTitle) != effectiveTargetWords
+        ) {
+            return false
         }
     }
     return true
@@ -2242,14 +2279,17 @@ private suspend fun loadAllMovieVersions(
             it.equals("Ex-Yu crtići", ignoreCase = true)
     } == true || (sbItem != null && sbItem.tmdbRuntime in 1..44) || (expectedRuntimeMins in 1..44)
 
-    val currentFileStemTitle = if (currentUrl.contains("archive.org/download/")) {
-        cleanMovieTitleForSubtitleSearch(
-            try {
-                URLDecoder.decode(currentUrl.substringAfterLast("/").substringBeforeLast("."), "UTF-8")
-            } catch (_: Exception) {
-                currentUrl.substringAfterLast("/").substringBeforeLast(".")
-            }
-        )
+    val rawCurrentFileStem = if (currentUrl.contains("archive.org/download/")) {
+        try {
+            URLDecoder.decode(currentUrl.substringAfterLast("/").substringBeforeLast("."), "UTF-8")
+        } catch (_: Exception) {
+            currentUrl.substringAfterLast("/").substringBeforeLast(".")
+        }
+    } else {
+        ""
+    }
+    val currentFileStemTitle = if (rawCurrentFileStem.isNotBlank()) {
+        cleanMovieTitleForSubtitleSearch(rawCurrentFileStem)
     } else {
         ""
     }
@@ -2317,8 +2357,15 @@ private suspend fun loadAllMovieVersions(
                 if (maxItemRuntimeSecs > detectedPrimaryRuntimeSecs) {
                     detectedPrimaryRuntimeSecs = maxItemRuntimeSecs
                 }
-                val minFeatureSecs = if (!episodeCtx.isSeries && !isShortCartoonItem && maxItemRuntimeSecs >= 3600) {
-                    (maxItemRuntimeSecs * 0.60).toInt().coerceAtLeast(2700)
+                val refRuntimeSecs = if (detectedMultiMovieBundle && expectedRuntimeMins > 0) {
+                    expectedRuntimeMins * 60
+                } else if (!detectedMultiMovieBundle) {
+                    maxItemRuntimeSecs
+                } else {
+                    0
+                }
+                val minFeatureSecs = if (!episodeCtx.isSeries && !isShortCartoonItem && refRuntimeSecs >= 3600) {
+                    (refRuntimeSecs * 0.60).toInt().coerceAtLeast(2700)
                 } else {
                     0
                 }
@@ -2357,7 +2404,8 @@ private suspend fun loadAllMovieVersions(
                                 targetSequelSig = targetSequelSig,
                                 targetTitleWords = targetMovieWords,
                                 currentFileStemTitle = currentFileStemTitle,
-                                strictTitleCheck = detectedMultiMovieBundle
+                                strictTitleCheck = detectedMultiMovieBundle,
+                                currentRawStem = rawCurrentFileStem
                             )
                         ) {
                             continue
