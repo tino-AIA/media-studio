@@ -1157,7 +1157,7 @@ def get_tmdb_foreign_translations(tmdb_id, orig_lang="en", media_type="movie", e
     if cached is not None:
         return {x for x in cached if x not in native_norms}
 
-    data = safe_get(f"{TMDB_BASE}/{m_endpoint}/{mid}/translations", {"api_key": TMDB_API_KEY}, timeout=5)
+    data = safe_get(f"{TMDB_BASE}/{m_endpoint}/{mid}/translations", {"api_key": TMDB_API_KEY}, timeout=4)
     translations = (data or {}).get("translations") or []
     allowed_langs = {"en", "hr", "sr", "bs", "sl", "mk", "sh"}
     if orig_lang:
@@ -1558,9 +1558,9 @@ def is_foreign_dub_without_english(
     if 1890 <= arch_year <= 1929:
         return False
 
-    parts = [identifier, filename]
-    fields_to_check = ["title", "language", "description"] if (not orig_lang or orig_lang == "en") else ["title", "language"]
-    for field in fields_to_check:
+    fn_base = os.path.basename(str(filename or ""))
+    parts = [identifier, fn_base]
+    for field in ["title", "language"]:
         val = archive_md.get(field)
         if isinstance(val, list):
             parts.extend(str(x) for x in val)
@@ -1572,8 +1572,9 @@ def is_foreign_dub_without_english(
     if EX_YU_DUB_ALLOW_RE.search(ex_yu_check_blob):
         return False
 
+    file_id_blob = urllib.parse.unquote(f"{identifier} {fn_base}").lower()
     has_filename_eng_or_multi_tag = bool(
-        re.search(r"(?i)(?:^|[\W_])(eng|english|dual|multi|2audio|3audio|orig|original)(?:$|[\W_])", blob)
+        re.search(r"(?i)(?:^|[\W_])(eng|english|dual|multi|2audio|3audio|orig|original)(?:$|[\W_])", file_id_blob)
     )
 
     allowed_iso = {"eng", "und", "zxx"} | EX_YU_ISO_639_2 | ISO_639_1_TO_2.get((orig_lang or "").lower(), set())
@@ -1614,21 +1615,20 @@ def is_foreign_dub_without_english(
                 container_confirmed_allowed = True
                 return False
 
-    full_blob = blob
-    if container_titles:
-        full_blob = (blob + " " + " ".join(container_titles)).lower()
+    if has_filename_eng_or_multi_tag:
+        return False
 
-    if HARDCODED_SUBS_RE.search(full_blob) and not container_confirmed_allowed:
+    if HARDCODED_SUBS_RE.search(file_id_blob) and not container_confirmed_allowed:
         return True
 
-    if any(kw in full_blob for kw in EXPLICIT_DUB_KEYWORDS):
+    if any(kw in blob for kw in EXPLICIT_DUB_KEYWORDS):
         return True
 
     tmdb_mid = int((tmdb_details or {}).get("tmdb_id") or (tmdb_details or {}).get("id") or 0)
     g_ids_det = set((tmdb_details or {}).get("genre_ids") or [])
     is_anim_item = force_strict_animation or (16 in g_ids_det)
 
-    # Usporedba sa službenim TMDB prijevodima naslova (nulta tolerancija za animaciju i nepotvrđene kopije)
+    # TMDB prijevod naslova provjeravamo SAMO za animaciju ili kada naziv datoteke ne sadrži izvorni/engleski naslov
     if tmdb_mid > 0 and (not container_confirmed_allowed or is_anim_item):
         native_candidates = [
             (tmdb_details or {}).get("orig_title") or "",
@@ -1637,17 +1637,18 @@ def is_foreign_dub_without_english(
             (tmdb_details or {}).get("original_name") or "",
             (tmdb_details or {}).get("name") or "",
         ]
-        foreign_norms = get_tmdb_foreign_translations(
-            tmdb_mid, orig_lang or "en", media_type=media_type, extra_native_titles=native_candidates
+        check_title_blob = urllib.parse.unquote(f"{identifier} {fn_base}")
+        norm_check_blob = normalize_for_exact_title_compare(check_title_blob)
+        has_native_in_blob = any(
+            len(normalize_for_exact_title_compare(nt)) >= 4
+            and normalize_for_exact_title_compare(nt) in norm_check_blob
+            for nt in native_candidates if nt
         )
-        if foreign_norms:
-            check_title_blob = " ".join([
-                urllib.parse.unquote(os.path.basename(str(filename or ""))),
-                urllib.parse.unquote(str(identifier or "")),
-                str(archive_md.get("title") or ""),
-                " ".join(container_titles),
-            ])
-            if _text_matches_foreign_translation(check_title_blob, foreign_norms):
+        if is_anim_item or not has_native_in_blob:
+            foreign_norms = get_tmdb_foreign_translations(
+                tmdb_mid, orig_lang or "en", media_type=media_type, extra_native_titles=native_candidates
+            )
+            if foreign_norms and not has_native_in_blob and _text_matches_foreign_translation(check_title_blob, foreign_norms):
                 return True
 
     if orig_lang == "en" or is_anim_item:
@@ -1659,7 +1660,7 @@ def is_foreign_dub_without_english(
         if lang_tokens and not (lang_tokens & {"eng", "english", "hrv", "srp", "bos", "slv", "croatian", "serbian"}) and (lang_tokens & NON_ENGLISH_LANG_TOKENS):
             return True
 
-        words = set(re.split(r"[^a-zA-Zčćžšđãõáéíóúñàèìòù]+", urllib.parse.unquote(f"{identifier} {filename} {' '.join(container_titles)}").lower()))
+        words = set(re.split(r"[^a-zA-Zčćžšđãõáéíóúñàèìòù]+", file_id_blob))
         if words & NON_ENGLISH_LANG_TOKENS:
             return True
 
