@@ -214,6 +214,8 @@ def fetch_movie_ids_without_disabling():
 
 def resolve_adult_genres(details, ident, arch_md, final_title):
     """Određuje podkategoriju ('18+ Soft' ili '18+ Hard') i dodaje sekundarni TMDB žanr za Soft filmove."""
+    details = details if isinstance(details, dict) else {}
+    arch_md = arch_md if isinstance(arch_md, dict) else {}
     g_ids = set(details.get("genre_ids") or [])
     desc = str(details.get("overview_hr") or "")
     arch_desc = str(arch_md.get("description") or "")
