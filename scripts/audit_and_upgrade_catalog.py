@@ -93,7 +93,7 @@ _HTTP_SESSION = _create_fresh_http_session()
 MAX_AUDIT_DURATION_SECONDS = 48 * 60
 BATCH_MOVIES_PER_RUN = 6500
 MAX_COPIES_PER_MOVIE = 3
-CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v3"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v4"
 
 
 def load_audit_checkpoint():
@@ -301,7 +301,7 @@ def restore_falsely_blocked_us_eu_movies():
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
-    print("=== [CATALOG AUDIT & UPGRADE v3.2] Top 3 kopije po filmu, brzi završetak i zaštita od timeouta ===", flush=True)
+    print("=== [CATALOG AUDIT & UPGRADE v4.0] Top 3 kopije po filmu, brzi završetak i zaštita od timeouta ===", flush=True)
     restore_falsely_blocked_us_eu_movies()
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
@@ -324,7 +324,7 @@ def audit_and_upgrade_catalog():
             by_tmdb.setdefault(mid, []).append(row)
 
     _dub_hint_re = re.compile(
-        r"(?i)(?:dublado|doblado|latino|castellano|espanol|español|conejo|pelicula|truefrench|vostfr|lektor|ozvuchka|дубляж|german|deutsch|italiano|french|spanish|portuguese|russian)"
+        r"(?i)(?:dublado|doblado|latino|castellano|espanol|español|conejo|pelicula|truefrench|vostfr|lektor|ozvuchka|дубляж|german|deutsch|italiano|french|spanish|portuguese|russian|episodio|episodi|galaxies|galàxies|esperança|guerra)"
     )
 
     _author_base_ids = {aid.strip().lower() for _, aid in _CURATED_AUTHORS if aid}
@@ -354,9 +354,11 @@ def audit_and_upgrade_catalog():
             gs = set(r.get("genres") or [])
             if any(str(g).lower() in ("18+ soft", "18+ hard", "18+") for g in gs):
                 return False
+            if _dub_hint_re.search(f"{r.get('archive_id') or ''} {r.get('stream_url') or ''}"):
+                return True
             if "Sci-Fi klasici" in gs and "Akcija i avantura" in gs:
                 return True
-        return False
+        return len(rows) >= 2
 
     def priority_key(m):
         rows = by_tmdb[m]
@@ -735,7 +737,7 @@ def audit_and_upgrade_catalog():
     save_audit_checkpoint(audited_ids)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v3.2] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v4.0] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
