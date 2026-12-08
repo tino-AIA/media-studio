@@ -67,6 +67,7 @@ from sync_common import (
     supabase_patch_row,
     supabase_upsert,
     translate_to_croatian,
+    validate_media_container_and_authenticity,
     verify_stream_url_playable,
 )
 
@@ -930,8 +931,18 @@ def aggregate_series_from_archive(
 
         item_parsed = []
         max_ep_by_season = {}
+        tv_det_for_check = {"tmdb_id": tmdb_id, "genre_ids": [g.get("id") for g in ((tv_basic or {}).get("genres") or []) if g.get("id")]}
         for m in videos:
-            if is_foreign_dub_without_english(arch_md, ident, m["filename"], orig_lang=tv_orig_lang):
+            ok_ep, _ = validate_media_container_and_authenticity(
+                m["stream_url"],
+                media_type="series",
+                archive_md=arch_md,
+                identifier=ident,
+                filename=m["filename"],
+                orig_lang=tv_orig_lang,
+                tmdb_details=tv_det_for_check,
+            )
+            if not ok_ep:
                 continue
 
             file_year = extract_year_from_text(m["filename"])
@@ -1263,7 +1274,15 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             e = int(ep.get("episode") or 0)
             ep_url = str(ep.get("url") or "")
             if s > 0 and e > 0 and ep_url:
-                if is_foreign_dub_without_english({}, ep_url, ep_url, orig_lang=tv_orig_lang):
+                ok_ep2, _ = validate_media_container_and_authenticity(
+                    ep_url,
+                    media_type="series",
+                    identifier=str(row.get("archive_id") or ""),
+                    filename=ep_url,
+                    orig_lang=tv_orig_lang,
+                    tmdb_details={"tmdb_id": tmdb_id, "genre_ids": [g.get("id") for g in ((tv_basic or {}).get("genres") or []) if g.get("id")]},
+                )
+                if not ok_ep2:
                     has_dub = True
                     continue
                 existing_map[(s, e)] = ep
@@ -1537,7 +1556,17 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
         # Ako je u paketu više kratkometražnih epizoda (npr. Profesor Baltazar, Mali leteći medvjedići, Cipelići, Looney Tunes kolekcije), spremi kao Animiranu seriju!
         unique_vid_stems = {os.path.splitext(os.path.basename(v.get("filename") or ""))[0].lower() for v in videos}
         if len(unique_vid_stems) >= 3:
-            if not is_ex_yu_item and is_foreign_dub_without_english(arch_md, ident, f"{raw_title} {videos[0].get('filename') or ''}", orig_lang="en"):
+            ok_short_s, _ = validate_media_container_and_authenticity(
+                videos[0].get("stream_url") or "",
+                media_type="series",
+                archive_md=arch_md,
+                identifier=ident,
+                filename=f"{raw_title} {videos[0].get('filename') or ''}",
+                orig_lang="en",
+                genre_ids=[16],
+                is_ex_yu=is_ex_yu_item,
+            )
+            if not ok_short_s:
                 return
             mp4_vids = [v for v in videos if (v.get("filename") or "").lower().endswith((".mp4", ".m4v"))]
             ep_pool = mp4_vids if len(mp4_vids) >= 3 else videos
@@ -1592,7 +1621,17 @@ def sync_short_cartoons(existing_archive_ids, deadline_ts):
         best = pick_best_video_file(videos)
         mp4_alt = pick_best_mp4_alternative(videos, exclude_url=best["stream_url"]) if best["filename"].lower().endswith(".mkv") else None
 
-        if not is_ex_yu_item and is_foreign_dub_without_english(arch_md, ident, best["filename"], orig_lang="en"):
+        ok_short_m, _ = validate_media_container_and_authenticity(
+            best["stream_url"],
+            media_type="movie",
+            archive_md=arch_md,
+            identifier=ident,
+            filename=best["filename"],
+            orig_lang="en",
+            genre_ids=[16],
+            is_ex_yu=is_ex_yu_item,
+        )
+        if not ok_short_m:
             return
 
         dur = best["duration_mins"]
