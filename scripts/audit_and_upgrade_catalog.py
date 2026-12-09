@@ -8,6 +8,7 @@ import sys
 
 def _immediate_cancel_exit(signum, _frame):
     try:
+        sys.stdout.write(f"\n[PREKID] Primljen signal {signum} — trenutno zaustavljam skriptu.\n")
         sys.stdout.flush()
         sys.stderr.flush()
     except Exception:
@@ -15,8 +16,9 @@ def _immediate_cancel_exit(signum, _frame):
     os._exit(128 + signum)
 
 
-signal.signal(signal.SIGINT, _immediate_cancel_exit)
-signal.signal(signal.SIGTERM, _immediate_cancel_exit)
+for _sig_name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
+    if hasattr(signal, _sig_name):
+        signal.signal(getattr(signal, _sig_name), _immediate_cancel_exit)
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -35,9 +37,7 @@ def _enforced_timeout_request(self, method, url, *args, **kwargs):
     if "supabase.co" in str(url):
         kwargs["timeout"] = (5, 25)
         return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
-    t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 12):
-        kwargs["timeout"] = (5, 12)
+    kwargs["timeout"] = (3.5, 7)
     return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
 
 
@@ -45,9 +45,7 @@ def _enforced_api_request(method, url, **kwargs):
     if "supabase.co" in str(url):
         kwargs["timeout"] = (5, 25)
         return _ORIG_API_REQUEST(method, url, **kwargs)
-    t = kwargs.get("timeout")
-    if t is None or (isinstance(t, (int, float)) and t > 12):
-        kwargs["timeout"] = (5, 12)
+    kwargs["timeout"] = (3.5, 7)
     return _ORIG_API_REQUEST(method, url, **kwargs)
 
 
@@ -72,6 +70,7 @@ from sync_common import (
     determine_primary_genres,
     extract_year_from_text,
     fetch_existing_catalog_state,
+    flush_audit_log,
     get_archive_item_details,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
@@ -94,7 +93,7 @@ mem_lock = threading.RLock()
 
 def _create_fresh_http_session():
     sess = requests.Session()
-    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=1)
+    adp = requests.adapters.HTTPAdapter(pool_connections=48, pool_maxsize=48, max_retries=0)
     sess.mount("https://", adp)
     sess.mount("http://", adp)
     if hasattr(sc, "session"):
@@ -113,10 +112,10 @@ def _parse_cli_int(flag, default_val):
     return default_val
 
 
-MAX_AUDIT_DURATION_SECONDS = _parse_cli_int("--minutes", 10) * 60
-BATCH_MOVIES_PER_RUN = _parse_cli_int("--limit", 1500)
+MAX_AUDIT_DURATION_SECONDS = _parse_cli_int("--minutes", 15) * 60
+BATCH_MOVIES_PER_RUN = _parse_cli_int("--limit", 2500)
 MAX_COPIES_PER_MOVIE = 3
-CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_2"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_3"
 
 
 def load_audit_checkpoint():
@@ -248,6 +247,8 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
             if not ident or ident in existing_archive_ids or ident.lower().startswith(("youtube-", "yt-")):
                 continue
             videos, arch_md = get_archive_item_details(ident, min_size_mb=420, allow_mkv=True)
+            if len(videos) > 4:
+                continue
             valid_vids = [v for v in videos if 420 <= float(v.get("size_mb") or 0) <= 8500]
             if not valid_vids:
                 continue
@@ -324,7 +325,7 @@ def restore_falsely_blocked_us_eu_movies():
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
-    print("=== [CATALOG AUDIT & UPGRADE v5.2] Top 3 kopije po filmu, brzi završetak i zaštita od timeouta ===", flush=True)
+    print("=== [CATALOG AUDIT & UPGRADE v5.3] Top 3 kopije po filmu, brzi završetak i zaštita od timeouta ===", flush=True)
     restore_falsely_blocked_us_eu_movies()
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
@@ -391,7 +392,7 @@ def audit_and_upgrade_catalog():
 
     pending_mids = [
         mid for mid in by_tmdb
-        if (mid not in audited_ids) or has_priority_issue(mid)
+        if mid not in audited_ids
     ]
     pending_mids.sort(key=priority_key, reverse=True)
 
@@ -509,10 +510,11 @@ def audit_and_upgrade_catalog():
             old_rating = float(r.get("_cur_rating") or 0.0)
             old_featured = bool(r.get("_cur_featured", False))
             old_genres = list(r.get("genres") or [])
+            row_is_author_pkg = is_author_collection_row(r)
 
             has_dub_hint = bool(_dub_hint_re.search(f"{arch_id} {fn_from_url}"))
             needs_deep_archive_check = (
-                len(rows) > 1
+                len(rows) > MAX_COPIES_PER_MOVIE
                 or has_dub_hint
                 or not s_url.startswith("http")
                 or int(r.get("archive_runtime") or 0) <= 0
@@ -537,13 +539,14 @@ def audit_and_upgrade_catalog():
 
             is_multi = track_cnt >= 2
             is_bad_dub = False
-            if track_cnt >= 1 and track_langs and not (track_langs & {"und", "zxx"}):
-                if not (track_langs & allowed_iso):
-                    is_bad_dub = True
+            if not row_is_author_pkg:
+                if track_cnt >= 1 and track_langs and not (track_langs & {"und", "zxx"}):
+                    if not (track_langs & allowed_iso):
+                        is_bad_dub = True
 
-            if not is_bad_dub:
-                if is_foreign_dub_without_english(arch_md, base_ident, s_url, orig_lang, tmdb_details=details):
-                    is_bad_dub = True
+                if not is_bad_dub:
+                    if is_foreign_dub_without_english(arch_md, base_ident, s_url, orig_lang, tmdb_details=details):
+                        is_bad_dub = True
 
             if is_bad_dub:
                 supabase_patch_row("catalog_items", r["id"], {"is_valid": False})
@@ -711,17 +714,33 @@ def audit_and_upgrade_catalog():
 
         return True
 
-    pool = ThreadPoolExecutor(max_workers=14)
+    def _hard_deadline_watchdog():
+        while True:
+            time.sleep(2.0)
+            if time.monotonic() > deadline_ts + 20:
+                try:
+                    save_audit_checkpoint(audited_ids)
+                    flush_audit_log(force=True)
+                    print("  ⏱ [WATCHDOG] Tvrd prekid nakon isteka vremenskog limita — checkpoint spremljen.", flush=True)
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                except Exception:
+                    pass
+                os._exit(0)
+
+    threading.Thread(target=_hard_deadline_watchdog, daemon=True).start()
+
+    pool = ThreadPoolExecutor(max_workers=22)
     consecutive_chunk_timeouts = 0
     try:
-        for start_i in range(0, len(batch_mids), 32):
+        for start_i in range(0, len(batch_mids), 40):
             if time.monotonic() > deadline_ts:
                 break
-            chunk = batch_mids[start_i:start_i + 32]
+            chunk = batch_mids[start_i:start_i + 40]
             fut_map = {pool.submit(audit_single_movie, m): m for m in chunk}
             chunk_timed_out = False
             try:
-                for fut in as_completed(fut_map, timeout=min(40, max(3.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(fut_map, timeout=min(30, max(2.5, deadline_ts - time.monotonic()))):
                     if time.monotonic() > deadline_ts:
                         break
                     m_done = fut_map[fut]
@@ -738,10 +757,10 @@ def audit_and_upgrade_catalog():
 
             if chunk_timed_out:
                 consecutive_chunk_timeouts += 1
-                is_near_end = (start_i + 32) >= int(len(batch_mids) * 0.90)
+                is_near_end = (start_i + 40) >= int(len(batch_mids) * 0.90)
                 if is_near_end or consecutive_chunk_timeouts >= 4:
                     print(
-                        f"  ⚡ Paket je pri kraju ({min(start_i + 32, len(batch_mids))}/{len(batch_mids)}) — "
+                        f"  ⚡ Paket je pri kraju ({min(start_i + 40, len(batch_mids))}/{len(batch_mids)}) — "
                         f"preskačem zapečenu dretvu i odmah zaključujem run.",
                         flush=True,
                     )
@@ -749,8 +768,9 @@ def audit_and_upgrade_catalog():
             else:
                 consecutive_chunk_timeouts = 0
 
-            if (start_i // 32 + 1) % 5 == 0:
+            if (start_i // 40 + 1) % 4 == 0:
                 save_audit_checkpoint(audited_ids)
+                flush_audit_log(force=True)
                 print(
                     f"  ... Revidirano ukupno {len(audited_ids)}/{len(by_tmdb)} | "
                     f"Blokirano: {stats['non_mainstream_blocked']}, višak (>3) uklonjeno: {stats['excess_trimmed']}, "
@@ -761,9 +781,10 @@ def audit_and_upgrade_catalog():
         pool.shutdown(wait=False, cancel_futures=True)
 
     save_audit_checkpoint(audited_ids)
+    flush_audit_log(force=True)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v5.2] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v5.3] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
