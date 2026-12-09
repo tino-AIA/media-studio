@@ -82,7 +82,129 @@ def flush_audit_log(force=False):
         pass
 
 
+
+RUN_HISTORY_CHECKPOINT_ID = "checkpoint:run_history_v1"
+_RUN_JOURNAL_INITIALIZED = False
+_RUN_JOURNAL_LOCK = threading.RLock()
+_RUN_JOURNAL_STATS = {
+    "upserted": 0,
+    "updated": 0,
+    "deactivated": 0,
+    "restored": 0,
+    "snapshots": [],  # up to 400 recent row snapshots per run for instant rollback
+}
+
+
+def _record_run_journal_event(action, row_id=None, archive_id="", tmdb_id=0, title="", before_state=None, after_state=None):
+    global _RUN_JOURNAL_INITIALIZED
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return
+    script_name, run_id = get_active_script_context()
+    if script_name in ("rollback_run.py", "export_catalog_mirror.py", "export_archive_layers.py"):
+        return
+    with _RUN_JOURNAL_LOCK:
+        _RUN_JOURNAL_INITIALIZED = True
+        act = str(action or "").upper()
+        if act == "UPSERT":
+            _RUN_JOURNAL_STATS["upserted"] += 1
+        elif act == "DEACTIVATE":
+            _RUN_JOURNAL_STATS["deactivated"] += 1
+        elif act == "RESTORE":
+            _RUN_JOURNAL_STATS["restored"] += 1
+        else:
+            _RUN_JOURNAL_STATS["updated"] += 1
+
+        if len(_RUN_JOURNAL_STATS["snapshots"]) < 400:
+            _RUN_JOURNAL_STATS["snapshots"].append({
+                "id": row_id,
+                "archive_id": str(archive_id or "")[:200],
+                "tmdb_id": int(tmdb_id or 0),
+                "title": str(title or "")[:140],
+                "action": act,
+                "before": before_state,
+            })
+
+
+def flush_run_history_journal():
+    if not _RUN_JOURNAL_INITIALIZED or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return
+    script_name, run_id = get_active_script_context()
+    if script_name in ("rollback_run.py", "export_catalog_mirror.py", "export_archive_layers.py"):
+        return
+    with _RUN_JOURNAL_LOCK:
+        total_ops = (
+            _RUN_JOURNAL_STATS["upserted"]
+            + _RUN_JOURNAL_STATS["updated"]
+            + _RUN_JOURNAL_STATS["deactivated"]
+            + _RUN_JOURNAL_STATS["restored"]
+        )
+        if total_ops == 0:
+            return
+        entry_now = {
+            "run_id": run_id,
+            "script_name": script_name,
+            "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "upserted": _RUN_JOURNAL_STATS["upserted"],
+            "updated": _RUN_JOURNAL_STATS["updated"],
+            "deactivated": _RUN_JOURNAL_STATS["deactivated"],
+            "restored": _RUN_JOURNAL_STATS["restored"],
+            "snapshots": list(_RUN_JOURNAL_STATS["snapshots"]),
+        }
+
+    try:
+        r = session.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            headers=SB_HEADERS,
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{RUN_HISTORY_CHECKPOINT_ID}",
+                "limit": 1,
+            },
+            timeout=(4, 12),
+        )
+        history = []
+        if r.status_code == 200:
+            rows = r.json() or []
+            if rows and rows[0].get("description_hr"):
+                parsed = json.loads(rows[0]["description_hr"])
+                if isinstance(parsed, dict):
+                    history = list(parsed.get("runs") or [])
+
+        # Replace existing entry for same run_id or prepend
+        history = [h for h in history if h.get("run_id") != run_id]
+        history.insert(0, entry_now)
+        history = history[:15]  # Keep last 15 runs
+
+        payload = [{
+            "archive_id": RUN_HISTORY_CHECKPOINT_ID,
+            "tmdb_id": 0,
+            "title": "Run History Journal v1",
+            "media_type": "movie",
+            "genres": [],
+            "release_year": 0,
+            "rating": 0.0,
+            "popularity_score": -9999.0,
+            "description_hr": json.dumps({"runs": history}, ensure_ascii=False),
+            "poster_url": "",
+            "backdrop_url": "",
+            "stream_url": "",
+            "is_featured": False,
+            "is_valid": False,
+            "tmdb_runtime": 0,
+            "archive_runtime": 0,
+        }]
+        session.post(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?on_conflict=archive_id",
+            headers=SB_HEADERS,
+            json=payload,
+            timeout=(4, 12),
+        )
+    except Exception:
+        pass
+
+
 def record_catalog_audit(action, catalog_row_id=None, archive_id="", tmdb_id=0, title="", before_state=None, after_state=None):
+    _record_run_journal_event(action, catalog_row_id, archive_id, tmdb_id, title, before_state, after_state)
     if not _AUDIT_TABLE_AVAILABLE or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
     script_name, run_id = get_active_script_context()
@@ -2499,4 +2621,9 @@ def validate_movie_match(
 
     return True, "ok"
 
-atexit.register(lambda: flush_audit_log(force=True))
+def _on_process_exit_flush():
+    flush_audit_log(force=True)
+    flush_run_history_journal()
+
+
+atexit.register(_on_process_exit_flush)

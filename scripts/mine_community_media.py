@@ -1,4 +1,5 @@
 import inspect
+import json
 import os
 import random
 import re
@@ -15,6 +16,9 @@ import sync_common as sc
 from sync_common import (
     EXTENDED_CUT_TAG_RE,
     PRO_WRESTLING_AND_PPV_RE,
+    SB_HEADERS,
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
     TMDB_API_KEY,
     TMDB_BASE,
     TMDB_IMG_BACKDROP,
@@ -58,6 +62,52 @@ MIN_REMAINING_SECONDS = 90
 MAX_BUNDLES_PER_RUN = 25
 MAX_VIDEOS_PER_BUNDLE = 75
 MAX_VERSIONS_PER_MOVIE = 2
+CHECKPOINT_ARCHIVE_ID = "checkpoint:community_media_v1"
+
+
+def load_community_checkpoint():
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return {"decade_pages": {}, "bundle_page": 1}
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            headers=SB_HEADERS,
+            params={"select": "description_hr", "archive_id": f"eq.{CHECKPOINT_ARCHIVE_ID}", "limit": 1},
+            timeout=(5, 15),
+        )
+        if r.status_code == 200:
+            rows = r.json() or []
+            if rows and rows[0].get("description_hr"):
+                data = json.loads(rows[0]["description_hr"])
+                if isinstance(data, dict):
+                    return {"decade_pages": dict(data.get("decade_pages") or {}), "bundle_page": int(data.get("bundle_page") or 1)}
+    except Exception:
+        pass
+    return {"decade_pages": {}, "bundle_page": 1}
+
+
+def save_community_checkpoint(state):
+    supabase_upsert(
+        "catalog_items",
+        [{
+            "archive_id": CHECKPOINT_ARCHIVE_ID,
+            "tmdb_id": 0,
+            "title": "Community Media Miner Checkpoint v1",
+            "media_type": "movie",
+            "genres": [],
+            "release_year": 0,
+            "rating": 0.0,
+            "popularity_score": -9999.0,
+            "description_hr": json.dumps(state, ensure_ascii=False),
+            "poster_url": "",
+            "backdrop_url": "",
+            "stream_url": "",
+            "is_featured": False,
+            "is_valid": False,
+        }],
+        "archive_id",
+    )
+
 
 _REJECTED_BATCH_BUFFER = []
 _REJECTED_BUFFER_SIZE = 200
@@ -575,26 +625,40 @@ def run_community_media_sync():
 
     # 1/2 Ciljana pretraga dugometražnih filmova s pozitivnim filmskim signalima
     print("1/2 Pretraga pojedinačnih filmova s filmskim oznakama (paketi po 50)...", flush=True)
+    cm_state = load_community_checkpoint()
+    decade_pages = cm_state.get("decade_pages") or {}
     tasks = []
-    sampled_decades = random.sample(DECADE_RANGES, k=3)
+    # Deterministički prolaz kroz desetljeća po checkpointu umjesto nasumičnog pogađanja
+    sorted_decades = sorted(DECADE_RANGES, key=lambda d: int(decade_pages.get(f"{d[0]}_{d[1]}") or 1))
+    sampled_decades = sorted_decades[:4]
 
     for col in USER_UPLOAD_COLLECTIONS:
-        for sig in FILM_SIGNAL_CLAUSES:
+        for sig_idx, sig in enumerate(FILM_SIGNAL_CLAUSES):
+            sig_key = f"{col}_sig_{sig_idx}"
+            pg_now = int(decade_pages.get(sig_key) or 1)
+            if pg_now > 25:
+                pg_now = 1
+            decade_pages[sig_key] = pg_now + 1
             q = (
                 f'collection:{col} AND mediatype:movies AND item_size:[350000000 TO 150000000000] '
                 f'AND {sig} AND -subject:news AND -subject:trailer AND -subject:sports'
             )
-            page_pick = random.randint(1, 6)
-            tasks.append((q, "downloads desc", page_pick, 100))
-            tasks.append((q, "addeddate desc", random.randint(1, 3), 100))
+            tasks.append((q, "downloads desc", pg_now, 100))
 
         for y_from, y_to in sampled_decades:
+            d_key = f"{col}_{y_from}_{y_to}"
+            d_pg = int(decade_pages.get(d_key) or 1)
+            if d_pg > 20:
+                d_pg = 1
+            decade_pages[d_key] = d_pg + 1
             dec_q = (
                 f'collection:{col} AND mediatype:movies AND year:[{y_from} TO {y_to}] '
                 f'AND item_size:[400000000 TO 150000000000] '
                 f'AND {FILM_SIGNAL_CLAUSES[0]} AND -subject:news AND -subject:trailer'
             )
-            tasks.append((dec_q, "downloads desc", random.randint(1, 5), 100))
+            tasks.append((dec_q, "downloads desc", d_pg, 100))
+
+    save_community_checkpoint({"decade_pages": decade_pages, "bundle_page": cm_state.get("bundle_page", 1)})
 
     random.shuffle(tasks)
     archive_docs = {}
