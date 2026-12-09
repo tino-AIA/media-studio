@@ -1,3 +1,4 @@
+import json
 import os
 import random
 import re
@@ -44,6 +45,8 @@ from sync_common import (
     PRO_WRESTLING_AND_PPV_RE,
     TALK_SHOW_OR_GAME_SHOW_RE,
     RELEASE_TAG_PATTERN,
+    SUPABASE_SERVICE_KEY,
+    SUPABASE_URL,
     SPAM_OR_FAKE_KEYWORDS,
     TMDB_API_KEY,
     TMDB_BASE,
@@ -92,12 +95,13 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_SYNC_DURATION_SECONDS = 16 * 60
+MAX_SYNC_DURATION_SECONDS = 18 * 60
 PHASE1_CARTOONS_MAX_SECONDS = 4 * 60
-PHASE2_REFRESH_MAX_SECONDS = 5 * 60
+PHASE2_REFRESH_MAX_SECONDS = 8 * 60
 PHASE3_DISCOVER_MAX_SECONDS = 3 * 60
 
 MAX_REFRESH_SERIES_PER_RUN = 180
+SERIES_REFRESH_CHECKPOINT_ID = "checkpoint:series_refresh_v1"
 MAX_NEW_SERIES_CANDIDATES_PER_RUN = 60
 
 SERIES_IN_CARTOON_CLOTHING_RE = re.compile(
@@ -1195,6 +1199,59 @@ def audit_and_restore_short_cartoons(all_movie_rows, deadline_ts):
     print(f"  Vraćeno {restored[0]} kratkometražnih crtića u katalog.", flush=True)
 
 
+def load_series_refresh_checkpoint():
+    try:
+        r = _HTTP_SESSION.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{SERIES_REFRESH_CHECKPOINT_ID}",
+                "limit": 1,
+            },
+            headers={
+                "apikey": SUPABASE_SERVICE_KEY,
+                **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
+            },
+            timeout=(5, 20),
+        )
+        if r.status_code == 200:
+            rows = r.json() or []
+            if rows and rows[0].get("description_hr"):
+                data = json.loads(rows[0]["description_hr"])
+                return set(int(x) for x in (data.get("refreshed_tmdb_ids") or []))
+    except Exception:
+        pass
+    return set()
+
+
+def save_series_refresh_checkpoint(refreshed_ids):
+    try:
+        supabase_upsert(
+            "catalog_items",
+            [{
+                "archive_id": SERIES_REFRESH_CHECKPOINT_ID,
+                "tmdb_id": 0,
+                "title": "Series Refresh Deterministic Checkpoint v1",
+                "media_type": "series",
+                "genres": [],
+                "release_year": 0,
+                "rating": 0.0,
+                "popularity_score": -9999.0,
+                "description_hr": json.dumps({"refreshed_tmdb_ids": sorted(refreshed_ids)}, ensure_ascii=False),
+                "poster_url": "",
+                "backdrop_url": "",
+                "stream_url": "",
+                "is_featured": False,
+                "is_valid": False,
+                "tmdb_runtime": 0,
+                "archive_runtime": 0,
+            }],
+            "archive_id",
+        )
+    except Exception:
+        pass
+
+
 def refresh_incomplete_series(existing_series_rows, deadline_ts):
     all_candidates = [
         r for r in existing_series_rows
@@ -1231,18 +1288,28 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
         else:
             regular_pool.append(r)
 
-    # Nasumična rotacija unutar svake skupine kako se nikada ne bi vrtjelo istih 70 serija po ID-u!
-    random.shuffle(near_complete_s1)
-    random.shuffle(staging_other)
-    random.shuffle(mkv_only_active)
+    refreshed_ids = load_series_refresh_checkpoint()
+    pending_regular = [r for r in regular_pool if int(r.get("tmdb_id") or 0) not in refreshed_ids]
+    if not pending_regular and regular_pool:
+        print("  [CHECKPOINT SERIJA] Sve redovne serije prošle su reviziju — pokrećem novi ciklus!", flush=True)
+        refreshed_ids.clear()
+        pending_regular = list(regular_pool)
 
-    priority_slice = (ongoing_priority + near_complete_s1[:30] + staging_other[:25] + mkv_only_active[:15])[:70]
+    # Sortiramo deterministički po ID-u tako da svaki prolaz uzima točno sljedeći neobrađeni blok
+    near_complete_s1.sort(key=lambda r: int(r.get("id") or 0))
+    staging_other.sort(key=lambda r: int(r.get("id") or 0))
+    mkv_only_active.sort(key=lambda r: int(r.get("id") or 0))
+    pending_regular.sort(key=lambda r: int(r.get("id") or 0))
+
+    priority_slice = (ongoing_priority + near_complete_s1[:25] + staging_other[:20] + mkv_only_active[:15])[:60]
+    priority_tids = {int(r.get("tmdb_id") or 0) for r in priority_slice}
+    filtered_regular = [r for r in pending_regular if int(r.get("tmdb_id") or 0) not in priority_tids]
     remaining_slots = max(0, MAX_REFRESH_SERIES_PER_RUN - len(priority_slice))
-    candidates = priority_slice + random.sample(regular_pool, k=min(remaining_slots, len(regular_pool)))
+    candidates = priority_slice + filtered_regular[:remaining_slots]
 
     print(
         f"2/4 Provjera jezika, sezona i opisa za {len(candidates)}/{len(all_candidates)} serija "
-        f"(prioritetno u pripremi / MKV dopuna: {len(priority_slice)})...",
+        f"(prioritetno: {len(priority_slice)} | checkpoint dosad: {len(refreshed_ids)}/{len(regular_pool)})...",
         flush=True
     )
     updated_count = [0]
@@ -1431,26 +1498,39 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
                 print("  ⏱ Dostignut vremenski limit u koraku 2/4 — nastavljam na korak 3/4...", flush=True)
                 break
             chunk = candidates[start_i:start_i + 12]
-            futures = [pool.submit(check_and_replenish, r) for r in chunk]
+            fut_to_tid = {pool.submit(check_and_replenish, r): int(r.get("tmdb_id") or 0) for r in chunk}
             try:
-                for fut in as_completed(futures, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(fut_to_tid, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
+                    tid_done = fut_to_tid[fut]
                     try:
                         msg = fut.result(timeout=1)
+                        if tid_done > 0:
+                            refreshed_ids.add(tid_done)
                         if msg:
                             print(msg, flush=True)
                     except Exception:
                         pass
             except Exception:
-                for f in futures:
+                for f in fut_to_tid:
                     if not f.done():
                         f.cancel()
             done_now = min(start_i + 12, len(candidates))
-            if done_now % 24 == 0 or done_now == len(candidates):
-                print(f"  ... Provjereno {done_now}/{len(candidates)} serija (ažurirano: {updated_count[0]})...", flush=True)
+            if done_now % 36 == 0 or done_now == len(candidates):
+                save_series_refresh_checkpoint(refreshed_ids)
+                print(
+                    f"  ... Provjereno {done_now}/{len(candidates)} serija "
+                    f"(ažurirano: {updated_count[0]} | checkpoint ukupno: {len(refreshed_ids)})...",
+                    flush=True,
+                )
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
-    print(f"  Ažurirano ukupno {updated_count[0]} postojećih serija.", flush=True)
+    save_series_refresh_checkpoint(refreshed_ids)
+    print(
+        f"  Ažurirano ukupno {updated_count[0]} postojećih serija "
+        f"(checkpoint spremljen: {len(refreshed_ids)}/{len(regular_pool)}).",
+        flush=True,
+    )
 
 
 def sync_short_cartoons(existing_archive_ids, deadline_ts):
