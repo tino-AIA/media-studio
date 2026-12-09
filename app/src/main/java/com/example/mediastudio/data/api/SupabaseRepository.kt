@@ -629,7 +629,7 @@ object SupabaseRepository {
                 if (newEtag.isNotBlank()) {
                     writeCacheFile(MIRROR_ETAG_FILE, newEtag)
                 }
-                try { saveCompactHomeCache(dir, bundle) } catch (_: Exception) { }
+                try { dir?.let { saveCompactHomeCache(it, bundle) } } catch (_: Exception) { }
                 try { File(dir, CATALOG_CACHE_FILE).delete() } catch (_: Exception) { }
                 isHomeLiteLoadedOnly = false
                 applyParsedMirrorBundle(bundle)
