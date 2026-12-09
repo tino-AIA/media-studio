@@ -1,6 +1,6 @@
 {
-  "versionCode": 22,
-  "versionName": "1.22",
-  "apkUrl": "https://github.com/tino-AIA/media-studio/releases/download/v1.22/MediaStudio.apk",
-  "changelog": "Instantno učitavanje na Fire TV Sticku (<1s), kompletni HR prijevodi detalja, uklonjeni japanski naslovi i strogi S01 filtar serija."
+  "versionCode": 25,
+  "versionName": "1.25",
+  "apkUrl": "https://github.com/tino-AIA/media-studio/releases/download/v1.25/MediaStudio.apk",
+  "changelog": "Instantno pokretanje na Fire TV Sticku (<1.5s), odgođeno punjenje punog kataloga u pozadini i O(1) otvaranje žanrova (Komedija, Drama, Akcija)."
 }

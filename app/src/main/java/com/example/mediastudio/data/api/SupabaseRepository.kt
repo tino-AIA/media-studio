@@ -545,6 +545,9 @@ object SupabaseRepository {
         }
 
         val mirrorUrl = resolveEffectiveMirrorUrl(rawMirrorUrl)
+        if (!isHomeLiteLoadedOnly && catalogItems.size > 1500 && lastSyncWasNotModified) {
+            return true
+        }
         reportSyncStatus("Provjera ažuriranja kataloga...")
 
         val dir = filesDirRef
@@ -1122,10 +1125,24 @@ object SupabaseRepository {
         return list
     }
 
-    suspend fun syncFromSupabase(): Boolean = withContext(Dispatchers.IO) {
-        if (trySyncFromCloudflareMirror()) {
-            return@withContext true
+    private val syncLock = Any()
+
+    suspend fun ensureFullCatalogLoaded(): Boolean = withContext(Dispatchers.IO) {
+        if (!isHomeLiteLoadedOnly && catalogItems.size > 1500) return@withContext true
+        synchronized(syncLock) {
+            if (!isHomeLiteLoadedOnly && catalogItems.size > 1500) return@synchronized true
+            if (hasFullDiskCache() && loadFullDiskCacheInBackground()) {
+                return@synchronized true
+            }
+            trySyncFromCloudflareMirror()
         }
+    }
+
+    suspend fun syncFromSupabase(): Boolean = withContext(Dispatchers.IO) {
+        synchronized(syncLock) {
+            if (trySyncFromCloudflareMirror()) {
+                return@synchronized true
+            }
 
         var anySuccess = false
 
@@ -1154,7 +1171,8 @@ object SupabaseRepository {
             anySuccess = true
         }
 
-        anySuccess || catalogItems.isNotEmpty()
+            anySuccess || catalogItems.isNotEmpty()
+        }
     }
 
     suspend fun loadItemDescription(archiveId: String): String = withContext(Dispatchers.IO) {

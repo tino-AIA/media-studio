@@ -61,7 +61,8 @@ private data class CatalogSnapshot(
     val animatedMoviesAndShorts: List<SupabaseCatalogItem>,
     val liveActionSeries: List<SupabaseCatalogItem>,
     val animatedSeries: List<SupabaseCatalogItem>,
-    val concerts: List<SupabaseCatalogItem>
+    val concerts: List<SupabaseCatalogItem>,
+    val preIndexedMoviesByGenre: Map<String, List<RatedMovie>> = emptyMap()
 )
 
 private data class ArchiveSearchResponse(val response: ArchiveResponseBody?)
@@ -1405,6 +1406,46 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Pre-indeksiraj i sortiraj sve standardne filmske žanrove jednom u pozadini da otvaranje Komedije/Drame bude < 5ms
+        val standardGenreTitles = setOf(
+            "Sci-Fi klasici", "Akcija i avantura", "Triler i misterija", "Komedija",
+            "Drama", "Krimi", "Romantični", "Vestern", "Ratni", "Horor"
+        )
+        val rawByGenre = HashMap<String, ArrayList<Pair<SupabaseCatalogItem, Double>>>(standardGenreTitles.size)
+        for (gTitle in standardGenreTitles) {
+            rawByGenre[gTitle] = ArrayList()
+        }
+        for (item in liveMovies) {
+            if (!isAllowedRegionAndLanguage(item)) continue
+            val isModernOrClassic = item.releaseYear == 0 || item.releaseYear >= 1970 || isTimelessPre1970Blockbuster(item)
+            if (!isModernOrClassic) continue
+            var scoreComputed: Double? = null
+            for (g in item.genres) {
+                val bucket = rawByGenre[g]
+                if (bucket != null) {
+                    val scVal = scoreComputed ?: computeDisplaySortScore(item).also { scoreComputed = it }
+                    bucket.add(item to scVal)
+                }
+            }
+        }
+        val indexedGenres = HashMap<String, List<RatedMovie>>(standardGenreTitles.size)
+        for ((gTitle, pairs) in rawByGenre) {
+            if (pairs.isNotEmpty()) {
+                pairs.sortWith(
+                    compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
+                        .thenByDescending { it.first.releaseYear }
+                        .thenByDescending { it.first.rating }
+                )
+                indexedGenres[gTitle] = pairs.map { (it, _) ->
+                    RatedMovie(
+                        movie = it.toArchiveMovie(),
+                        rating = if (it.rating > 0.0) String.format("%.1f", it.rating) else "",
+                        relevanceScore = it.popularityScore
+                    )
+                }
+            }
+        }
+
         val snapshot = CatalogSnapshot(
             sourceItemsRef = rawItems,
             deduplicatedAll = deduplicated,
@@ -1413,7 +1454,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             animatedMoviesAndShorts = animMovies,
             liveActionSeries = liveSeries,
             animatedSeries = animSeries,
-            concerts = concertList
+            concerts = concertList,
+            preIndexedMoviesByGenre = indexedGenres
         )
         cachedSnapshot = snapshot
         clearGenreLru()
@@ -1425,14 +1467,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (hasCachedCatalog) {
             _isLoading.value = false
             rebuildCategoriesFromSupabase(fastBootMoviesFirst = SupabaseRepository.isHomeLiteLoadedOnly)
-            if (SupabaseRepository.isHomeLiteLoadedOnly && SupabaseRepository.hasFullDiskCache()) {
-                val hydratedFull = withContext(Dispatchers.IO) {
-                    SupabaseRepository.loadFullDiskCacheInBackground()
-                }
-                if (hydratedFull) {
-                    rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
-                }
-            }
         } else {
             if (_movieCategories.value.isEmpty()) {
                 _isLoading.value = true
@@ -1447,18 +1481,34 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Faza 2: Provjera punog kataloga na R2 (uz ETag 304 Not Modified — ako nema promjena, ne parsira ništa ponovno!)
+        // Ako početni ekran već ima sadržaj (Home Lite), odgodi učitavanje punog paketa od 15+ MB za 14 sekundi
+        // kako Fire TV Stick CPU/RAM ne bi zastao tijekom prvog prikaza i navigacije početnim ekranom!
+        if (_movieCategories.value.isNotEmpty()) {
+            delay(14_000L)
+        }
+
         try {
+            if (SupabaseRepository.isHomeLiteLoadedOnly && SupabaseRepository.hasFullDiskCache()) {
+                val hydratedFull = withContext(Dispatchers.IO) {
+                    SupabaseRepository.loadFullDiskCacheInBackground()
+                }
+                if (hydratedFull) {
+                    getOrBuildCatalogSnapshot()
+                    rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
+                }
+            }
+
             val ok = SupabaseRepository.syncFromSupabase()
             if (!ok && SupabaseRepository.getCatalogItems().isEmpty()) {
                 delay(800L)
                 SupabaseRepository.syncFromSupabase()
             }
             if (SupabaseRepository.getCatalogItems().isNotEmpty()) {
-                if (SupabaseRepository.lastSyncWasNotModified && _movieCategories.value.isNotEmpty()) {
+                if (SupabaseRepository.lastSyncWasNotModified && _movieCategories.value.isNotEmpty() && !SupabaseRepository.isHomeLiteLoadedOnly) {
                     return
                 }
                 _loadingStatusMessage.value = "Priprema kategorija..."
+                getOrBuildCatalogSnapshot()
                 rebuildCategoriesFromSupabase(fastBootMoviesFirst = _movieCategories.value.isEmpty())
             }
         } catch (e: Exception) {
@@ -1795,6 +1845,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             delay(250L)
             _isSearchingGlobal.value = true
             try {
+                if (SupabaseRepository.isHomeLiteLoadedOnly) {
+                    SupabaseRepository.ensureFullCatalogLoaded()
+                }
                 val qLower = trimmed.lowercase()
                 val words = qLower.split(multiSpaceRegex).filter { it.isNotEmpty() }
 
@@ -1891,6 +1944,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             _currentGenrePage.value = page
 
             try {
+                if (!genre.isAuthorCollection && !genre.isFranchiseCollection && SupabaseRepository.isHomeLiteLoadedOnly) {
+                    if (_genreMovies.value.isEmpty()) {
+                        _isGenreLoading.value = true
+                    }
+                    SupabaseRepository.ensureFullCatalogLoaded()
+                }
                 if (genre.isAuthorCollection) {
                     val sbAuthors = SupabaseRepository.getAuthors()
                     val list = if (sbAuthors.isNotEmpty()) {
@@ -2005,7 +2064,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val decadeSuffix = if (genre.isTimeMachineCategory) "_${_timeMachineDecade.value}" else ""
                 val catalogSizeTag = SupabaseRepository.getCatalogItems().size
                 val targetKey = "${genre.title}_${genre.isSeriesCategory}_${genre.isAnimationCategory}_${genre.isConcertCategory}${decadeSuffix}_$catalogSizeTag"
-                val cachedList = getGenreFromLru(targetKey)
+                val preIndexedHit = if (!genre.isSeriesCategory && !genre.isAnimationCategory && !genre.isConcertCategory && !genre.isTimeMachineCategory) {
+                    cachedSnapshot?.preIndexedMoviesByGenre?.get(genre.title)
+                } else {
+                    null
+                }
+                val cachedList = preIndexedHit ?: getGenreFromLru(targetKey)
                 val allRated = if (!cachedList.isNullOrEmpty()) {
                     cachedList
                 } else {
