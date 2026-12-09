@@ -121,6 +121,31 @@ def main():
         page_size=250,
     )
 
+    tmdb_api_key = os.environ.get("TMDB_API_KEY", "").strip()
+    tmdb_s1_expected_cache = {}
+
+    def get_expected_s1_episode_count(tmdb_id):
+        mid = int(tmdb_id or 0)
+        if mid <= 0 or not tmdb_api_key:
+            return 0
+        if mid in tmdb_s1_expected_cache:
+            return tmdb_s1_expected_cache[mid]
+        try:
+            r_tv = requests.get(
+                f"https://api.themoviedb.org/3/tv/{mid}/season/1",
+                params={"api_key": tmdb_api_key, "language": "en-US"},
+                timeout=(3, 6),
+            )
+            if r_tv.status_code == 200:
+                eps_meta = (r_tv.json() or {}).get("episodes") or []
+                cnt = len([e for e in eps_meta if int(e.get("episode_number") or 0) >= 1])
+                tmdb_s1_expected_cache[mid] = cnt
+                return cnt
+        except Exception:
+            pass
+        tmdb_s1_expected_cache[mid] = 0
+        return 0
+
     valid_series = []
     skipped_empty_series = 0
     for s_item in raw_series:
@@ -129,15 +154,31 @@ def main():
         if not s_url.startswith("http") or not isinstance(eps, list) or len(eps) == 0:
             skipped_empty_series += 1
             continue
-        s1_eps = [
-            e for e in eps
+        s1_ep_nums = sorted({
+            int(e.get("episode") or 0)
+            for e in eps
             if isinstance(e, dict)
             and int(e.get("season") or 0) == 1
+            and int(e.get("episode") or 0) >= 1
             and str(e.get("url") or "").startswith("http")
-        ]
-        if not s1_eps:
+        })
+        if not s1_ep_nums:
             skipped_empty_series += 1
             continue
+
+        expected_s1 = get_expected_s1_episode_count(s_item.get("tmdb_id"))
+        if expected_s1 > 0:
+            min_required = (expected_s1 - 1) if expected_s1 >= 18 else expected_s1
+            if len(s1_ep_nums) < min_required:
+                skipped_empty_series += 1
+                continue
+        else:
+            # Bez TMDB ključa: zahtijevaj kontinuitet od 1. epizode bez rupa (1..max)
+            max_e = s1_ep_nums[-1]
+            if s1_ep_nums[0] != 1 or len(s1_ep_nums) < max_e:
+                skipped_empty_series += 1
+                continue
+
         valid_series.append(s_item)
 
     if skipped_empty_series > 0:

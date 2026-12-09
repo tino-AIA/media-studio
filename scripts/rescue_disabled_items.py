@@ -241,7 +241,7 @@ def rescue_disabled_items(dry_run=False, max_minutes=30):
 
         tmdb_rt = int(details.get("runtime") or 0)
         if tmdb_rt >= 65 and arch_rt > 0:
-            if not (int(tmdb_rt * 0.72) <= arch_rt <= int(tmdb_rt * 1.35)):
+            if not (int(tmdb_rt * 0.72) <= arch_rt <= max(int(tmdb_rt * 1.35), min(245, int(tmdb_rt * 1.65)))):
                 return
         elif 0 < arch_rt < 45 and not (old_genres_low & EX_YU_GENRES_LOW):
             return

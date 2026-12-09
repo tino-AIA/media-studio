@@ -46,6 +46,9 @@ _LOCAL_RUN_ID = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
 _AUDIT_BUFFER = []
 _AUDIT_TABLE_AVAILABLE = True
 
+MIN_FEATURE_RUNTIME_MINS = 48
+MIN_SILENT_FEATURE_RUNTIME_MINS = 40
+
 CURATED_PROTECTED_GENRES = {
     "18+ soft", "18+ hard", "18+",
     "ex-yu filmovi", "ex-yu crtići",
@@ -670,14 +673,19 @@ def safe_get(url, params=None, timeout=6, max_bytes=3_000_000):
 
 
 def is_text_untranslated_to_croatian(text):
-    if not text or len(text.strip()) < 15:
+    if not text or len(text.strip()) < 12:
         return False
     s = text.strip()
     if NON_LATIN_TITLE_RE.search(s):
         return True
     en_hits = len(ENGLISH_STOPWORDS_RE.findall(s))
     hr_hits = len(CROATIAN_MARKERS_RE.findall(s))
-    return en_hits >= 3 and hr_hits == 0
+    has_hr_diacritics = bool(re.search(r"[čćžšđČĆŽŠĐ]", s))
+    if en_hits >= 2 and hr_hits == 0 and not has_hr_diacritics:
+        return True
+    if en_hits >= 1 and hr_hits == 0 and not has_hr_diacritics and len(s) >= 22:
+        return True
+    return False
 
 
 def translate_to_croatian(text):
@@ -2258,6 +2266,8 @@ def get_tmdb_movie_details(tmdb_id):
                 hr_title = translated_title
             elif fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title):
                 hr_title = fetched_en_title
+        if NON_LATIN_TITLE_RE.search(hr_title) and fetched_en_title and not NON_LATIN_TITLE_RE.search(fetched_en_title):
+            hr_title = fetched_en_title
 
     overview = (data.get("overview") or "").strip()
     if not overview or is_text_untranslated_to_croatian(overview):

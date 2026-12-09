@@ -2,6 +2,7 @@ package com.example.mediastudio.ui.screens
 
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -121,8 +122,9 @@ private fun seriesNeedsCroatianTranslation(text: String): Boolean {
     val hrHits = croatianMarkers.count { padded.contains(it) }
     val hasHrDiacritics = trimmed.any { it in "čćžšđČĆŽŠĐ" }
 
+    if (foreignHits >= 1 && hrHits == 0 && !hasHrDiacritics) return true
     if (foreignHits >= 2 && foreignHits > hrHits) return true
-    if (hrHits == 0 && !hasHrDiacritics && trimmed.length >= 25) return true
+    if (hrHits == 0 && !hasHrDiacritics && trimmed.length >= 16) return true
     return false
 }
 
@@ -379,10 +381,14 @@ fun SeriesScreen(
         val dbDescHr = translateSeriesDescriptionToCroatian(dbDesc)
         val archiveDescHr = translateSeriesDescriptionToCroatian(archiveDesc)
 
-        val finalHrDesc = tmdbSeries.overviewHr
+        val tmdbOverviewClean = translateSeriesDescriptionToCroatian(tmdbSeries.overviewHr)
+        var finalHrDesc = tmdbOverviewClean
             .ifBlank { wikiHr }
             .ifBlank { dbDescHr }
             .ifBlank { archiveDescHr }
+        if (finalHrDesc.isNotBlank() && seriesNeedsCroatianTranslation(finalHrDesc)) {
+            finalHrDesc = translateSeriesDescriptionToCroatian(finalHrDesc)
+        }
 
         seriesDescription = finalHrDesc
 
@@ -394,7 +400,12 @@ fun SeriesScreen(
         seriesAwardsHr = extractSeriesAwardsHr(combinedText)
 
         if (fullInfo.seasons.isEmpty()) {
-            SupabaseRepository.hideEmptySeriesFromMemory(series.identifier)
+            viewModel.removeSeriesFromUi(series.identifier)
+            Toast.makeText(
+                context,
+                "Serija se trenutno ažurira (nepotpuna 1. sezona) — uklonjeno iz prikaza.",
+                Toast.LENGTH_SHORT
+            ).show()
             isLoading = false
             onBackClick()
             return@LaunchedEffect

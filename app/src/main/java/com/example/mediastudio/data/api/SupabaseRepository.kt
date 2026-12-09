@@ -7,6 +7,7 @@ import com.example.mediastudio.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -18,6 +19,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 data class SupabaseEpisodeItem(
     val season: Int = 1,
@@ -224,8 +226,57 @@ object SupabaseRepository {
         return if (isGzip) GZIPInputStream(buffered, 64 * 1024) else buffered
     }
 
+    fun hasFullDiskCache(): Boolean {
+        val dir = filesDirRef ?: return false
+        val f = File(dir, MIRROR_GZ_CACHE_FILE)
+        return f.exists() && f.length() > 16L
+    }
+
+    fun loadFullDiskCacheInBackground(): Boolean {
+        if (!isHomeLiteLoadedOnly && catalogItems.isNotEmpty()) return true
+        val dir = filesDirRef ?: return false
+        val mirrorGzFile = File(dir, MIRROR_GZ_CACHE_FILE)
+        if (!mirrorGzFile.exists() || mirrorGzFile.length() <= 16L) return false
+        return try {
+            FileInputStream(mirrorGzFile).use { fis ->
+                val stream = openAutoDecompressStream(fis, forceGzipHint = false)
+                val bundle = parseMirrorStream(stream)
+                if (bundle.catalog.isNotEmpty()) {
+                    isHomeLiteLoadedOnly = false
+                    applyParsedMirrorBundle(bundle)
+                    true
+                } else {
+                    false
+                }
+            }
+        } catch (_: Exception) {
+            try { mirrorGzFile.delete() } catch (_: Exception) { }
+            try { File(dir, MIRROR_ETAG_FILE).delete() } catch (_: Exception) { }
+            false
+        }
+    }
+
     private fun loadFromDiskCache() {
         val dir = filesDirRef ?: return
+        // 1. Uvijek prvo učitaj lagani Home spremnik (~250 KB) za trenutačno pokretanje (<1s na Fire TV Sticku)
+        val homeGzFile = File(dir, MIRROR_HOME_GZ_CACHE_FILE)
+        if (homeGzFile.exists() && homeGzFile.length() > 16L) {
+            try {
+                FileInputStream(homeGzFile).use { fis ->
+                    val stream = openAutoDecompressStream(fis, forceGzipHint = false)
+                    val bundle = parseMirrorStream(stream)
+                    if (bundle.catalog.isNotEmpty()) {
+                        isHomeLiteLoadedOnly = true
+                        applyParsedMirrorBundle(bundle)
+                        return
+                    }
+                }
+            } catch (_: Exception) {
+                try { homeGzFile.delete() } catch (_: Exception) { }
+            }
+        }
+
+        // 2. Ako lagani Home spremnik još ne postoji, učitaj puni R2 spremnik
         val mirrorGzFile = File(dir, MIRROR_GZ_CACHE_FILE)
         if (mirrorGzFile.exists() && mirrorGzFile.length() > 16L) {
             try {
@@ -241,23 +292,6 @@ object SupabaseRepository {
             } catch (_: Exception) {
                 try { mirrorGzFile.delete() } catch (_: Exception) { }
                 try { File(dir, MIRROR_ETAG_FILE).delete() } catch (_: Exception) { }
-            }
-        }
-
-        val homeGzFile = File(dir, MIRROR_HOME_GZ_CACHE_FILE)
-        if (homeGzFile.exists() && homeGzFile.length() > 16L) {
-            try {
-                FileInputStream(homeGzFile).use { fis ->
-                    val stream = openAutoDecompressStream(fis, forceGzipHint = false)
-                    val bundle = parseMirrorStream(stream)
-                    if (bundle.catalog.isNotEmpty()) {
-                        isHomeLiteLoadedOnly = true
-                        applyParsedMirrorBundle(bundle)
-                        return
-                    }
-                }
-            } catch (_: Exception) {
-                try { homeGzFile.delete() } catch (_: Exception) { }
             }
         }
 
@@ -319,6 +353,79 @@ object SupabaseRepository {
                     posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
                 }
             }
+        }
+    }
+
+
+    private fun saveCompactHomeCache(dir: File, fullBundle: ParsedMirrorBundle) {
+        val topMovies = fullBundle.catalog.filter { it.mediaType == "movie" }.take(650)
+        val topSeries = fullBundle.catalog.filter { it.mediaType == "series" }.take(250)
+        val topConcerts = fullBundle.catalog.filter { it.mediaType == "concert" }.take(250)
+        val liteItems = (topMovies + topSeries + topConcerts).distinctBy { it.archiveId }
+        if (liteItems.isEmpty()) return
+
+        val tmpHome = File(dir, "$MIRROR_HOME_GZ_CACHE_FILE.build")
+        FileOutputStream(tmpHome).use { fos ->
+            GZIPOutputStream(fos).use { gos ->
+                val writer = gos.bufferedWriter(Charsets.UTF_8)
+                writer.write("{\"is_home_lite\":true,\"catalog_items\":[")
+                liteItems.forEachIndexed { idx, it ->
+                    if (idx > 0) writer.write(",")
+                    val genresJson = it.genres.joinToString(",") { g -> JSONObject.quote(g) }
+                    val countriesJson = it.productionCountries.joinToString(",") { c -> JSONObject.quote(c) }
+                    writer.write(
+                        "{\"id\":${it.id}," +
+                            "\"archive_id\":${JSONObject.quote(it.archiveId)}," +
+                            "\"tmdb_id\":${it.tmdbId}," +
+                            "\"title\":${JSONObject.quote(it.title)}," +
+                            "\"media_type\":${JSONObject.quote(it.mediaType)}," +
+                            "\"genres\":[$genresJson]," +
+                            "\"release_year\":${it.releaseYear}," +
+                            "\"rating\":${it.rating}," +
+                            "\"popularity_score\":${it.popularityScore}," +
+                            "\"poster_url\":${JSONObject.quote(it.posterUrl)}," +
+                            "\"backdrop_url\":${JSONObject.quote(it.backdropUrl)}," +
+                            "\"stream_url\":${JSONObject.quote(it.streamUrl)}," +
+                            "\"is_featured\":${it.isFeatured}," +
+                            "\"is_valid\":true," +
+                            "\"original_language\":${JSONObject.quote(it.originalLanguage)}," +
+                            "\"production_countries\":[$countriesJson]}"
+                    )
+                }
+                writer.write("],\"authors\":[")
+                fullBundle.authors.forEachIndexed { idx, a ->
+                    if (idx > 0) writer.write(",")
+                    writer.write(
+                        "{\"id\":${a.id},\"name\":${JSONObject.quote(a.name)}," +
+                            "\"archive_id\":${JSONObject.quote(a.archiveId)}," +
+                            "\"bio_hr\":${JSONObject.quote(a.bioHr)}," +
+                            "\"photo_url\":${JSONObject.quote(a.photoUrl)}," +
+                            "\"sort_order\":${a.sortOrder}}"
+                    )
+                }
+                writer.write("],\"franchises\":[")
+                fullBundle.franchises.forEachIndexed { idx, f ->
+                    if (idx > 0) writer.write(",")
+                    writer.write(
+                        "{\"id\":${f.id},\"tmdb_collection_id\":${f.tmdbCollectionId}," +
+                            "\"name\":${JSONObject.quote(f.name)}," +
+                            "\"description_hr\":${JSONObject.quote(f.descriptionHr)}," +
+                            "\"poster_url\":${JSONObject.quote(f.posterUrl)}," +
+                            "\"backdrop_url\":${JSONObject.quote(f.backdropUrl)}," +
+                            "\"movie_count\":${f.movieCount},\"sort_order\":${f.sortOrder}}"
+                    )
+                }
+                writer.write("]}")
+                writer.flush()
+            }
+        }
+        val targetHome = File(dir, MIRROR_HOME_GZ_CACHE_FILE)
+        if (targetHome.exists()) {
+            try { targetHome.delete() } catch (_: Exception) { }
+        }
+        if (!tmpHome.renameTo(targetHome)) {
+            tmpHome.copyTo(targetHome, overwrite = true)
+            try { tmpHome.delete() } catch (_: Exception) { }
         }
     }
 
@@ -522,7 +629,7 @@ object SupabaseRepository {
                 if (newEtag.isNotBlank()) {
                     writeCacheFile(MIRROR_ETAG_FILE, newEtag)
                 }
-                try { File(dir, MIRROR_HOME_GZ_CACHE_FILE).delete() } catch (_: Exception) { }
+                try { saveCompactHomeCache(dir, bundle) } catch (_: Exception) { }
                 try { File(dir, CATALOG_CACHE_FILE).delete() } catch (_: Exception) { }
                 isHomeLiteLoadedOnly = false
                 applyParsedMirrorBundle(bundle)

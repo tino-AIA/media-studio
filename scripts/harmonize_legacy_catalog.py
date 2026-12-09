@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
     SB_HEADERS,
+    NON_LATIN_TITLE_RE,
     SUPABASE_URL,
     TMDB_API_KEY,
     TMDB_BASE,
@@ -424,6 +425,7 @@ def fix_ghosted_series_and_enrich_tv(deadline_ts):
             not str(sr.get("original_language") or "").strip()
             or not (sr.get("production_countries") or [])
             or is_text_untranslated_to_croatian(sr.get("description_hr") or "")
+            or bool(NON_LATIN_TITLE_RE.search(s_title))
         )
         if has_valid_series_g and not needs_meta:
             return
@@ -457,6 +459,10 @@ def fix_ghosted_series_and_enrich_tv(deadline_ts):
             g_ids = [g.get("id") for g in (tv_det.get("genres") or []) if g.get("id")]
             orig_name = tv_det.get("original_name") or sr.get("title") or ""
             hr_name = tv_det.get("name") or sr.get("title") or ""
+            if NON_LATIN_TITLE_RE.search(s_title):
+                resolved_tv_title = hr_name if not NON_LATIN_TITLE_RE.search(hr_name) else translate_to_croatian(s_title)
+                if resolved_tv_title and not NON_LATIN_TITLE_RE.search(resolved_tv_title):
+                    patch["title"] = resolved_tv_title
             is_exyu = "Ex-Yu serije" in old_g or orig_lang in {"hr", "sr", "bs", "sl", "mk", "sh"}
             new_g = ["Ex-Yu serije"] if is_exyu else determine_tv_primary_genres(g_ids, orig_name, hr_name)
             if not has_valid_series_g or new_g != old_g:
@@ -852,10 +858,11 @@ def harmonize_all_incomplete_movies(deadline_ts):
         gs = set(m.get("genres") or [])
         yr = int(m.get("release_year") or 0)
         has_recognized = bool(gs & RECOGNIZED_MOVIE_GENRES)
+        has_non_latin_t = bool(NON_LATIN_TITLE_RE.search(str(m.get("title") or "")))
         needs_vremeplov = (1890 <= yr <= 1969) and ("Vremeplov" not in gs) and not (
             gs & {"Klasični crtići", "Disney kratki crtići", "Disney i Pixar klasici", "Animirani filmovi", "Ex-Yu crtići", "18+ Soft", "18+ Hard", "18+"}
         )
-        if not has_recognized or needs_vremeplov:
+        if not has_recognized or needs_vremeplov or has_non_latin_t:
             seen_ids.add(m["id"])
             target_movies.append(m)
 
@@ -926,6 +933,13 @@ def harmonize_all_incomplete_movies(deadline_ts):
         old_backdrop = str(row.get("backdrop_url") or "").strip()
         if details.get("backdrop_path") and not old_backdrop:
             patch["backdrop_url"] = f"{TMDB_IMG_BACKDROP}{details['backdrop_path']}"
+
+        old_title_str = str(row.get("title") or "").strip()
+        if NON_LATIN_TITLE_RE.search(old_title_str):
+            latin_title = hr_title if (hr_title and not NON_LATIN_TITLE_RE.search(hr_title)) else (details.get("en_title") or "").strip()
+            if latin_title and not NON_LATIN_TITLE_RE.search(latin_title):
+                patch["title"] = latin_title
+                print(f"  🌐 [LATINIČNI NASLOV] {old_title_str} -> {latin_title}", flush=True)
 
         old_desc = str(row.get("description_hr") or "").strip()
         if hr_overview and (not old_desc or is_text_untranslated_to_croatian(old_desc)) and not is_text_untranslated_to_croatian(hr_overview):

@@ -957,8 +957,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun isAllowedRegionAndLanguage(item: SupabaseCatalogItem): Boolean {
-        if (isExYuItem(item) || isExplicitAuthorFilmographyItem(item)) return true
+        if (isExYuItem(item)) return true
         if (nonLatinTitleRegex.containsMatchIn(item.title)) return false
+        if (isExplicitAuthorFilmographyItem(item)) return true
 
         val lang = item.originalLanguage.trim().lowercase()
         val countries = item.productionCountries.map { it.trim().uppercase() }.toSet()
@@ -1357,23 +1358,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private fun deduplicateCatalogItems(items: List<SupabaseCatalogItem>): List<SupabaseCatalogItem> {
         val seenTitleYears = HashSet<String>(items.size)
         val seenTmdbTokens = HashSet<String>(items.size / 2)
-        return items
-            .map { it to computeQualityTier(it) }
-            .sortedWith(
-                compareByDescending<Pair<SupabaseCatalogItem, Int>> { it.second }
-                    .thenBy { it.first.archiveId.contains(",tmdb-") }
-                    .thenByDescending { it.first.popularityScore }
-            )
-            .mapNotNull { (item, _) ->
-                val tmdbPart = item.archiveId.substringAfter(",tmdb-", "").trim()
-                if (tmdbPart.isNotEmpty() && !seenTmdbTokens.add(tmdbPart)) {
-                    return@mapNotNull null
-                }
-                val cleanTitle = yearParenRegex.replace(item.title.lowercase(), "")
-                    .replace(nonAlnumTitleRegex, "")
-                val titleKey = "${item.mediaType}:${cleanTitle}_${item.releaseYear}"
-                if (seenTitleYears.add(titleKey)) item else null
+        val result = ArrayList<SupabaseCatalogItem>(items.size)
+        for (item in items) {
+            val tmdbPart = item.archiveId.substringAfter(",tmdb-", "").trim()
+            if (tmdbPart.isNotEmpty() && !seenTmdbTokens.add(tmdbPart)) {
+                continue
             }
+            val cleanTitle = yearParenRegex.replace(item.title.lowercase(), "")
+                .replace(nonAlnumTitleRegex, "")
+            val titleKey = "${item.mediaType}:${cleanTitle}_${item.releaseYear}"
+            if (seenTitleYears.add(titleKey)) {
+                result.add(item)
+            }
+        }
+        return result
     }
 
     private fun getOrBuildCatalogSnapshot(): CatalogSnapshot {
@@ -1426,7 +1424,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val hasCachedCatalog = SupabaseRepository.getCatalogItems().isNotEmpty()
         if (hasCachedCatalog) {
             _isLoading.value = false
-            rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
+            rebuildCategoriesFromSupabase(fastBootMoviesFirst = SupabaseRepository.isHomeLiteLoadedOnly)
+            if (SupabaseRepository.isHomeLiteLoadedOnly && SupabaseRepository.hasFullDiskCache()) {
+                val hydratedFull = withContext(Dispatchers.IO) {
+                    SupabaseRepository.loadFullDiskCacheInBackground()
+                }
+                if (hydratedFull) {
+                    rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
+                }
+            }
         } else {
             if (_movieCategories.value.isEmpty()) {
                 _isLoading.value = true
@@ -2297,10 +2303,32 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun removeSeriesFromUi(archiveId: String) {
+        SupabaseRepository.hideEmptySeriesFromMemory(archiveId)
+        cachedSnapshot = null
+        viewModelScope.launch {
+            rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
+        }
+    }
+
+    private fun resolveLatinDisplayTitle(rawTitle: String, archiveId: String): String {
+        if (!nonLatinTitleRegex.containsMatchIn(rawTitle)) return rawTitle
+        val baseSlug = archiveId.substringBefore(",tmdb-").substringBefore(",mp4").trim()
+        val cleaned = baseSlug
+            .replace(Regex("(?i)^(?:filmography-|popcornarchive-)"), "")
+            .replace(Regex("[._-]+"), " ")
+            .replace(Regex("\b(19\d{2}|20\d{2}|1080p|720p|480p|bluray|webrip|x264|x265|hevc)\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\s+"), " ")
+            .trim()
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        return cleaned.ifBlank { rawTitle }
+    }
+
     private fun SupabaseCatalogItem.toArchiveMovie(): ArchiveMovie {
+        val safeTitle = resolveLatinDisplayTitle(title, archiveId)
         return ArchiveMovie(
             identifier = archiveId,
-            title = title,
+            title = safeTitle,
             year = if (releaseYear > 0) releaseYear.toString() else null,
             description = descriptionHr.takeIf { it.isNotBlank() }
         )

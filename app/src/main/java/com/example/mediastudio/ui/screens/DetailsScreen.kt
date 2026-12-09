@@ -1287,11 +1287,15 @@ private suspend fun buildStructuredSheet(
     val dbDescHr = cleanWikiMarkupHr(ensureHrText(dbDescription))
     val archiveDescHr = cleanWikiMarkupHr(ensureHrText(archiveFallbackDesc))
 
-    val safeDbHr = dbDescHr.takeIf { it.isNotBlank() && !needsCroatianTranslation(it) }.orEmpty()
-    var synopsisHr = tmdbDetails.overviewHr
+    val tmdbOverviewHr = cleanWikiMarkupHr(ensureHrText(tmdbDetails.overviewHr))
+    val safeDbHr = dbDescHr.takeIf { it.isNotBlank() }.orEmpty()
+    var synopsisHr = tmdbOverviewHr
         .ifBlank { wikiHr }
         .ifBlank { safeDbHr }
         .ifBlank { archiveDescHr }
+    if (synopsisHr.isNotBlank() && needsCroatianTranslation(synopsisHr)) {
+        synopsisHr = cleanWikiMarkupHr(translateToCroatian(synopsisHr))
+    }
 
     val combinedMetaSource = listOf(wikiHr, dbDescHr)
         .filter { it.isNotBlank() }
@@ -1366,8 +1370,9 @@ private fun needsCroatianTranslation(text: String): Boolean {
     val hrHits = croatianMarkers.count { padded.contains(it) }
     val hasHrDiacritics = trimmed.any { it in "čćžšđČĆŽŠĐ" }
 
+    if (foreignHits >= 1 && hrHits == 0 && !hasHrDiacritics) return true
     if (foreignHits >= 2 && foreignHits > hrHits) return true
-    if (hrHits == 0 && !hasHrDiacritics && trimmed.length >= 25) return true
+    if (hrHits == 0 && !hasHrDiacritics && trimmed.length >= 16) return true
     return false
 }
 

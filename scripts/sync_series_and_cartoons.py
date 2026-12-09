@@ -59,7 +59,9 @@ from sync_common import (
     get_archive_item_details,
     has_multiple_tmdb_tv_versions,
     is_ex_yu_content,
+    NON_LATIN_TITLE_RE,
     is_foreign_dub_without_english,
+    is_text_untranslated_to_croatian,
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
@@ -95,7 +97,7 @@ PHASE1_CARTOONS_MAX_SECONDS = 4 * 60
 PHASE2_REFRESH_MAX_SECONDS = 5 * 60
 PHASE3_DISCOVER_MAX_SECONDS = 3 * 60
 
-MAX_REFRESH_SERIES_PER_RUN = 60
+MAX_REFRESH_SERIES_PER_RUN = 180
 MAX_NEW_SERIES_CANDIDATES_PER_RUN = 60
 
 SERIES_IN_CARTOON_CLOTHING_RE = re.compile(
@@ -322,17 +324,23 @@ def is_allowed_tv_series_production(tv_obj):
     return vote_cnt >= 1500 and vote_avg >= 7.8
 
 
-def direct_json_get(url, params=None, headers=None, timeout=(3, 5)):
-    """Direktan, neblokirajući HTTP GET bez čekanja na globalne rate-limit lockove."""
-    try:
-        hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        if headers:
-            hdrs.update(headers)
-        r = _HTTP_SESSION.get(url, params=params, headers=hdrs, timeout=timeout)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
-        pass
+def direct_json_get(url, params=None, headers=None, timeout=(3.5, 7)):
+    """Direktan HTTP GET s 1 ponovnim pokušajem kod TMDB 429/timeouta."""
+    hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    if headers:
+        hdrs.update(headers)
+    for attempt in range(2):
+        try:
+            r = _HTTP_SESSION.get(url, params=params, headers=hdrs, timeout=timeout)
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code in (429, 502, 503, 504) and attempt == 0:
+                time.sleep(0.9)
+                continue
+            return None
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.4)
     return None
 
 
@@ -424,18 +432,7 @@ def search_tmdb_tv_multi_source(seed_title):
 
 
 def looks_like_english_text(text):
-    if not text or len(text.strip()) < 12:
-        return False
-    padded = f" {text.lower()} "
-    markers = (
-        " the ", " and ", " with ", " from ", " into ", " their ",
-        " his ", " her ", " show ", " story ", " when ", " where ",
-        " which ", " while ", " after ", " before ", " through ", " against ",
-        " of ", " in ", " to "
-    )
-    hits = sum(1 for m in markers if m in padded)
-    has_hr = any(ch in text for ch in "čćžšđČĆŽŠĐ")
-    return hits >= 2 and not has_hr
+    return is_text_untranslated_to_croatian(text)
 
 
 def ensure_croatian_overview(text, tmdb_id=0):
@@ -2188,7 +2185,7 @@ def run_series_and_cartoons_sync():
                     flush=True,
                 )
 
-        with ThreadPoolExecutor(max_workers=10) as pool:
+        with ThreadPoolExecutor(max_workers=5) as pool:
             list(pool.map(audit_one_active, active_to_check))
 
         if hidden_empty[0] > 0 or staged_incomplete[0] > 0:
