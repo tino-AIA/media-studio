@@ -311,10 +311,13 @@ fun PlayerScreen(
 
     fun startStreamDirect(remoteUrl: String, startPositionMs: Long) {
         coroutineScope.launch {
-            val resolvedCdnUrl = resolveDirectArchiveCdnUrl(remoteUrl)
-            exoPlayer.setMediaItem(MediaItem.fromUri(resolvedCdnUrl), startPositionMs)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
+            try {
+                val resolvedCdnUrl = resolveDirectArchiveCdnUrl(remoteUrl)
+                exoPlayer.setMediaItem(MediaItem.fromUri(resolvedCdnUrl), startPositionMs)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -2254,8 +2257,8 @@ private suspend fun loadAllMovieVersions(
                 }
             }
         } else if (sbItem.tmdbId > 0) {
-            val sameTmdbRows = SupabaseRepository.getCatalogItems().filter {
-                it.isValid && it.mediaType == sbItem.mediaType && it.tmdbId == sbItem.tmdbId && it.streamUrl.isNotBlank()
+            val sameTmdbRows = SupabaseRepository.getCatalogItemsByTmdb(sbItem.mediaType, sbItem.tmdbId).filter {
+                it.streamUrl.isNotBlank()
             }
             for (row in sameTmdbRows) {
                 val isMp4Row = row.archiveId.endsWith(",mp4", ignoreCase = true) ||

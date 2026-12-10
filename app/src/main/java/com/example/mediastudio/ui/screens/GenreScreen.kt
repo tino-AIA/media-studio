@@ -128,7 +128,7 @@ fun GenreScreen(
             viewModel.savedGenreScrollIndex = gridState.firstVisibleItemIndex
             viewModel.savedGenreScrollOffset = gridState.firstVisibleItemScrollOffset
             try {
-                Coil.imageLoader(context).memoryCache?.clear()
+                // memoryCache managed safely by Coil LRU
             } catch (_: Exception) {
             }
         }
@@ -317,7 +317,7 @@ fun GenreScreen(
                             viewModel.savedGenreScrollOffset = 0
                             viewModel.clearLastFocusedMovie()
                             try {
-                                Coil.imageLoader(context).memoryCache?.clear()
+                                // memoryCache managed safely by Coil LRU
                             } catch (_: Exception) {
                             }
                             viewModel.loadGenrePage(nextPage)
@@ -343,7 +343,7 @@ fun GenreScreen(
                             viewModel.savedGenreScrollOffset = 0
                             viewModel.clearLastFocusedMovie()
                             try {
-                                Coil.imageLoader(context).memoryCache?.clear()
+                                // memoryCache managed safely by Coil LRU
                             } catch (_: Exception) {
                             }
                             viewModel.loadGenrePage(nextPage)
@@ -667,7 +667,7 @@ fun RatedMovieGridCard(
                             .size(140, 210)
                             .scale(Scale.FILL)
                             .bitmapConfig(Bitmap.Config.RGB_565)
-                            .allowHardware(true)
+                            .allowHardware(false)
                             .build()
                     }
                     val painter = rememberAsyncImagePainter(model = imageRequest)
@@ -695,7 +695,7 @@ fun RatedMovieGridCard(
                                         .size(140, 210)
                                         .scale(Scale.FILL)
                                         .bitmapConfig(Bitmap.Config.RGB_565)
-                                        .allowHardware(true)
+                                        .allowHardware(false)
                                         .build()
                                 }
                                 Image(

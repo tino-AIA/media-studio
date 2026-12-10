@@ -516,7 +516,7 @@ fun SeriesScreen(
                                     .size(240, 350)
                                     .scale(Scale.FILL)
                                     .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .allowHardware(true)
+                                    .allowHardware(false)
                                     .build()
                             }
                             Image(

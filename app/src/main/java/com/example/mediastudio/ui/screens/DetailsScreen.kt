@@ -244,7 +244,7 @@ fun DetailsScreen(
         } else if (isDirectLinkMode) {
             resolvedStreamUrl = movie.identifier
             val sbMatch = SupabaseRepository.findByStreamUrl(movie.identifier)
-            val sbCatalogMatch = SupabaseRepository.getCatalogItems().find { it.streamUrl == movie.identifier }
+            val sbCatalogMatch = SupabaseRepository.findCatalogItemByStreamUrl(movie.identifier)
             val displayTitle = sbCatalogMatch?.title?.ifBlank { movie.title } ?: movie.title
             val yearHint = sbCatalogMatch?.releaseYear?.takeIf { it > 0 }?.toString() ?: (movie.year ?: "")
 
@@ -509,7 +509,7 @@ fun DetailsScreen(
                                 .size(240, 350)
                                 .scale(Scale.FILL)
                                 .bitmapConfig(Bitmap.Config.RGB_565)
-                                .allowHardware(true)
+                                .allowHardware(false)
                                 .build()
                         }
                         Image(

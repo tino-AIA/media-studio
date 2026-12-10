@@ -19,7 +19,6 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 
 data class SupabaseEpisodeItem(
     val season: Int = 1,
@@ -97,8 +96,8 @@ data class SupabaseFranchiseMovie(
     val chronologicalOrder: Int
 )
 
-private class ParsedMirrorBundle(
-    val catalog: List<SupabaseCatalogItem>,
+private class ParsedMirrorMeta(
+    val insertedCatalogCount: Int,
     val authors: List<SupabaseAuthor>,
     val franchises: List<SupabaseFranchise>,
     val authorMovies: List<SupabaseAuthorMovie>,
@@ -117,12 +116,11 @@ object SupabaseRepository {
     private const val MIRROR_GZ_CACHE_FILE = "cloudflare_mirror_cache_v7.json.gz"
     private const val MIRROR_HOME_GZ_CACHE_FILE = "cloudflare_mirror_home_v1.json.gz"
     private const val MIRROR_ETAG_FILE = "cloudflare_mirror_etag_v1.txt"
-    private const val CATALOG_CACHE_FILE = "supabase_catalog_ultralite_v5.json"
     private const val AUTHORS_CACHE_FILE = "supabase_authors_cache.json"
     private const val FRANCHISES_CACHE_FILE = "supabase_franchises_cache.json"
 
     private val JUNK_MEDIA_REGEX = Regex(
-        "(?i)(commentary|watch[\\s._-]*along|walkthrough|longplay|gameplay|playthrough|speedrun|" +
+        "(?i)(commentary|watch[\s._-]*along|walkthrough|longplay|gameplay|playthrough|speedrun|" +
             "trailer|teaser|preview|review|reaction|reacts|ps2|ps3|ps4|gamecube|xbox|nintendo|wii|pcsx2|dolphin|emulator)"
     )
 
@@ -134,6 +132,7 @@ object SupabaseRepository {
 
     private var filesDirRef: File? = null
     private var cacheDirRef: File? = null
+    private var sqliteStore: CatalogSqliteStore? = null
 
     @Volatile
     var lastSyncDiagnostic: String = "Inicijalizacija..."
@@ -151,9 +150,6 @@ object SupabaseRepository {
     }
 
     @Volatile
-    private var catalogItems: List<SupabaseCatalogItem> = emptyList()
-
-    @Volatile
     private var authors: List<SupabaseAuthor> = emptyList()
 
     @Volatile
@@ -167,10 +163,9 @@ object SupabaseRepository {
     var lastSyncWasNotModified: Boolean = false
         private set
 
-    private val posterByArchiveId = ConcurrentHashMap<String, String>()
-    private val posterByTitle = ConcurrentHashMap<String, String>()
-    private val itemByArchiveId = ConcurrentHashMap<String, SupabaseCatalogItem>()
-    private val itemByStreamUrl = ConcurrentHashMap<String, SupabaseCatalogItem>()
+    @Volatile
+    var catalogVersionCounter: Int = 0
+        private set
 
     private val episodesByArchiveId = ConcurrentHashMap<String, List<SupabaseEpisodeItem>>()
     private val descriptionByArchiveId = ConcurrentHashMap<String, String>()
@@ -179,22 +174,75 @@ object SupabaseRepository {
     private val franchiseMoviesByFranchiseId = ConcurrentHashMap<Long, List<SupabaseFranchiseMovie>>()
     private val franchiseMovieByStreamUrl = ConcurrentHashMap<String, SupabaseFranchiseMovie>()
 
+    fun getStore(): CatalogSqliteStore? = sqliteStore
+
+    fun getTotalCatalogCount(): Int = sqliteStore?.getTotalCount() ?: 0
+
     fun init(context: Context) {
         if (filesDirRef == null) {
             val appCtx = context.applicationContext
             val fDir = appCtx.filesDir
             filesDirRef = fDir
             cacheDirRef = appCtx.cacheDir
+            sqliteStore = CatalogSqliteStore(appCtx)
+
             listOf(
                 "supabase_catalog_cache.json",
                 "supabase_catalog_lite_v2.json",
                 "supabase_catalog_ultralite_v3.json",
                 "supabase_catalog_ultralite_v4.json",
+                "supabase_catalog_ultralite_v5.json",
                 "supabase_author_movies_cache.json"
             ).forEach { oldName ->
                 try { File(fDir, oldName).delete() } catch (_: Exception) { }
             }
-            loadFromDiskCache()
+
+            readCacheFile(AUTHORS_CACHE_FILE)?.let { jsonStr ->
+                try { authors = parseAuthorsArray(JSONArray(jsonStr)) } catch (_: Exception) { }
+            }
+            readCacheFile(FRANCHISES_CACHE_FILE)?.let { jsonStr ->
+                try { franchises = parseFranchisesArray(JSONArray(jsonStr)) } catch (_: Exception) { }
+            }
+
+            val existingCount = sqliteStore?.getTotalCount() ?: 0
+            if (existingCount > 0) {
+                isHomeLiteLoadedOnly = !(sqliteStore?.isFullDatasetStored() ?: false)
+                catalogVersionCounter++
+                return
+            }
+
+            // Prvi uvoz s diska ako postoji GZIP spremnik (Home Lite prvi za instantni start)
+            val homeGzFile = File(fDir, MIRROR_HOME_GZ_CACHE_FILE)
+            if (homeGzFile.exists() && homeGzFile.length() > 16L) {
+                try {
+                    FileInputStream(homeGzFile).use { fis ->
+                        val meta = parseMirrorIntoSqlite(openAutoDecompressStream(fis), isFullDataset = false)
+                        if (meta.insertedCatalogCount > 0) {
+                            isHomeLiteLoadedOnly = true
+                            applyMetaOnly(meta)
+                            return
+                        }
+                    }
+                } catch (_: Exception) {
+                    try { homeGzFile.delete() } catch (_: Exception) { }
+                }
+            }
+
+            val mirrorGzFile = File(fDir, MIRROR_GZ_CACHE_FILE)
+            if (mirrorGzFile.exists() && mirrorGzFile.length() > 16L) {
+                try {
+                    FileInputStream(mirrorGzFile).use { fis ->
+                        val meta = parseMirrorIntoSqlite(openAutoDecompressStream(fis), isFullDataset = true)
+                        if (meta.insertedCatalogCount > 0) {
+                            isHomeLiteLoadedOnly = false
+                            applyMetaOnly(meta)
+                        }
+                    }
+                } catch (_: Exception) {
+                    try { mirrorGzFile.delete() } catch (_: Exception) { }
+                    try { File(fDir, MIRROR_ETAG_FILE).delete() } catch (_: Exception) { }
+                }
+            }
         }
     }
 
@@ -233,17 +281,20 @@ object SupabaseRepository {
     }
 
     fun loadFullDiskCacheInBackground(): Boolean {
-        if (!isHomeLiteLoadedOnly && catalogItems.isNotEmpty()) return true
+        val store = sqliteStore ?: return false
+        if (store.isFullDatasetStored()) {
+            isHomeLiteLoadedOnly = false
+            return true
+        }
         val dir = filesDirRef ?: return false
         val mirrorGzFile = File(dir, MIRROR_GZ_CACHE_FILE)
         if (!mirrorGzFile.exists() || mirrorGzFile.length() <= 16L) return false
         return try {
             FileInputStream(mirrorGzFile).use { fis ->
-                val stream = openAutoDecompressStream(fis, forceGzipHint = false)
-                val bundle = parseMirrorStream(stream)
-                if (bundle.catalog.isNotEmpty()) {
+                val meta = parseMirrorIntoSqlite(openAutoDecompressStream(fis), isFullDataset = true)
+                if (meta.insertedCatalogCount > 0) {
                     isHomeLiteLoadedOnly = false
-                    applyParsedMirrorBundle(bundle)
+                    applyMetaOnly(meta)
                     true
                 } else {
                     false
@@ -256,177 +307,64 @@ object SupabaseRepository {
         }
     }
 
-    private fun loadFromDiskCache() {
-        val dir = filesDirRef ?: return
-        // 1. Uvijek prvo učitaj lagani Home spremnik (~250 KB) za trenutačno pokretanje (<1s na Fire TV Sticku)
-        val homeGzFile = File(dir, MIRROR_HOME_GZ_CACHE_FILE)
-        if (homeGzFile.exists() && homeGzFile.length() > 16L) {
+    private fun applyMetaOnly(meta: ParsedMirrorMeta) {
+        if (meta.authors.isNotEmpty()) {
+            authors = meta.authors
             try {
-                FileInputStream(homeGzFile).use { fis ->
-                    val stream = openAutoDecompressStream(fis, forceGzipHint = false)
-                    val bundle = parseMirrorStream(stream)
-                    if (bundle.catalog.isNotEmpty()) {
-                        isHomeLiteLoadedOnly = true
-                        applyParsedMirrorBundle(bundle)
-                        return
-                    }
+                val arr = JSONArray()
+                meta.authors.forEach { a ->
+                    arr.put(JSONObject().apply {
+                        put("id", a.id)
+                        put("name", a.name)
+                        put("archive_id", a.archiveId)
+                        put("bio_hr", a.bioHr)
+                        put("photo_url", a.photoUrl)
+                        put("sort_order", a.sortOrder)
+                    })
                 }
-            } catch (_: Exception) {
-                try { homeGzFile.delete() } catch (_: Exception) { }
-            }
+                writeCacheFile(AUTHORS_CACHE_FILE, arr.toString())
+            } catch (_: Exception) { }
         }
-
-        // 2. Ako lagani Home spremnik još ne postoji, učitaj puni R2 spremnik
-        val mirrorGzFile = File(dir, MIRROR_GZ_CACHE_FILE)
-        if (mirrorGzFile.exists() && mirrorGzFile.length() > 16L) {
+        if (meta.franchises.isNotEmpty()) {
+            franchises = meta.franchises
             try {
-                FileInputStream(mirrorGzFile).use { fis ->
-                    val stream = openAutoDecompressStream(fis, forceGzipHint = false)
-                    val bundle = parseMirrorStream(stream)
-                    if (bundle.catalog.isNotEmpty()) {
-                        isHomeLiteLoadedOnly = false
-                        applyParsedMirrorBundle(bundle)
-                        return
-                    }
+                val arr = JSONArray()
+                meta.franchises.forEach { f ->
+                    arr.put(JSONObject().apply {
+                        put("id", f.id)
+                        put("tmdb_collection_id", f.tmdbCollectionId)
+                        put("name", f.name)
+                        put("description_hr", f.descriptionHr)
+                        put("poster_url", f.posterUrl)
+                        put("backdrop_url", f.backdropUrl)
+                        put("movie_count", f.movieCount)
+                        put("sort_order", f.sortOrder)
+                    })
                 }
-            } catch (_: Exception) {
-                try { mirrorGzFile.delete() } catch (_: Exception) { }
-                try { File(dir, MIRROR_ETAG_FILE).delete() } catch (_: Exception) { }
-            }
+                writeCacheFile(FRANCHISES_CACHE_FILE, arr.toString())
+            } catch (_: Exception) { }
         }
-
-        val legacyCatalogFile = File(dir, CATALOG_CACHE_FILE)
-        if (legacyCatalogFile.exists() && legacyCatalogFile.length() > 2L) {
-            try {
-                FileInputStream(legacyCatalogFile).use { fis ->
-                    JsonReader(InputStreamReader(BufferedInputStream(fis, 64 * 1024), Charsets.UTF_8)).use { reader ->
-                        reader.isLenient = true
-                        updateCatalogMemory(readCatalogArrayStream(reader))
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
-        readCacheFile(AUTHORS_CACHE_FILE)?.let { jsonStr ->
-            try { authors = parseAuthorsArray(JSONArray(jsonStr)) } catch (_: Exception) { }
-        }
-        readCacheFile(FRANCHISES_CACHE_FILE)?.let { jsonStr ->
-            try { franchises = parseFranchisesArray(JSONArray(jsonStr)) } catch (_: Exception) { }
-        }
-    }
-
-    private fun applyParsedMirrorBundle(bundle: ParsedMirrorBundle) {
-        updateCatalogMemory(bundle.catalog)
-
-        if (bundle.authors.isNotEmpty()) {
-            authors = bundle.authors
-        }
-        if (bundle.franchises.isNotEmpty()) {
-            franchises = bundle.franchises
-        }
-        if (bundle.authorMovies.isNotEmpty()) {
+        if (meta.authorMovies.isNotEmpty()) {
             authorMoviesByAuthorId.clear()
             authorMovieByStreamUrl.clear()
-            bundle.authorMovies.groupBy { it.authorId }.forEach { (aId, list) ->
+            meta.authorMovies.groupBy { it.authorId }.forEach { (aId, list) ->
                 authorMoviesByAuthorId[aId] = list
             }
-            for (m in bundle.authorMovies) {
+            for (m in meta.authorMovies) {
                 if (m.streamUrl.isNotBlank()) authorMovieByStreamUrl[m.streamUrl] = m
-                if (m.posterUrl.isNotBlank()) {
-                    val lowerTitle = m.title.lowercase().trim()
-                    posterByTitle[lowerTitle] = m.posterUrl
-                    posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
-                }
             }
         }
-        if (bundle.franchiseMovies.isNotEmpty()) {
+        if (meta.franchiseMovies.isNotEmpty()) {
             franchiseMoviesByFranchiseId.clear()
             franchiseMovieByStreamUrl.clear()
-            bundle.franchiseMovies.groupBy { it.franchiseId }.forEach { (fId, list) ->
+            meta.franchiseMovies.groupBy { it.franchiseId }.forEach { (fId, list) ->
                 franchiseMoviesByFranchiseId[fId] = list
             }
-            for (m in bundle.franchiseMovies) {
+            for (m in meta.franchiseMovies) {
                 if (m.streamUrl.isNotBlank()) franchiseMovieByStreamUrl[m.streamUrl] = m
-                if (m.posterUrl.isNotBlank()) {
-                    val lowerTitle = m.title.lowercase().trim()
-                    posterByTitle[lowerTitle] = m.posterUrl
-                    posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
-                }
             }
         }
-    }
-
-
-    private fun saveCompactHomeCache(dir: File, fullBundle: ParsedMirrorBundle) {
-        val topMovies = fullBundle.catalog.filter { it.mediaType == "movie" }.take(650)
-        val topSeries = fullBundle.catalog.filter { it.mediaType == "series" }.take(250)
-        val topConcerts = fullBundle.catalog.filter { it.mediaType == "concert" }.take(250)
-        val liteItems = (topMovies + topSeries + topConcerts).distinctBy { it.archiveId }
-        if (liteItems.isEmpty()) return
-
-        val tmpHome = File(dir, "$MIRROR_HOME_GZ_CACHE_FILE.build")
-        FileOutputStream(tmpHome).use { fos ->
-            GZIPOutputStream(fos).use { gos ->
-                val writer = gos.bufferedWriter(Charsets.UTF_8)
-                writer.write("{\"is_home_lite\":true,\"catalog_items\":[")
-                liteItems.forEachIndexed { idx, it ->
-                    if (idx > 0) writer.write(",")
-                    val genresJson = it.genres.joinToString(",") { g -> JSONObject.quote(g) }
-                    val countriesJson = it.productionCountries.joinToString(",") { c -> JSONObject.quote(c) }
-                    writer.write(
-                        "{\"id\":${it.id}," +
-                            "\"archive_id\":${JSONObject.quote(it.archiveId)}," +
-                            "\"tmdb_id\":${it.tmdbId}," +
-                            "\"title\":${JSONObject.quote(it.title)}," +
-                            "\"media_type\":${JSONObject.quote(it.mediaType)}," +
-                            "\"genres\":[$genresJson]," +
-                            "\"release_year\":${it.releaseYear}," +
-                            "\"rating\":${it.rating}," +
-                            "\"popularity_score\":${it.popularityScore}," +
-                            "\"poster_url\":${JSONObject.quote(it.posterUrl)}," +
-                            "\"backdrop_url\":${JSONObject.quote(it.backdropUrl)}," +
-                            "\"stream_url\":${JSONObject.quote(it.streamUrl)}," +
-                            "\"is_featured\":${it.isFeatured}," +
-                            "\"is_valid\":true," +
-                            "\"original_language\":${JSONObject.quote(it.originalLanguage)}," +
-                            "\"production_countries\":[$countriesJson]}"
-                    )
-                }
-                writer.write("],\"authors\":[")
-                fullBundle.authors.forEachIndexed { idx, a ->
-                    if (idx > 0) writer.write(",")
-                    writer.write(
-                        "{\"id\":${a.id},\"name\":${JSONObject.quote(a.name)}," +
-                            "\"archive_id\":${JSONObject.quote(a.archiveId)}," +
-                            "\"bio_hr\":${JSONObject.quote(a.bioHr)}," +
-                            "\"photo_url\":${JSONObject.quote(a.photoUrl)}," +
-                            "\"sort_order\":${a.sortOrder}}"
-                    )
-                }
-                writer.write("],\"franchises\":[")
-                fullBundle.franchises.forEachIndexed { idx, f ->
-                    if (idx > 0) writer.write(",")
-                    writer.write(
-                        "{\"id\":${f.id},\"tmdb_collection_id\":${f.tmdbCollectionId}," +
-                            "\"name\":${JSONObject.quote(f.name)}," +
-                            "\"description_hr\":${JSONObject.quote(f.descriptionHr)}," +
-                            "\"poster_url\":${JSONObject.quote(f.posterUrl)}," +
-                            "\"backdrop_url\":${JSONObject.quote(f.backdropUrl)}," +
-                            "\"movie_count\":${f.movieCount},\"sort_order\":${f.sortOrder}}"
-                    )
-                }
-                writer.write("]}")
-                writer.flush()
-            }
-        }
-        val targetHome = File(dir, MIRROR_HOME_GZ_CACHE_FILE)
-        if (targetHome.exists()) {
-            try { targetHome.delete() } catch (_: Exception) { }
-        }
-        if (!tmpHome.renameTo(targetHome)) {
-            tmpHome.copyTo(targetHome, overwrite = true)
-            try { tmpHome.delete() } catch (_: Exception) { }
-        }
+        catalogVersionCounter++
     }
 
     private fun resolveEffectiveMirrorUrl(rawUrl: String): String {
@@ -449,12 +387,8 @@ object SupabaseRepository {
         }
     }
 
-    /**
-     * Faza 1 (Cold Start <1.5s): Ako na disku još nema spremljenog kataloga (prvo pokretanje ili nakon updatea),
-     * prvo dohvaća lagani catalog_home.json.gz (~250 KB) kako bi korisnik odmah vidio početni ekran bez čekanja.
-     */
     fun tryFastBootHomeMirror(): Boolean {
-        if (catalogItems.isNotEmpty()) return true
+        if (getTotalCatalogCount() > 0) return true
         val rawMirrorUrl = BuildConfig.MIRROR_URL.trim()
         val mirrorKey = BuildConfig.MIRROR_API_KEY.trim()
         if (rawMirrorUrl.isBlank() || mirrorKey.isBlank()) return false
@@ -496,10 +430,10 @@ object SupabaseRepository {
                     try { tempFile.delete() } catch (_: Exception) { }
                     return false
                 }
-                val bundle = FileInputStream(tempFile).use { fis ->
-                    parseMirrorStream(openAutoDecompressStream(fis, forceGzipHint = false))
+                val meta = FileInputStream(tempFile).use { fis ->
+                    parseMirrorIntoSqlite(openAutoDecompressStream(fis), isFullDataset = false)
                 }
-                if (bundle.catalog.isEmpty()) {
+                if (meta.insertedCatalogCount <= 0) {
                     try { tempFile.delete() } catch (_: Exception) { }
                     return false
                 }
@@ -512,15 +446,15 @@ object SupabaseRepository {
                     try { tempFile.delete() } catch (_: Exception) { }
                 }
                 isHomeLiteLoadedOnly = true
-                applyParsedMirrorBundle(bundle)
-                reportSyncStatus("Početni katalog spreman (${bundle.catalog.size} naslova)")
+                applyMetaOnly(meta)
+                reportSyncStatus("Početni katalog spreman (${meta.insertedCatalogCount} naslova)")
                 true
             } else {
                 val hasGzipHeader = conn.contentEncoding?.contains("gzip", ignoreCase = true) == true
-                val bundle = parseMirrorStream(openAutoDecompressStream(conn.inputStream, forceGzipHint = hasGzipHeader))
-                if (bundle.catalog.isEmpty()) return false
+                val meta = parseMirrorIntoSqlite(openAutoDecompressStream(conn.inputStream, forceGzipHint = hasGzipHeader), isFullDataset = false)
+                if (meta.insertedCatalogCount <= 0) return false
                 isHomeLiteLoadedOnly = true
-                applyParsedMirrorBundle(bundle)
+                applyMetaOnly(meta)
                 true
             }
         } catch (_: Exception) {
@@ -545,9 +479,6 @@ object SupabaseRepository {
         }
 
         val mirrorUrl = resolveEffectiveMirrorUrl(rawMirrorUrl)
-        if (!isHomeLiteLoadedOnly && catalogItems.size > 1500 && lastSyncWasNotModified) {
-            return true
-        }
         reportSyncStatus("Provjera ažuriranja kataloga...")
 
         val dir = filesDirRef
@@ -557,6 +488,7 @@ object SupabaseRepository {
         } else {
             ""
         }
+        val currentTotal = getTotalCatalogCount()
         val tempFile = if (dir != null) File(dir, "$MIRROR_GZ_CACHE_FILE.tmp") else null
         var conn: HttpURLConnection? = null
 
@@ -567,33 +499,27 @@ object SupabaseRepository {
                 readTimeout = 15_000
                 setRequestProperty("X-App-Key", mirrorKey)
                 setRequestProperty("Accept", "application/json, application/gzip, */*")
-                if (savedEtag.isNotBlank() && catalogItems.isNotEmpty() && !isHomeLiteLoadedOnly) {
+                if (savedEtag.isNotBlank() && currentTotal > 1500 && !isHomeLiteLoadedOnly) {
                     setRequestProperty("If-None-Match", savedEtag)
                 }
             }
             val code = conn.responseCode
 
-            // 304 Not Modified: katalog na R2 se nije mijenjao — izbjegavamo skidanje i dvostruko parsiranje!
-            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && catalogItems.isNotEmpty() && !isHomeLiteLoadedOnly) {
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && currentTotal > 1500 && !isHomeLiteLoadedOnly) {
                 lastSyncWasNotModified = true
-                reportSyncStatus("Katalog je ažuran (${catalogItems.size} naslova)")
+                reportSyncStatus("Katalog je ažuran ($currentTotal naslova)")
                 return true
             }
 
             if (code !in 200..299) {
-                val errBody = try {
-                    conn.errorStream?.bufferedReader()?.use { it.readText() }?.take(60)?.trim().orEmpty()
-                } catch (_: Exception) {
-                    ""
-                }
-                reportSyncStatus("R2 HTTP $code ${if (errBody.isNotBlank()) "($errBody)" else ""} — brzi fallback...")
+                reportSyncStatus("R2 HTTP $code — brzi fallback...")
                 return false
             }
 
             val newEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
 
             if (tempFile != null) {
-                reportSyncStatus("Preuzimanje punog R2 kataloga...")
+                reportSyncStatus("Preuzimanje R2 kataloga...")
                 conn.inputStream.use { netIn ->
                     FileOutputStream(tempFile).use { fileOut ->
                         val buf = ByteArray(64 * 1024)
@@ -607,18 +533,15 @@ object SupabaseRepository {
                 }
                 if (!tempFile.exists() || tempFile.length() < 16L) {
                     try { tempFile.delete() } catch (_: Exception) { }
-                    reportSyncStatus("R2 datoteka je prazna — brzi fallback...")
                     return false
                 }
                 val sizeKb = tempFile.length() / 1024L
-                reportSyncStatus("Indeksiranje kataloga (${sizeKb} KB)...")
-                val bundle = FileInputStream(tempFile).use { fis ->
-                    val stream = openAutoDecompressStream(fis, forceGzipHint = false)
-                    parseMirrorStream(stream)
+                reportSyncStatus("Spremanje u lokalnu SQLite bazu (${sizeKb} KB)...")
+                val meta = FileInputStream(tempFile).use { fis ->
+                    parseMirrorIntoSqlite(openAutoDecompressStream(fis), isFullDataset = true)
                 }
-                if (bundle.catalog.isEmpty()) {
+                if (meta.insertedCatalogCount <= 0) {
                     try { tempFile.delete() } catch (_: Exception) { }
-                    reportSyncStatus("R2 katalog ima 0 stavki — brzi fallback...")
                     return false
                 }
                 val targetFile = File(dir, MIRROR_GZ_CACHE_FILE)
@@ -632,36 +555,30 @@ object SupabaseRepository {
                 if (newEtag.isNotBlank()) {
                     writeCacheFile(MIRROR_ETAG_FILE, newEtag)
                 }
-                try { dir?.let { saveCompactHomeCache(it, bundle) } } catch (_: Exception) { }
-                try { File(dir, CATALOG_CACHE_FILE).delete() } catch (_: Exception) { }
                 isHomeLiteLoadedOnly = false
-                applyParsedMirrorBundle(bundle)
-                reportSyncStatus("R2 spreman (${bundle.catalog.size} naslova)")
+                applyMetaOnly(meta)
+                reportSyncStatus("SQLite katalog spreman (${meta.insertedCatalogCount} naslova)")
                 true
             } else {
                 val hasGzipHeader = conn.contentEncoding?.contains("gzip", ignoreCase = true) == true
-                val stream = openAutoDecompressStream(conn.inputStream, forceGzipHint = hasGzipHeader)
-                val bundle = parseMirrorStream(stream)
-                if (bundle.catalog.isEmpty()) {
-                    reportSyncStatus("R2 katalog ima 0 stavki — brzi fallback...")
-                    return false
-                }
+                val meta = parseMirrorIntoSqlite(openAutoDecompressStream(conn.inputStream, forceGzipHint = hasGzipHeader), isFullDataset = true)
+                if (meta.insertedCatalogCount <= 0) return false
                 isHomeLiteLoadedOnly = false
-                applyParsedMirrorBundle(bundle)
-                reportSyncStatus("R2 spreman (${bundle.catalog.size} naslova)")
+                applyMetaOnly(meta)
                 true
             }
         } catch (e: Exception) {
             try { tempFile?.delete() } catch (_: Exception) { }
-            reportSyncStatus("R2 mreža: ${e.javaClass.simpleName} — brzi fallback...")
+            reportSyncStatus("R2 mreža: ${e.javaClass.simpleName}")
             false
         } finally {
             try { conn?.disconnect() } catch (_: Exception) { }
         }
     }
 
-    private fun parseMirrorStream(stream: InputStream): ParsedMirrorBundle {
-        var catalogList: List<SupabaseCatalogItem> = emptyList()
+    private fun parseMirrorIntoSqlite(stream: InputStream, isFullDataset: Boolean): ParsedMirrorMeta {
+        val store = sqliteStore
+        var insertedCount = 0
         var authorsList: List<SupabaseAuthor> = emptyList()
         var franchisesList: List<SupabaseFranchise> = emptyList()
         var authorMoviesList: List<SupabaseAuthorMovie> = emptyList()
@@ -674,7 +591,13 @@ object SupabaseRepository {
                 when (reader.nextName()) {
                     "catalog_items" -> {
                         if (reader.peek() == JsonToken.BEGIN_ARRAY) {
-                            catalogList = readCatalogArrayStream(reader)
+                            if (store != null) {
+                                insertedCount = store.replaceCatalogStreamed(isFullDataset) { insertFn ->
+                                    streamCatalogArrayToCallback(reader, insertFn)
+                                }
+                            } else {
+                                reader.skipValue()
+                            }
                         } else {
                             reader.skipValue()
                         }
@@ -713,8 +636,8 @@ object SupabaseRepository {
             reader.endObject()
         }
 
-        return ParsedMirrorBundle(
-            catalog = catalogList,
+        return ParsedMirrorMeta(
+            insertedCatalogCount = insertedCount,
             authors = authorsList,
             franchises = franchisesList,
             authorMovies = authorMoviesList,
@@ -799,8 +722,11 @@ object SupabaseRepository {
         }
     }
 
-    private fun readCatalogArrayStream(reader: JsonReader): List<SupabaseCatalogItem> {
-        val list = ArrayList<SupabaseCatalogItem>(16384)
+    private fun streamCatalogArrayToCallback(
+        reader: JsonReader,
+        onItem: (SupabaseCatalogItem) -> Unit
+    ): Int {
+        var count = 0
         reader.beginArray()
         while (reader.hasNext()) {
             if (reader.peek() != JsonToken.BEGIN_OBJECT) {
@@ -820,7 +746,6 @@ object SupabaseRepository {
             var posterUrl = ""
             var backdropUrl = ""
             var streamUrl = ""
-            var episodes: List<SupabaseEpisodeItem> = emptyList()
             var isFeatured = false
             var isValid = true
             var tmdbRuntime = 0
@@ -857,13 +782,6 @@ object SupabaseRepository {
                     "poster_url" -> posterUrl = reader.nextStringSafe()
                     "backdrop_url" -> backdropUrl = reader.nextStringSafe()
                     "stream_url" -> streamUrl = reader.nextStringSafe()
-                    "episodes" -> {
-                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
-                            episodes = readEpisodesArrayStream(reader)
-                        } else {
-                            reader.skipValue()
-                        }
-                    }
                     "is_featured" -> isFeatured = reader.nextBooleanSafe(false)
                     "is_valid" -> isValid = reader.nextBooleanSafe(true)
                     "tmdb_runtime" -> tmdbRuntime = reader.nextIntSafe()
@@ -903,7 +821,7 @@ object SupabaseRepository {
                 posterUrl = posterUrl,
                 backdropUrl = backdropUrl,
                 streamUrl = streamUrl,
-                episodes = episodes,
+                episodes = emptyList(),
                 isFeatured = isFeatured,
                 isValid = isValid,
                 tmdbRuntime = tmdbRuntime,
@@ -912,58 +830,11 @@ object SupabaseRepository {
                 productionCountries = productionCountries
             )
             if (isFalsePositiveCatalogItem(item)) continue
-            list.add(item)
+            onItem(item)
+            count++
         }
         reader.endArray()
-        return list
-    }
-
-    private fun readEpisodesArrayStream(reader: JsonReader): List<SupabaseEpisodeItem> {
-        val list = ArrayList<SupabaseEpisodeItem>()
-        var idx = 0
-        reader.beginArray()
-        while (reader.hasNext()) {
-            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
-                reader.skipValue()
-                continue
-            }
-            idx++
-            var season = 1
-            var episode = idx
-            var title = "Epizoda $idx"
-            var url = ""
-            var duration = ""
-            var fallbackUrl = ""
-
-            reader.beginObject()
-            while (reader.hasNext()) {
-                when (reader.nextName()) {
-                    "season" -> season = reader.nextIntSafe(1).coerceAtLeast(1)
-                    "episode" -> episode = reader.nextIntSafe(idx)
-                    "title" -> title = reader.nextStringSafe("Epizoda $idx")
-                    "url" -> url = reader.nextStringSafe()
-                    "duration" -> duration = reader.nextStringSafe()
-                    "fallback_url" -> fallbackUrl = reader.nextStringSafe()
-                    else -> reader.skipValue()
-                }
-            }
-            reader.endObject()
-
-            if (url.isNotBlank()) {
-                list.add(
-                    SupabaseEpisodeItem(
-                        season = season,
-                        episode = episode,
-                        title = title,
-                        url = url,
-                        duration = duration,
-                        fallbackUrl = fallbackUrl
-                    )
-                )
-            }
-        }
-        reader.endArray()
-        return list
+        return count
     }
 
     private fun readAuthorsArrayStream(reader: JsonReader): List<SupabaseAuthor> {
@@ -1125,24 +996,18 @@ object SupabaseRepository {
         return list
     }
 
-    private val syncLock = Any()
-
     suspend fun ensureFullCatalogLoaded(): Boolean = withContext(Dispatchers.IO) {
-        if (!isHomeLiteLoadedOnly && catalogItems.size > 1500) return@withContext true
-        synchronized(syncLock) {
-            if (!isHomeLiteLoadedOnly && catalogItems.size > 1500) return@synchronized true
-            if (hasFullDiskCache() && loadFullDiskCacheInBackground()) {
-                return@synchronized true
-            }
-            trySyncFromCloudflareMirror()
+        if (!isHomeLiteLoadedOnly && getTotalCatalogCount() > 1500) return@withContext true
+        if (hasFullDiskCache() && loadFullDiskCacheInBackground()) {
+            return@withContext true
         }
+        trySyncFromCloudflareMirror()
     }
 
     suspend fun syncFromSupabase(): Boolean = withContext(Dispatchers.IO) {
-        synchronized(syncLock) {
-            if (trySyncFromCloudflareMirror()) {
-                return@synchronized true
-            }
+        if (trySyncFromCloudflareMirror()) {
+            return@withContext true
+        }
 
         var anySuccess = false
 
@@ -1152,8 +1017,12 @@ object SupabaseRepository {
             999
         )
         if (catalogArr != null && catalogArr.length() > 0) {
-            writeCacheFile(CATALOG_CACHE_FILE, catalogArr.toString())
-            updateCatalogMemory(parseCatalogArray(catalogArr))
+            val parsedFallback = parseCatalogArray(catalogArr)
+            sqliteStore?.replaceCatalogStreamed(isFullDataset = false) { insertFn ->
+                parsedFallback.forEach(insertFn)
+                parsedFallback.size
+            }
+            catalogVersionCounter++
             anySuccess = true
         }
 
@@ -1171,8 +1040,7 @@ object SupabaseRepository {
             anySuccess = true
         }
 
-            anySuccess || catalogItems.isNotEmpty()
-        }
+        anySuccess || getTotalCatalogCount() > 0
     }
 
     suspend fun loadItemDescription(archiveId: String): String = withContext(Dispatchers.IO) {
@@ -1189,7 +1057,7 @@ object SupabaseRepository {
             }
             val desc = arr?.optJSONObject(0)?.optString("description_hr", "")?.trim().orEmpty()
             if (desc.isNotEmpty()) {
-                if (descriptionByArchiveId.size > 50) descriptionByArchiveId.clear()
+                if (descriptionByArchiveId.size > 40) descriptionByArchiveId.clear()
                 descriptionByArchiveId[archiveId] = desc
                 descriptionByArchiveId[cleanId] = desc
             }
@@ -1205,20 +1073,13 @@ object SupabaseRepository {
             val arr = fetchAllPaginated("author_movies?select=*&author_id=eq.$authorId&order=release_year.desc")
             val parsed = if (arr != null) parseAuthorMoviesArray(arr) else emptyList()
             if (parsed.isNotEmpty()) {
-                if (authorMoviesByAuthorId.size > 8) {
+                if (authorMoviesByAuthorId.size > 6) {
                     authorMoviesByAuthorId.clear()
                     authorMovieByStreamUrl.clear()
                 }
                 authorMoviesByAuthorId[authorId] = parsed
                 for (m in parsed) {
-                    if (m.streamUrl.isNotBlank()) {
-                        authorMovieByStreamUrl[m.streamUrl] = m
-                    }
-                    if (m.posterUrl.isNotBlank()) {
-                        val lowerTitle = m.title.lowercase().trim()
-                        posterByTitle[lowerTitle] = m.posterUrl
-                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
-                    }
+                    if (m.streamUrl.isNotBlank()) authorMovieByStreamUrl[m.streamUrl] = m
                 }
             }
             parsed
@@ -1235,20 +1096,13 @@ object SupabaseRepository {
             )
             val parsed = if (arr != null) parseFranchiseMoviesArray(arr) else emptyList()
             if (parsed.isNotEmpty()) {
-                if (franchiseMoviesByFranchiseId.size > 10) {
+                if (franchiseMoviesByFranchiseId.size > 8) {
                     franchiseMoviesByFranchiseId.clear()
                     franchiseMovieByStreamUrl.clear()
                 }
                 franchiseMoviesByFranchiseId[franchiseId] = parsed
                 for (m in parsed) {
-                    if (m.streamUrl.isNotBlank()) {
-                        franchiseMovieByStreamUrl[m.streamUrl] = m
-                    }
-                    if (m.posterUrl.isNotBlank()) {
-                        val lowerTitle = m.title.lowercase().trim()
-                        posterByTitle[lowerTitle] = m.posterUrl
-                        posterByTitle[lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()] = m.posterUrl
-                    }
+                    if (m.streamUrl.isNotBlank()) franchiseMovieByStreamUrl[m.streamUrl] = m
                 }
             }
             parsed
@@ -1272,7 +1126,7 @@ object SupabaseRepository {
             val obj = arr?.optJSONObject(0)
             val parsed = parseEpisodesArray(obj?.optJSONArray("episodes"))
             if (parsed.isNotEmpty()) {
-                if (episodesByArchiveId.size > 12) episodesByArchiveId.clear()
+                if (episodesByArchiveId.size > 10) episodesByArchiveId.clear()
                 episodesByArchiveId[archiveId] = parsed
                 episodesByArchiveId[cleanId] = parsed
             }
@@ -1285,11 +1139,11 @@ object SupabaseRepository {
     fun trimMemoryCaches() {
         episodesByArchiveId.clear()
         descriptionByArchiveId.clear()
-        if (authorMoviesByAuthorId.size > 3) {
+        if (authorMoviesByAuthorId.size > 2) {
             authorMoviesByAuthorId.clear()
             authorMovieByStreamUrl.clear()
         }
-        if (franchiseMoviesByFranchiseId.size > 3) {
+        if (franchiseMoviesByFranchiseId.size > 2) {
             franchiseMoviesByFranchiseId.clear()
             franchiseMovieByStreamUrl.clear()
         }
@@ -1306,50 +1160,6 @@ object SupabaseRepository {
             }
         } catch (_: Exception) {
         }
-    }
-
-    private fun updateCatalogMemory(items: List<SupabaseCatalogItem>) {
-        val validItems = items.filter { it.isValid && !isFalsePositiveCatalogItem(it) }
-        catalogItems = validItems
-
-        val nextByArchive = HashMap<String, SupabaseCatalogItem>(validItems.size)
-        val nextByStream = HashMap<String, SupabaseCatalogItem>(validItems.size)
-        val nextPosterById = HashMap<String, String>(validItems.size)
-
-        for (item in validItems) {
-            nextByArchive[item.archiveId] = item
-            val baseId = item.archiveId.substringBefore(",tmdb-").trim()
-            if (baseId.isNotEmpty() && !nextByArchive.containsKey(baseId)) {
-                nextByArchive[baseId] = item
-            }
-
-            if (item.streamUrl.isNotBlank()) {
-                nextByStream[item.streamUrl] = item
-            }
-            for (ep in item.episodes) {
-                if (ep.url.isNotBlank()) nextByStream[ep.url] = item
-                if (ep.fallbackUrl.isNotBlank()) nextByStream[ep.fallbackUrl] = item
-            }
-            if (item.posterUrl.isNotBlank()) {
-                nextPosterById[item.archiveId] = item.posterUrl
-                if (baseId.isNotEmpty() && !nextPosterById.containsKey(baseId)) {
-                    nextPosterById[baseId] = item.posterUrl
-                }
-                val lowerTitle = item.title.lowercase().trim()
-                posterByTitle[lowerTitle] = item.posterUrl
-                val strippedTitle = lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()
-                if (strippedTitle.isNotEmpty()) {
-                    posterByTitle[strippedTitle] = item.posterUrl
-                }
-            }
-        }
-
-        itemByArchiveId.clear()
-        itemByArchiveId.putAll(nextByArchive)
-        itemByStreamUrl.clear()
-        itemByStreamUrl.putAll(nextByStream)
-        posterByArchiveId.clear()
-        posterByArchiveId.putAll(nextPosterById)
     }
 
     private fun isFalsePositiveCatalogItem(item: SupabaseCatalogItem): Boolean {
@@ -1375,42 +1185,21 @@ object SupabaseRepository {
         return false
     }
 
-    fun getCatalogItems(): List<SupabaseCatalogItem> = catalogItems
+    fun getCatalogItemsByTmdb(mediaType: String, tmdbId: Int): List<SupabaseCatalogItem> {
+        return sqliteStore?.getByTmdbId(mediaType, tmdbId).orEmpty()
+    }
 
     fun hideEmptySeriesFromMemory(archiveId: String) {
-        val cleanId = archiveId.substringBefore(",tmdb-").trim()
-        catalogItems = catalogItems.filterNot {
-            it.mediaType == "series" && (it.archiveId == archiveId || it.archiveId.substringBefore(",tmdb-").trim() == cleanId)
-        }
-        itemByArchiveId.remove(archiveId)
-        itemByArchiveId.remove(cleanId)
+        sqliteStore?.deleteByArchiveId(archiveId)
+        catalogVersionCounter++
     }
+
     fun getAuthors(): List<SupabaseAuthor> = authors
     fun getFranchises(): List<SupabaseFranchise> = franchises
 
-    fun getAuthorWithMovies(authorName: String): Pair<SupabaseAuthor?, List<SupabaseAuthorMovie>> {
-        val author = authors.find { it.name.equals(authorName, ignoreCase = true) }
-        val movies = if (author != null) {
-            authorMoviesByAuthorId[author.id].orEmpty().sortedByDescending { it.releaseYear }
-        } else {
-            emptyList()
-        }
-        return author to movies
-    }
-
-    fun getFranchiseWithMovies(franchiseName: String): Pair<SupabaseFranchise?, List<SupabaseFranchiseMovie>> {
-        val franchise = franchises.find { it.name.equals(franchiseName, ignoreCase = true) }
-        val movies = if (franchise != null) {
-            franchiseMoviesByFranchiseId[franchise.id].orEmpty().sortedBy { it.chronologicalOrder }
-        } else {
-            emptyList()
-        }
-        return franchise to movies
-    }
-
     fun getCatalogItem(archiveId: String): SupabaseCatalogItem? {
         val cleanId = archiveId.substringBefore(",tmdb-").trim()
-        val base = itemByArchiveId[archiveId] ?: itemByArchiveId[cleanId] ?: return null
+        val base = sqliteStore?.getByArchiveId(archiveId) ?: return null
         val cachedEps = episodesByArchiveId[base.archiveId] ?: episodesByArchiveId[cleanId]
         val cachedDesc = descriptionByArchiveId[base.archiveId] ?: descriptionByArchiveId[cleanId]
         return base.copy(
@@ -1420,7 +1209,7 @@ object SupabaseRepository {
     }
 
     fun findCatalogItemByStreamUrl(streamUrl: String): SupabaseCatalogItem? {
-        val base = itemByStreamUrl[streamUrl] ?: return null
+        val base = sqliteStore?.getByStreamUrl(streamUrl) ?: return null
         val cachedEps = episodesByArchiveId[base.archiveId]
         val cachedDesc = descriptionByArchiveId[base.archiveId]
         return base.copy(
@@ -1436,7 +1225,7 @@ object SupabaseRepository {
         authorMovieByStreamUrl[streamUrl]?.let {
             return it.posterUrl to it.descriptionHr
         }
-        itemByStreamUrl[streamUrl]?.let {
+        sqliteStore?.getByStreamUrl(streamUrl)?.let {
             val desc = descriptionByArchiveId[it.archiveId] ?: it.descriptionHr
             return it.posterUrl to desc
         }
@@ -1444,17 +1233,7 @@ object SupabaseRepository {
     }
 
     fun getCachedPoster(archiveId: String, title: String): String? {
-        posterByArchiveId[archiveId]?.takeIf { it.isNotBlank() }?.let { return it }
-
-        val cleanId = archiveId.substringBefore(",tmdb-").trim()
-        posterByArchiveId[cleanId]?.takeIf { it.isNotBlank() }?.let { return it }
-
-        val lowerTitle = title.lowercase().trim()
-        posterByTitle[lowerTitle]?.takeIf { it.isNotBlank() }?.let { return it }
-
-        val cleanTitle = lowerTitle.replace(Regex("\\(\\d{4}\\)"), "").trim()
-        posterByTitle[cleanTitle]?.takeIf { it.isNotBlank() }?.let { return it }
-
+        sqliteStore?.getByArchiveId(archiveId)?.posterUrl?.takeIf { it.isNotBlank() }?.let { return it }
         return null
     }
 

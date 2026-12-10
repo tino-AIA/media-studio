@@ -122,11 +122,11 @@ class MainActivity : ComponentActivity() {
         if (!imageLoaderInitialized) {
             val imageLoader = ImageLoader.Builder(applicationContext)
                 .bitmapConfig(Bitmap.Config.RGB_565)
-                .allowHardware(true)
+                .allowHardware(false)
                 .crossfade(false)
                 .memoryCache {
                     MemoryCache.Builder(applicationContext)
-                        .maxSizePercent(0.10)
+                        .maxSizePercent(0.08)
                         .build()
                 }
                 .diskCache {

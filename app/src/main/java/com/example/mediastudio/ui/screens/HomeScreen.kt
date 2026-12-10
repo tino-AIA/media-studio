@@ -690,7 +690,7 @@ fun HomeScreen(
                                 viewModel.savedHomeScrollIndex = favGridState.firstVisibleItemIndex
                                 viewModel.savedHomeScrollOffset = favGridState.firstVisibleItemScrollOffset
                                 try {
-                                    Coil.imageLoader(context).memoryCache?.clear()
+                                    // memoryCache managed safely by Coil LRU
                                 } catch (_: Exception) {
                                 }
                             }
@@ -753,7 +753,7 @@ fun HomeScreen(
                             viewModel.savedHomeScrollIndex = homeListState.firstVisibleItemIndex
                             viewModel.savedHomeScrollOffset = homeListState.firstVisibleItemScrollOffset
                             try {
-                                Coil.imageLoader(context).memoryCache?.clear()
+                                // memoryCache managed safely by Coil LRU
                             } catch (_: Exception) {
                             }
                         }
@@ -800,7 +800,7 @@ fun HomeScreen(
                                                 .size(640, 360)
                                                 .scale(Scale.FILL)
                                                 .bitmapConfig(Bitmap.Config.RGB_565)
-                                                .allowHardware(true)
+                                                .allowHardware(false)
                                                 .build()
                                         }
                                         Image(
@@ -970,7 +970,7 @@ fun HomeScreen(
                                                         .size(180, 260)
                                                         .scale(Scale.FILL)
                                                         .bitmapConfig(Bitmap.Config.RGB_565)
-                                                        .allowHardware(true)
+                                                        .allowHardware(false)
                                                         .build()
                                                 }
                                                 Image(
@@ -1561,7 +1561,7 @@ fun NetflixTop10Card(
                         .size(140, 210)
                         .scale(Scale.FILL)
                         .bitmapConfig(Bitmap.Config.RGB_565)
-                        .allowHardware(true)
+                        .allowHardware(false)
                         .build()
                 }
                 val painter = rememberAsyncImagePainter(model = imageRequest)
@@ -1583,7 +1583,7 @@ fun NetflixTop10Card(
                                 .size(140, 210)
                                 .scale(Scale.FILL)
                                 .bitmapConfig(Bitmap.Config.RGB_565)
-                                .allowHardware(true)
+                                .allowHardware(false)
                                 .build()
                         }
                         Image(
@@ -1781,7 +1781,7 @@ fun MovieCard(
                         .size(140, 210)
                         .scale(Scale.FILL)
                         .bitmapConfig(Bitmap.Config.RGB_565)
-                        .allowHardware(true)
+                        .allowHardware(false)
                         .build()
                 }
                 val painter = rememberAsyncImagePainter(model = imageRequest)
@@ -1811,7 +1811,7 @@ fun MovieCard(
                                     .size(140, 210)
                                     .scale(Scale.FILL)
                                     .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .allowHardware(true)
+                                    .allowHardware(false)
                                     .build()
                             }
                             Image(

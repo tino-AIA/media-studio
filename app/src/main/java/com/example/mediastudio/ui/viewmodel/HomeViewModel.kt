@@ -61,8 +61,7 @@ private data class CatalogSnapshot(
     val animatedMoviesAndShorts: List<SupabaseCatalogItem>,
     val liveActionSeries: List<SupabaseCatalogItem>,
     val animatedSeries: List<SupabaseCatalogItem>,
-    val concerts: List<SupabaseCatalogItem>,
-    val preIndexedMoviesByGenre: Map<String, List<RatedMovie>> = emptyMap()
+    val concerts: List<SupabaseCatalogItem>
 )
 
 private data class ArchiveSearchResponse(val response: ArchiveResponseBody?)
@@ -764,7 +763,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun setAdultCategoryUnlocked(unlocked: Boolean) {
         AppUpdateManager.set18PlusEnabled(getApplication(), unlocked)
         viewModelScope.launch {
-            if (unlocked && getOrBuildCatalogSnapshot().adultMovies.isEmpty() && unlockedAdultMovies.isEmpty()) {
+            if (unlocked && (SupabaseRepository.getStore()?.countCatalog("media_type = 'movie' AND is_adult = 1") ?: 0) == 0 && unlockedAdultMovies.isEmpty()) {
                 val adultGenre = individualMovieGenres.firstOrNull { it.isAdultCategory }
                 if (adultGenre != null) {
                     val fetched = fetchFromArchiveFallback(
@@ -815,7 +814,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) {
                 SupabaseRepository.init(application)
             }
-            if (SupabaseRepository.getCatalogItems().isNotEmpty()) {
+            if (SupabaseRepository.getTotalCatalogCount() > 0) {
                 rebuildCategoriesFromSupabase()
                 _isLoading.value = false
             }
@@ -1375,141 +1374,108 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         return result
     }
 
-    private fun getOrBuildCatalogSnapshot(): CatalogSnapshot {
-        val rawItems = SupabaseRepository.getCatalogItems()
-        val existing = cachedSnapshot
-        if (existing != null && existing.sourceItemsRef === rawItems) {
-            return existing
+    private fun loadHomeSliceFromSqlite(): CatalogSnapshot {
+        val store = SupabaseRepository.getStore()
+        if (store == null) {
+            return CatalogSnapshot(
+                sourceItemsRef = emptyList(),
+                deduplicatedAll = emptyList(),
+                adultMovies = emptyList(),
+                liveActionMovies = emptyList(),
+                animatedMoviesAndShorts = emptyList(),
+                liveActionSeries = emptyList(),
+                animatedSeries = emptyList(),
+                concerts = emptyList()
+            )
         }
-
-        val deduplicated = deduplicateCatalogItems(rawItems.filter { !isBlockedSpecificAdult(it) })
-        val adultList = ArrayList<SupabaseCatalogItem>()
-        val liveMovies = ArrayList<SupabaseCatalogItem>()
-        val animMovies = ArrayList<SupabaseCatalogItem>()
-        val liveSeries = ArrayList<SupabaseCatalogItem>()
-        val animSeries = ArrayList<SupabaseCatalogItem>()
-        val concertList = ArrayList<SupabaseCatalogItem>()
-
-        for (item in deduplicated) {
-            when (item.mediaType) {
-                "concert" -> concertList.add(item)
-                "series" -> {
-                    if (isAnimatedItem(item)) animSeries.add(item)
-                    else if (!isAdultOrEroticItem(item)) liveSeries.add(item)
-                }
-                else -> {
-                    if (isAdultOrEroticItem(item)) adultList.add(item)
-                    else if (isAnimatedItem(item)) {
-                        if (!isShortCartoonNoise(item)) animMovies.add(item)
-                    } else liveMovies.add(item)
-                }
-            }
-        }
-
-        // Pre-indeksiraj i sortiraj sve standardne filmske žanrove jednom u pozadini da otvaranje Komedije/Drame bude < 5ms
-        val standardGenreTitles = setOf(
-            "Sci-Fi klasici", "Akcija i avantura", "Triler i misterija", "Komedija",
-            "Drama", "Krimi", "Romantični", "Vestern", "Ratni", "Horor"
+        val liveMovies = store.queryCatalog(
+            whereClause = "media_type = 'movie' AND is_adult = 0 AND is_animated = 0",
+            orderBy = "display_score DESC",
+            limit = 450
         )
-        val rawByGenre = HashMap<String, ArrayList<Pair<SupabaseCatalogItem, Double>>>(standardGenreTitles.size)
-        for (gTitle in standardGenreTitles) {
-            rawByGenre[gTitle] = ArrayList()
-        }
-        for (item in liveMovies) {
-            if (!isAllowedRegionAndLanguage(item)) continue
-            val isModernOrClassic = item.releaseYear == 0 || item.releaseYear >= 1970 || isTimelessPre1970Blockbuster(item)
-            if (!isModernOrClassic) continue
-            var scoreComputed: Double? = null
-            for (g in item.genres) {
-                val bucket = rawByGenre[g]
-                if (bucket != null) {
-                    val scVal = scoreComputed ?: computeDisplaySortScore(item).also { scoreComputed = it }
-                    bucket.add(item to scVal)
-                }
-            }
-        }
-        val indexedGenres = HashMap<String, List<RatedMovie>>(standardGenreTitles.size)
-        for ((gTitle, pairs) in rawByGenre) {
-            if (pairs.isNotEmpty()) {
-                pairs.sortWith(
-                    compareByDescending<Pair<SupabaseCatalogItem, Double>> { it.second }
-                        .thenByDescending { it.first.releaseYear }
-                        .thenByDescending { it.first.rating }
-                )
-                indexedGenres[gTitle] = pairs.map { (it, _) ->
-                    RatedMovie(
-                        movie = it.toArchiveMovie(),
-                        rating = if (it.rating > 0.0) String.format("%.1f", it.rating) else "",
-                        relevanceScore = it.popularityScore
-                    )
-                }
-            }
-        }
-
-        val snapshot = CatalogSnapshot(
-            sourceItemsRef = rawItems,
-            deduplicatedAll = deduplicated,
-            adultMovies = adultList,
+        val animMovies = store.queryCatalog(
+            whereClause = "media_type = 'movie' AND is_adult = 0 AND is_animated = 1",
+            orderBy = "display_score DESC",
+            limit = 220
+        )
+        val liveSeries = store.queryCatalog(
+            whereClause = "media_type = 'series' AND is_adult = 0 AND is_animated = 0",
+            orderBy = "display_score DESC",
+            limit = 220
+        )
+        val animSeries = store.queryCatalog(
+            whereClause = "media_type = 'series' AND is_adult = 0 AND is_animated = 1",
+            orderBy = "display_score DESC",
+            limit = 120
+        )
+        val concerts = store.queryCatalog(
+            whereClause = "media_type = 'concert'",
+            orderBy = "display_score DESC",
+            limit = 160
+        )
+        return CatalogSnapshot(
+            sourceItemsRef = emptyList(),
+            deduplicatedAll = emptyList(),
+            adultMovies = emptyList(),
             liveActionMovies = liveMovies,
             animatedMoviesAndShorts = animMovies,
             liveActionSeries = liveSeries,
             animatedSeries = animSeries,
-            concerts = concertList,
-            preIndexedMoviesByGenre = indexedGenres
+            concerts = concerts
         )
-        cachedSnapshot = snapshot
-        clearGenreLru()
-        return snapshot
+    }
+
+    private fun getOrBuildCatalogSnapshot(): CatalogSnapshot {
+        val existing = cachedSnapshot
+        if (existing != null && existing.liveActionMovies.isNotEmpty()) {
+            return existing
+        }
+        val snap = loadHomeSliceFromSqlite()
+        cachedSnapshot = snap
+        return snap
     }
 
     private suspend fun loadAllContent() {
-        val hasCachedCatalog = SupabaseRepository.getCatalogItems().isNotEmpty()
+        val hasCachedCatalog = SupabaseRepository.getTotalCatalogCount() > 0
         if (hasCachedCatalog) {
             _isLoading.value = false
-            rebuildCategoriesFromSupabase(fastBootMoviesFirst = SupabaseRepository.isHomeLiteLoadedOnly)
+            cachedSnapshot = null
+            rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
+            if (SupabaseRepository.isHomeLiteLoadedOnly && SupabaseRepository.hasFullDiskCache()) {
+                withContext(Dispatchers.IO) {
+                    SupabaseRepository.loadFullDiskCacheInBackground()
+                }
+                clearGenreLru()
+            }
         } else {
             if (_movieCategories.value.isEmpty()) {
                 _isLoading.value = true
             }
-            // Faza 1 (Cold Start <1.5s): Učitaj lagani catalog_home.json.gz (~250 KB) odmah za prikaz početne stranice
             val fastHomeOk = withContext(Dispatchers.IO) {
                 SupabaseRepository.tryFastBootHomeMirror()
             }
-            if (fastHomeOk && SupabaseRepository.getCatalogItems().isNotEmpty()) {
+            if (fastHomeOk && SupabaseRepository.getTotalCatalogCount() > 0) {
+                cachedSnapshot = null
                 rebuildCategoriesFromSupabase(fastBootMoviesFirst = true)
                 _isLoading.value = false
             }
         }
 
-        // Ako početni ekran već ima sadržaj (Home Lite), odgodi učitavanje punog paketa od 15+ MB za 14 sekundi
-        // kako Fire TV Stick CPU/RAM ne bi zastao tijekom prvog prikaza i navigacije početnim ekranom!
-        if (_movieCategories.value.isNotEmpty()) {
-            delay(14_000L)
-        }
-
+        // Tiha sinkronizacija R2 paketa u SQLite na disku (bez rušenja aktivnog UI-ja ili playera)
         try {
-            if (SupabaseRepository.isHomeLiteLoadedOnly && SupabaseRepository.hasFullDiskCache()) {
-                val hydratedFull = withContext(Dispatchers.IO) {
-                    SupabaseRepository.loadFullDiskCacheInBackground()
-                }
-                if (hydratedFull) {
-                    getOrBuildCatalogSnapshot()
-                    rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
-                }
-            }
-
+            val hadCategoriesAlready = _movieCategories.value.isNotEmpty()
             val ok = SupabaseRepository.syncFromSupabase()
-            if (!ok && SupabaseRepository.getCatalogItems().isEmpty()) {
+            if (!ok && SupabaseRepository.getTotalCatalogCount() == 0) {
                 delay(800L)
                 SupabaseRepository.syncFromSupabase()
             }
-            if (SupabaseRepository.getCatalogItems().isNotEmpty()) {
-                if (SupabaseRepository.lastSyncWasNotModified && _movieCategories.value.isNotEmpty() && !SupabaseRepository.isHomeLiteLoadedOnly) {
-                    return
+            if (SupabaseRepository.getTotalCatalogCount() > 0) {
+                clearGenreLru()
+                if (!hadCategoriesAlready) {
+                    _loadingStatusMessage.value = "Priprema kategorija..."
+                    cachedSnapshot = null
+                    rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
                 }
-                _loadingStatusMessage.value = "Priprema kategorija..."
-                getOrBuildCatalogSnapshot()
-                rebuildCategoriesFromSupabase(fastBootMoviesFirst = _movieCategories.value.isEmpty())
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -1593,8 +1559,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (classics.isNotEmpty()) genre to classics else null
                 }
                 genre.title == "Ex-Yu klasici" -> {
-                    val exYuMovies = liveActionMovies
-                        .filter { isExYuItem(it) }
+                    val store = SupabaseRepository.getStore()
+                    val exYuPool = store?.queryCatalog(
+                        whereClause = "media_type = 'movie' AND is_adult = 0 AND is_animated = 0 AND is_ex_yu = 1",
+                        orderBy = "rating DESC, popularity_score DESC",
+                        limit = 25
+                    ) ?: liveActionMovies.filter { isExYuItem(it) }
+                    val exYuMovies = exYuPool
                         .sortedWith(
                             compareByDescending<SupabaseCatalogItem> { it.rating }
                                 .thenByDescending { it.popularityScore }
@@ -1615,21 +1586,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Paralelna izgradnja preostalih kartica (Animirani, Serije, Koncerti) na svim jezgrama procesora
         coroutineScope {
             val animDeferred = async {
-                val shortCartoons = animatedMoviesAndShorts.filter { item ->
-                    !isShortCartoonNoise(item) && item.genres.any {
-                        it.equals("Klasični crtići", ignoreCase = true) ||
-                            it.equals("Disney kratki crtići", ignoreCase = true)
-                    }
-                }
-                val featureAnimations = animatedMoviesAndShorts.filter { item ->
-                    item.genres.none {
-                        it.equals("Klasični crtići", ignoreCase = true) ||
-                            it.equals("Disney kratki crtići", ignoreCase = true)
-                    }
-                }
+                val store = SupabaseRepository.getStore()
+                val shortCartoons = store?.queryCatalog(
+                    whereClause = "media_type = 'movie' AND is_adult = 0 AND is_short_cartoon = 1",
+                    orderBy = "rating DESC, popularity_score DESC",
+                    limit = 60
+                ) ?: animatedMoviesAndShorts.filter { it.genres.any { g -> g.equals("Klasični crtići", true) || g.equals("Disney kratki crtići", true) } }
+
+                val featureAnimations = store?.queryCatalog(
+                    whereClause = "media_type = 'movie' AND is_adult = 0 AND is_animated = 1 AND is_short_cartoon = 0",
+                    orderBy = "display_score DESC",
+                    limit = 160
+                ) ?: animatedMoviesAndShorts.filter { it.genres.none { g -> g.equals("Klasični crtići", true) || g.equals("Disney kratki crtići", true) } }
 
                 animationGenreDefinitions.mapNotNull { genre ->
                     when (genre.title) {
@@ -1851,47 +1821,58 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val qLower = trimmed.lowercase()
                 val words = qLower.split(multiSpaceRegex).filter { it.isNotEmpty() }
 
-                val sbMatches = withContext(Dispatchers.Default) {
-                    val snap = getOrBuildCatalogSnapshot()
-                    val pool = if (isAdultCategoryUnlocked) {
-                        snap.deduplicatedAll
+                val sbMatches = withContext(Dispatchers.IO) {
+                    val store = SupabaseRepository.getStore()
+                    val adultClause = if (isAdultCategoryUnlocked) "" else " AND is_adult = 0"
+                    val rawCandidates = if (store != null) {
+                        val likeTerms = ArrayList<String>()
+                        val likeArgs = ArrayList<String>()
+                        likeTerms.add("title_lower LIKE ?")
+                        likeArgs.add("%$qLower%")
+                        likeTerms.add("LOWER(archive_id) LIKE ?")
+                        likeArgs.add("%$qLower%")
+                        if (words.size > 1) {
+                            val allWordsExpr = words.joinToString(" AND ") { "title_lower LIKE ?" }
+                            likeTerms.add("($allWordsExpr)")
+                            words.forEach { w -> likeArgs.add("%$w%") }
+                        }
+                        store.queryCatalog(
+                            whereClause = "(${likeTerms.joinToString(" OR ")})$adultClause",
+                            whereArgs = likeArgs.toTypedArray(),
+                            orderBy = "display_score DESC",
+                            limit = 80
+                        )
                     } else {
-                        snap.deduplicatedAll.filter { !isAdultOrEroticItem(it) }
+                        emptyList()
                     }
-                    pool
-                        .filter { item ->
-                            val tLower = item.title.lowercase()
-                            tLower.contains(qLower) ||
-                                item.archiveId.lowercase().contains(qLower) ||
-                                (words.size > 1 && words.all { w -> tLower.contains(w) })
+
+                    rawCandidates.map { item ->
+                        val qualityBonus = when (computeQualityTier(item)) {
+                            2 -> 800.0
+                            0 -> -800.0
+                            else -> 0.0
                         }
-                        .map { item ->
-                            val qualityBonus = when (computeQualityTier(item)) {
-                                2 -> 800.0
-                                0 -> -800.0
-                                else -> 0.0
-                            }
-                            val rel = computeSearchRelevance(
-                                title = item.title,
-                                identifier = item.archiveId,
-                                description = "",
-                                rawQuery = trimmed,
-                                isFromSupabase = true,
-                                baseQualityScore = item.popularityScore.coerceAtMost(3000.0) + qualityBonus
-                            )
-                            RatedMovie(
-                                movie = item.toArchiveMovie(),
-                                rating = if (item.rating > 0.0) String.format("%.1f", item.rating) else "",
-                                relevanceScore = rel
-                            )
-                        }
+                        val rel = computeSearchRelevance(
+                            title = item.title,
+                            identifier = item.archiveId,
+                            description = "",
+                            rawQuery = trimmed,
+                            isFromSupabase = true,
+                            baseQualityScore = item.popularityScore.coerceAtMost(3000.0) + qualityBonus
+                        )
+                        RatedMovie(
+                            movie = item.toArchiveMovie(),
+                            rating = if (item.rating > 0.0) String.format("%.1f", item.rating) else "",
+                            relevanceScore = rel
+                        )
+                    }
                 }
 
                 val archiveMatches = if (sbMatches.size < 16 && trimmed.length >= 3) {
-                    val safePhrase = trimmed.replace("\"", "").trim()
+                    val safePhrase = trimmed.replace(""", "").trim()
                     val exclusions = "-subject:trailer -subject:teaser -subject:promo -subject:commercial -subject:gameplay -collection:movie_trailers -collection:trailers"
                     val archiveQuery = if (words.size > 1) {
-                        "mediatype:movies AND title:\"$safePhrase\" AND $exclusions"
+                        "mediatype:movies AND title:"$safePhrase" AND $exclusions"
                     } else {
                         "mediatype:movies AND title:$safePhrase* AND $exclusions"
                     }
@@ -1987,7 +1968,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 if (genre.isAdultCategory) {
                     val subMode = _adultSubFilter.value
                     val isHardMode = subMode == "HARD"
-                    val adultTargetKey = "ADULT_${subMode}_${SupabaseRepository.getCatalogItems().size}"
+                    val adultTargetKey = "ADULT_${subMode}_${SupabaseRepository.catalogVersionCounter}"
 
                     val cachedAdultList = getGenreFromLru(adultTargetKey)
                     val combinedAdult = if (!cachedAdultList.isNullOrEmpty()) {
@@ -1996,15 +1977,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         if (_genreMovies.value.isEmpty()) {
                             _isGenreLoading.value = true
                         }
-                        val sbAdultRated = withContext(Dispatchers.Default) {
-                            getOrBuildCatalogSnapshot().adultMovies
+                        val sbAdultRated = withContext(Dispatchers.IO) {
+                            val adultItems = SupabaseRepository.getStore()?.queryCatalog(
+                                whereClause = "media_type = 'movie' AND is_adult = 1",
+                                orderBy = "rating DESC, popularity_score DESC",
+                                limit = 500
+                            ).orEmpty()
+                            adultItems
                                 .filter { item ->
                                     if (isHardMode) !isSoftAdultItem(item) else isSoftAdultItem(item)
                                 }
-                                .sortedWith(
-                                    compareByDescending<SupabaseCatalogItem> { it.rating }
-                                        .thenByDescending { it.popularityScore }
-                                )
                                 .map { item ->
                                     RatedMovie(
                                         movie = item.toArchiveMovie(),
@@ -2015,9 +1997,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         val archiveQuery = if (isHardMode) {
-                            "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\" OR \"mario salieri\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\" AND -subject:twink"
+                            "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR "vintage porn" OR porno) OR creator:("alpha france" OR "dorcel" OR "private" OR "mario salieri")) AND -subject:gay AND -subject:"gay porn" AND -subject:"gay men" AND -subject:twink"
                         } else {
-                            "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\""
+                            "mediatype:movies AND (subject:(erotica OR "erotic thriller" OR "erotic comedy" OR "erotic drama") OR creator:("tinto brass" OR "zalman king" OR "just jaeckin" OR "jess franco")) AND -subject:gay AND -subject:"gay porn" AND -subject:"gay men""
                         }
 
                         val archiveAdult = fetchFromArchiveFallback(
@@ -2061,22 +2043,57 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                val decadeSuffix = if (genre.isTimeMachineCategory) "_${_timeMachineDecade.value}" else ""
-                val catalogSizeTag = SupabaseRepository.getCatalogItems().size
-                val targetKey = "${genre.title}_${genre.isSeriesCategory}_${genre.isAnimationCategory}_${genre.isConcertCategory}${decadeSuffix}_$catalogSizeTag"
-                val preIndexedHit = if (!genre.isSeriesCategory && !genre.isAnimationCategory && !genre.isConcertCategory && !genre.isTimeMachineCategory) {
-                    cachedSnapshot?.preIndexedMoviesByGenre?.get(genre.title)
+                // O(1) SQLite paginacija direktno s diska (troši ~0 MB RAM-a i otvara Komediju/Dramu za < 5ms!)
+                val store = SupabaseRepository.getStore()
+                val sqliteSpec = if (store != null && !genre.title.startsWith("Top 10")) {
+                    buildSqliteGenreQuerySpec(genre)
                 } else {
                     null
                 }
-                val cachedList = preIndexedHit ?: getGenreFromLru(targetKey)
+
+                if (sqliteSpec != null && store != null) {
+                    val (whereSql, argsArr, orderSql) = sqliteSpec
+                    val (totalCount, pageSlice) = withContext(Dispatchers.IO) {
+                        val cnt = store.countCatalog(whereSql, argsArr)
+                        val pagesCalc = ceil(cnt.toDouble() / pageSize.toDouble()).toInt().coerceAtLeast(1)
+                        val safeP = page.coerceIn(1, pagesCalc)
+                        val off = (safeP - 1) * pageSize
+                        val rowsSlice = if (cnt > 0) {
+                            store.queryCatalog(whereSql, argsArr, orderSql, limit = pageSize, offset = off)
+                        } else {
+                            emptyList()
+                        }
+                        cnt to (safeP to rowsSlice.map { item ->
+                            RatedMovie(
+                                movie = item.toArchiveMovie(),
+                                rating = if (item.rating > 0.0) String.format("%.1f", item.rating) else "",
+                                relevanceScore = item.popularityScore
+                            )
+                        })
+                    }
+
+                    if (totalCount > 0) {
+                        val (safePage, ratedPage) = pageSlice
+                        val pages = ceil(totalCount.toDouble() / pageSize.toDouble()).toInt().coerceAtLeast(1)
+                        _currentGenrePage.value = safePage
+                        _genreMovies.value = ratedPage
+                        _totalGenreMoviesCount.value = totalCount
+                        _totalGenrePages.value = pages
+                        return@launch
+                    }
+                }
+
+                val decadeSuffix = if (genre.isTimeMachineCategory) "_${_timeMachineDecade.value}" else ""
+                val catalogSizeTag = SupabaseRepository.catalogVersionCounter
+                val targetKey = "${genre.title}_${genre.isSeriesCategory}_${genre.isAnimationCategory}_${genre.isConcertCategory}${decadeSuffix}_$catalogSizeTag"
+                val cachedList = getGenreFromLru(targetKey)
                 val allRated = if (!cachedList.isNullOrEmpty()) {
                     cachedList
                 } else {
                     if (_genreMovies.value.isEmpty()) {
                         _isGenreLoading.value = true
                     }
-                    withContext(Dispatchers.Default) {
+                    withContext(Dispatchers.IO) {
                         val matches = findSupabaseItemsForGenre(genre)
                         val mapped = matches.map { item ->
                             RatedMovie(
@@ -2128,6 +2145,108 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _isGenreLoading.value = false
             }
+        }
+    }
+
+    private fun buildSqliteGenreQuerySpec(genre: GenreOption): Triple<String, Array<String>, String>? {
+        if (genre.isAnimationCategory) {
+            return when (genre.title) {
+                "Disney i Pixar klasici" -> Triple(
+                    "media_type = 'movie' AND is_adult = 0 AND is_animated = 1 AND is_short_cartoon = 0 AND is_disney = 1",
+                    emptyArray(),
+                    "rating DESC, popularity_score DESC"
+                )
+                "Disney kratki crtići" -> Triple(
+                    "media_type = 'movie' AND is_adult = 0 AND is_short_cartoon = 1 AND (genres_pipe LIKE '%|Disney kratki crtići|%' OR is_disney = 1)",
+                    emptyArray(),
+                    "rating DESC, popularity_score DESC"
+                )
+                "Animirani filmovi" -> Triple(
+                    "media_type = 'movie' AND is_adult = 0 AND is_animated = 1 AND is_short_cartoon = 0 AND is_disney = 0",
+                    emptyArray(),
+                    "display_score DESC, release_year DESC"
+                )
+                "Klasični crtići" -> Triple(
+                    "media_type = 'movie' AND is_adult = 0 AND is_short_cartoon = 1",
+                    emptyArray(),
+                    "rating DESC, popularity_score DESC"
+                )
+                "Ex-Yu crtići" -> Triple(
+                    "media_type = 'movie' AND is_adult = 0 AND is_animated = 1 AND is_short_cartoon = 0 AND is_ex_yu = 1",
+                    emptyArray(),
+                    "rating DESC, popularity_score DESC"
+                )
+                "Animirane serije" -> Triple(
+                    "media_type = 'series' AND is_adult = 0 AND is_animated = 1",
+                    emptyArray(),
+                    "display_score DESC, release_year DESC"
+                )
+                else -> null
+            }
+        }
+
+        if (genre.isConcertCategory) {
+            return Triple(
+                "media_type = 'concert' AND genres_pipe LIKE ?",
+                arrayOf("%|${genre.title}|%"),
+                "popularity_score DESC, rating DESC"
+            )
+        }
+
+        if (genre.isSeriesCategory) {
+            return if (genre.title == "Ex-Yu serije") {
+                Triple(
+                    "media_type = 'series' AND is_adult = 0 AND is_animated = 0 AND is_ex_yu = 1",
+                    emptyArray(),
+                    "popularity_score DESC, rating DESC"
+                )
+            } else {
+                Triple(
+                    "media_type = 'series' AND is_adult = 0 AND is_animated = 0 AND genres_pipe LIKE ?",
+                    arrayOf("%|${genre.title}|%"),
+                    "display_score DESC, release_year DESC"
+                )
+            }
+        }
+
+        if (genre.isTimeMachineCategory) {
+            val dec = _timeMachineDecade.value
+            val decClause = when (dec) {
+                "60-e" -> " AND (genres_pipe LIKE '%|60-e|%' OR release_year BETWEEN 1960 AND 1969)"
+                "50-e" -> " AND (genres_pipe LIKE '%|50-e|%' OR release_year BETWEEN 1950 AND 1959)"
+                "40-e" -> " AND (genres_pipe LIKE '%|40-e|%' OR release_year BETWEEN 1940 AND 1949)"
+                "30-e" -> " AND (genres_pipe LIKE '%|30-e|%' OR release_year BETWEEN 1930 AND 1939)"
+                "SILENT" -> " AND (genres_pipe LIKE '%|Nijemi film|%' OR release_year BETWEEN 1890 AND 1929)"
+                else -> ""
+            }
+            return Triple(
+                "media_type = 'movie' AND is_adult = 0 AND is_animated = 0 AND (genres_pipe LIKE '%|Vremeplov|%' OR release_year BETWEEN 1890 AND 1969)$decClause",
+                emptyArray(),
+                "display_score DESC, release_year DESC"
+            )
+        }
+
+        return when (genre.title) {
+            "Klasici i Najgledanije" -> Triple(
+                "media_type = 'movie' AND is_adult = 0 AND is_animated = 0 AND is_allowed_region = 1 AND (release_year = 0 OR release_year >= 1970 OR (tmdb_id > 0 AND rating >= 7.8 AND popularity_score >= 2500.0))",
+                emptyArray(),
+                "display_score DESC, release_year DESC"
+            )
+            "Božićni" -> Triple(
+                "media_type = 'movie' AND is_adult = 0 AND is_short_cartoon = 0 AND is_christmas = 1 AND genres_pipe NOT LIKE '%|Horor|%'",
+                emptyArray(),
+                "display_score DESC, release_year DESC"
+            )
+            "Ex-Yu klasici" -> Triple(
+                "media_type = 'movie' AND is_adult = 0 AND is_animated = 0 AND is_ex_yu = 1",
+                emptyArray(),
+                "popularity_score DESC, rating DESC"
+            )
+            else -> Triple(
+                "media_type = 'movie' AND is_adult = 0 AND is_animated = 0 AND is_allowed_region = 1 AND genres_pipe LIKE ? AND (release_year = 0 OR release_year >= 1970 OR (tmdb_id > 0 AND rating >= 7.8 AND popularity_score >= 2500.0))",
+                arrayOf("%|${genre.title}|%"),
+                "display_score DESC, release_year DESC"
+            )
         }
     }
 

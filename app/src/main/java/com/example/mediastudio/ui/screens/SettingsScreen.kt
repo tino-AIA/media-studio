@@ -161,7 +161,7 @@ fun SettingsScreen(
             // Kartica s verzijom aplikacije i statusom kataloga
             val versionName = remember { AppUpdateManager.getCurrentVersionName() }
             val versionCode = remember { AppUpdateManager.getCurrentVersionCode() }
-            val catalogCount = remember { SupabaseRepository.getCatalogItems().size }
+            val catalogCount = remember { SupabaseRepository.getTotalCatalogCount() }
             val syncDiag = remember { SupabaseRepository.lastSyncDiagnostic }
 
             Column(
