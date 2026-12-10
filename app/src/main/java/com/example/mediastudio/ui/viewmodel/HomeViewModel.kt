@@ -1869,10 +1869,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val archiveMatches = if (sbMatches.size < 16 && trimmed.length >= 3) {
-                    val safePhrase = trimmed.replace(""", "").trim()
+                    val safePhrase = trimmed.replace("\"", "").trim()
                     val exclusions = "-subject:trailer -subject:teaser -subject:promo -subject:commercial -subject:gameplay -collection:movie_trailers -collection:trailers"
                     val archiveQuery = if (words.size > 1) {
-                        "mediatype:movies AND title:"$safePhrase" AND $exclusions"
+                        "mediatype:movies AND title:\"$safePhrase\" AND $exclusions"
                     } else {
                         "mediatype:movies AND title:$safePhrase* AND $exclusions"
                     }
@@ -2500,8 +2500,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val cleaned = baseSlug
             .replace(Regex("(?i)^(?:filmography-|popcornarchive-)"), "")
             .replace(Regex("[._-]+"), " ")
-            .replace(Regex("\\\\b(19\\\\d{2}|20\\\\d{2}|1080p|720p|480p|bluray|webrip|x264|x265|hevc)\\\\b", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("\\\\s+"), " ")
+            .replace(Regex("\\b(19\\d{2}|20\\d{2}|1080p|720p|480p|bluray|webrip|x264|x265|hevc)\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         return cleaned.ifBlank { rawTitle }
