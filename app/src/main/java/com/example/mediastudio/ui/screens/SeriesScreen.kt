@@ -422,10 +422,6 @@ fun SeriesScreen(
         topBar = {
             TopAppBar(
                 modifier = Modifier
-                    .focusProperties {
-                        up = FocusRequester.Cancel
-                        left = FocusRequester.Cancel
-                    }
                     .onPreviewKeyEvent { event ->
                         event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp
                     },
@@ -457,11 +453,6 @@ fun SeriesScreen(
                         contentDescription = "Povratak",
                         modifier = Modifier
                             .focusRequester(backButtonFocusRequester)
-                            .focusProperties {
-                                left = FocusRequester.Cancel
-                                if (!isLoading) {
-                                    down = infoCardFocusRequester
-                                }
                             }
                     ) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Povratak", tint = Color.White)
@@ -535,12 +526,6 @@ fun SeriesScreen(
                                     .weight(1f)
                                     .height(214.dp)
                                     .focusRequester(infoCardFocusRequester)
-                                    .focusProperties {
-                                        left = FocusRequester.Cancel
-                                        right = FocusRequester.Cancel
-                                        up = backButtonFocusRequester
-                                        down = favButtonFocusRequester
-                                    }
                                     .background(
                                         color = if (isInfoFocused) Color(0xFF1B1B1B) else Color(0xFF141414),
                                         shape = RoundedCornerShape(12.dp)
@@ -621,11 +606,6 @@ fun SeriesScreen(
                                 .fillMaxWidth(0.8f)
                                 .height(42.dp)
                                 .focusRequester(favButtonFocusRequester)
-                                .focusProperties {
-                                    left = FocusRequester.Cancel
-                                    right = FocusRequester.Cancel
-                                    up = infoCardFocusRequester
-                                }
                                 .background(
                                     color = if (isFavFocused) Color(0xFF333333) else Color(0xFF1A1A1A),
                                     shape = RoundedCornerShape(10.dp)
@@ -670,7 +650,7 @@ fun SeriesScreen(
                                         title = "${season.seasonTitle} (${season.episodes.size})",
                                         isSelected = index == selectedSeasonIndex,
                                         modifier = if (index == 0) {
-                                            Modifier.focusProperties { left = FocusRequester.Cancel }
+                                            Modifier
                                         } else {
                                             Modifier
                                         },
@@ -759,7 +739,6 @@ private fun EpisodeRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .focusProperties { left = FocusRequester.Cancel }
             .background(
                 color = if (isFocused) Color(0xFF2A2A2A) else Color(0xFF161616),
                 shape = RoundedCornerShape(10.dp)

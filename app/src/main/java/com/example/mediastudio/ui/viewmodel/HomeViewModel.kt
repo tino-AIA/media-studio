@@ -803,7 +803,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        loadFavorites()
+        viewModelScope.launch(Dispatchers.IO) {
+            loadFavorites()
+        }
 
         SupabaseRepository.onSyncStatusChanged = { msg ->
             _loadingStatusMessage.value = msg

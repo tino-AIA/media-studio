@@ -408,15 +408,7 @@ fun HomeScreen(
                 .background(Color.Black)
                 .onFocusChanged { isAnyElementFocused = it.hasFocus }
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.moje_kino_bg),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.24f)
-            )
+            
             Scaffold(
                 topBar = {
                     Column(
@@ -438,12 +430,6 @@ fun HomeScreen(
                                 onClick = { scope.launch { drawerState.open() } },
                                 modifier = Modifier
                                     .focusRequester(menuFocusRequester)
-                                    .focusProperties {
-                                        up = FocusRequester.Cancel
-                                        left = FocusRequester.Cancel
-                                        right = searchFocusRequester
-                                        down = activeTabFR
-                                    }
                             ) {
                                 Icon(
                                     Icons.Default.Menu,
@@ -479,12 +465,6 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .focusRequester(searchFocusRequester)
-                                    .focusProperties {
-                                        up = FocusRequester.Cancel
-                                        left = menuFocusRequester
-                                        right = FocusRequester.Cancel
-                                        down = activeTabFR
-                                    }
                             )
                         }
 
@@ -503,11 +483,6 @@ fun HomeScreen(
                                     .weight(1f)
                                     .then(tabDownKeyModifier)
                                     .focusRequester(moviesTabFR)
-                                    .focusProperties {
-                                        left = FocusRequester.Cancel
-                                        right = animTabFR
-                                        up = menuFocusRequester
-                                    }
                             )
                             TabButton(
                                 title = "🎨 Animirani",
@@ -517,11 +492,6 @@ fun HomeScreen(
                                     .weight(1f)
                                     .then(tabDownKeyModifier)
                                     .focusRequester(animTabFR)
-                                    .focusProperties {
-                                        left = moviesTabFR
-                                        right = seriesTabFR
-                                        up = menuFocusRequester
-                                    }
                             )
                             TabButton(
                                 title = "📺 Serije",
@@ -531,11 +501,6 @@ fun HomeScreen(
                                     .weight(1f)
                                     .then(tabDownKeyModifier)
                                     .focusRequester(seriesTabFR)
-                                    .focusProperties {
-                                        left = animTabFR
-                                        right = concertsTabFR
-                                        up = searchFocusRequester
-                                    }
                             )
                             TabButton(
                                 title = "🎵 Koncerti",
@@ -545,11 +510,6 @@ fun HomeScreen(
                                     .weight(1f)
                                     .then(tabDownKeyModifier)
                                     .focusRequester(concertsTabFR)
-                                    .focusProperties {
-                                        left = seriesTabFR
-                                        right = favoritesTabFR
-                                        up = searchFocusRequester
-                                    }
                             )
                             TabButton(
                                 title = "⭐ Favoriti",
@@ -559,11 +519,6 @@ fun HomeScreen(
                                     .weight(1f)
                                     .then(tabDownKeyModifier)
                                     .focusRequester(favoritesTabFR)
-                                    .focusProperties {
-                                        left = concertsTabFR
-                                        right = FocusRequester.Cancel
-                                        up = searchFocusRequester
-                                    }
                             )
                         }
 
@@ -597,14 +552,7 @@ fun HomeScreen(
                                             isAdult = genre.isAdultCategory,
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .focusRequester(if (idx == 0) firstGenreChipFR else chipFR)
-                                                .focusProperties {
-                                                    up = activeTabFR
-                                                    down = downTarget
-                                                    left = if (idx == 0) FocusRequester.Cancel else row1FocusRequesters[idx - 1]
-                                                    right = if (idx < row1FocusRequesters.lastIndex) {
-                                                        row1FocusRequesters[idx + 1]
-                                                    } else if (row2FocusRequesters.isNotEmpty()) {
+                                                .focusRequester(if (idx == 0) firstGenreChipFR else chipFR) else if (row2FocusRequesters.isNotEmpty()) {
                                                         secondRowFirstGenreChipFR
                                                     } else {
                                                         FocusRequester.Cancel
@@ -637,13 +585,7 @@ fun HomeScreen(
                                                 isAdult = genre.isAdultCategory,
                                                 modifier = Modifier
                                                     .weight(chipWeight)
-                                                    .focusRequester(chipFR)
-                                                    .focusProperties {
-                                                        up = upTarget
-                                                        down = downFromGenresTarget
-                                                        left = if (idx == 0) {
-                                                            if (row1FocusRequesters.isNotEmpty()) row1FocusRequesters.last() else FocusRequester.Cancel
-                                                        } else {
+                                                    .focusRequester(chipFR) else {
                                                             if (idx == 1) secondRowFirstGenreChipFR else row2FocusRequesters[idx - 1]
                                                         }
                                                         right = if (idx < row2FocusRequesters.lastIndex) {
@@ -911,11 +853,6 @@ fun HomeScreen(
                                                     isPrimary = true,
                                                     modifier = Modifier
                                                         .focusRequester(heroPlayFocusRequester)
-                                                        .focusProperties {
-                                                            left = FocusRequester.Cancel
-                                                            right = heroDetailsFocusRequester
-                                                            up = upTarget
-                                                        }
                                                         .onFocusChanged { state ->
                                                             if (state.isFocused &&
                                                                 (homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > 0)
@@ -934,11 +871,6 @@ fun HomeScreen(
                                                     isPrimary = false,
                                                     modifier = Modifier
                                                         .focusRequester(heroDetailsFocusRequester)
-                                                        .focusProperties {
-                                                            left = heroPlayFocusRequester
-                                                            right = FocusRequester.Cancel
-                                                            up = upTarget
-                                                        }
                                                         .onFocusChanged { state ->
                                                             if (state.isFocused &&
                                                                 (homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > 0)
@@ -1383,7 +1315,6 @@ fun MovieCategoryRow(
         Row(
             modifier = Modifier
                 .padding(horizontal = 14.dp, vertical = 1.dp)
-                .focusProperties { left = FocusRequester.Cancel }
                 .background(
                     color = if (isHeaderFocused) Color(0xFF222222) else Color.Transparent,
                     shape = RoundedCornerShape(7.dp)
@@ -1430,7 +1361,7 @@ fun MovieCategoryRow(
             ) { index, movie ->
                 val shouldRestore = isTargetRow && movie.identifier == lastFocusedMovieId
                 val edgeModifier = if (index == 0) {
-                    Modifier.focusProperties { left = FocusRequester.Cancel }
+                    Modifier
                 } else {
                     Modifier
                 }

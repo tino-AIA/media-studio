@@ -1,6 +1,6 @@
 {
-  "versionCode": 26,
-  "versionName": "1.26",
-  "apkUrl": "https://github.com/tino-AIA/media-studio/releases/download/v1.26/MediaStudio.apk",
-  "changelog": "Netflix SQLite arhitektura na disku (<4MB RAM za katalog), stabilni prijelazi ekrana na Fire TV Sticku i očuvan 96MB/350MB video engine za 6-8GB filmove."
+  "versionCode": 30,
+  "versionName": "1.30",
+  "apkUrl": "https://github.com/tino-AIA/media-studio/releases/download/v1.30/MediaStudio.apk",
+  "changelog": "Ispravljeno rušenje pri otvaranju detalja filma/serije, D-pad fokus navigaciji i bijelom ekranu pri pokretanju na Fire TV Sticku."
 }

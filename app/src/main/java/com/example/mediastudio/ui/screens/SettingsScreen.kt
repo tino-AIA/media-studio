@@ -71,7 +71,6 @@ fun SettingsScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .focusProperties { left = FocusRequester.Cancel }
                             .background(
                                 color = if (isBackFocused) Color.Red else Color.Transparent,
                                 shape = RoundedCornerShape(8.dp)

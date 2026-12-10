@@ -425,10 +425,6 @@ fun DetailsScreen(
         topBar = {
             TopAppBar(
                 modifier = Modifier
-                    .focusProperties {
-                        up = FocusRequester.Cancel
-                        left = FocusRequester.Cancel
-                    }
                     .onPreviewKeyEvent { event ->
                         event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp
                     },
@@ -450,11 +446,6 @@ fun DetailsScreen(
                         contentDescription = "Povratak",
                         modifier = Modifier
                             .focusRequester(backButtonFocusRequester)
-                            .focusProperties {
-                                left = FocusRequester.Cancel
-                                if (!isLoading && detailSheet != null) {
-                                    down = infoCardFocusRequester
-                                }
                             }
                     ) {
                         Icon(
@@ -531,12 +522,6 @@ fun DetailsScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(infoCardFocusRequester)
-                                .focusProperties {
-                                    left = FocusRequester.Cancel
-                                    right = FocusRequester.Cancel
-                                    up = backButtonFocusRequester
-                                    down = infoCardDownTargetFR
-                                }
                         )
                     }
                 }
@@ -550,12 +535,6 @@ fun DetailsScreen(
                             .height(42.dp)
                             .padding(bottom = 14.dp)
                             .focusRequester(favButtonFocusRequester)
-                            .focusProperties {
-                                left = FocusRequester.Cancel
-                                right = FocusRequester.Cancel
-                                if (sheet != null) {
-                                    up = infoCardFocusRequester
-                                }
                             }
                             .background(
                                 color = if (isFavFocused) Color(0xFF333333) else Color(0xFF1A1A1A),
@@ -642,12 +621,6 @@ fun DetailsScreen(
                             modifier = focusMod
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)
-                                .focusProperties {
-                                    left = FocusRequester.Cancel
-                                    right = FocusRequester.Cancel
-                                    if (index == 0) {
-                                        up = favButtonFocusRequester
-                                    }
                                 }
                                 .background(
                                     color = if (isEpFocused) Color(0xFF2E2E2E) else Color(0xFF1A1A1A),
@@ -707,11 +680,6 @@ fun DetailsScreen(
                                 .weight(1f)
                                 .height(44.dp)
                                 .focusRequester(playButtonFocusRequester)
-                                .focusProperties {
-                                    left = FocusRequester.Cancel
-                                    if (sheet != null) {
-                                        up = infoCardFocusRequester
-                                    }
                                 }
                                 .background(
                                     color = if (isPlayFocused) Color(0xFFFF1E27) else Color(0xFFE50914),
@@ -755,11 +723,6 @@ fun DetailsScreen(
                                 .weight(1f)
                                 .height(44.dp)
                                 .focusRequester(favButtonFocusRequester)
-                                .focusProperties {
-                                    right = FocusRequester.Cancel
-                                    if (sheet != null) {
-                                        up = infoCardFocusRequester
-                                    }
                                 }
                                 .background(
                                     color = if (isFavFocused) Color(0xFF333333) else Color(0xFF1A1A1A),
@@ -822,7 +785,7 @@ private fun StructuredInfoCard(
 
     Column(
         modifier = modifier
-            .heightIn(min = 214.dp, max = 275.dp)
+            .heightIn(min = 214.dp)
             .background(
                 color = if (isFocused) Color(0xFF1B1B1B) else Color(0xFF141414),
                 shape = RoundedCornerShape(10.dp)
@@ -832,22 +795,7 @@ private fun StructuredInfoCard(
                 color = if (isFocused) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.18f),
                 shape = RoundedCornerShape(10.dp)
             )
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    when (event.key) {
-                        Key.DirectionDown -> {
-                            if (cardScrollState.value < cardScrollState.maxValue) {
-                                coroutineScope.launch {
-                                    cardScrollState.animateScrollTo(
-                                        (cardScrollState.value + 120).coerceAtMost(cardScrollState.maxValue)
-                                    )
-                                }
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        Key.DirectionUp -> {
+Key.DirectionUp -> {
                             if (cardScrollState.value > 0) {
                                 coroutineScope.launch {
                                     cardScrollState.animateScrollTo(
@@ -866,7 +814,6 @@ private fun StructuredInfoCard(
                 }
             }
             .focusable(interactionSource = interactionSource)
-            .verticalScroll(cardScrollState)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {

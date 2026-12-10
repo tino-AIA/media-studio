@@ -175,10 +175,7 @@ fun GenreScreen(
                     .background(Color.Black)
             ) {
                 TopAppBar(
-                    modifier = Modifier.focusProperties {
-                        up = FocusRequester.Cancel
-                        left = FocusRequester.Cancel
-                    },
+                    modifier = Modifier,
                     title = {
                         Column {
                             val titleSuffix = when {
@@ -209,12 +206,7 @@ fun GenreScreen(
                             onClick = onBackClick,
                             contentDescription = "Povratak",
                             modifier = Modifier
-                                .focusRequester(backBtnFR)
-                                .focusProperties {
-                                    left = FocusRequester.Cancel
-                                    if (isAdult) {
-                                        down = if (adultSubFilter == "HARD") hardTabFR else softTabFR
-                                    } else if (isTimeMachine) {
+                                .focusRequester(backBtnFR) else if (isTimeMachine) {
                                         val activeIdx = decadeTabs.indexOfFirst { it.first == timeMachineDecade }.coerceAtLeast(0)
                                         down = decadeFocusRequesters[activeIdx]
                                     }
@@ -244,12 +236,7 @@ fun GenreScreen(
                             isSelected = adultSubFilter == "SOFT",
                             modifier = Modifier
                                 .weight(1f)
-                                .focusRequester(softTabFR)
-                                .focusProperties {
-                                    up = backBtnFR
-                                    left = FocusRequester.Cancel
-                                    right = hardTabFR
-                                },
+                                .focusRequester(softTabFR),
                             onClick = { viewModel.setAdultSubFilter("SOFT") }
                         )
                         AdultSubTabButton(
@@ -257,12 +244,7 @@ fun GenreScreen(
                             isSelected = adultSubFilter == "HARD",
                             modifier = Modifier
                                 .weight(1f)
-                                .focusRequester(hardTabFR)
-                                .focusProperties {
-                                    up = backBtnFR
-                                    left = softTabFR
-                                    right = FocusRequester.Cancel
-                                },
+                                .focusRequester(hardTabFR),
                             onClick = { viewModel.setAdultSubFilter("HARD") }
                         )
                     }
@@ -282,12 +264,7 @@ fun GenreScreen(
                                 isSelected = timeMachineDecade == key,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .focusRequester(decadeFocusRequesters[idx])
-                                    .focusProperties {
-                                        up = backBtnFR
-                                        left = if (idx == 0) FocusRequester.Cancel else decadeFocusRequesters[idx - 1]
-                                        right = if (idx == decadeTabs.lastIndex) FocusRequester.Cancel else decadeFocusRequesters[idx + 1]
-                                    },
+                                    .focusRequester(decadeFocusRequesters[idx]),
                                 onClick = { viewModel.setTimeMachineDecade(key) }
                             )
                         }
@@ -309,7 +286,7 @@ fun GenreScreen(
                         text = "◀ Prethodna",
                         enabled = currentPage > 1 && !isLoading,
                         isPrimary = false,
-                        modifier = Modifier.focusProperties { left = FocusRequester.Cancel },
+                        modifier = Modifier,
                         onClick = {
                             val nextPage = currentPage - 1
                             targetPageForFirstFocus = nextPage
@@ -335,7 +312,7 @@ fun GenreScreen(
                         text = "Sljedeća ▶",
                         enabled = currentPage < totalPages && !isLoading,
                         isPrimary = true,
-                        modifier = Modifier.focusProperties { right = FocusRequester.Cancel },
+                        modifier = Modifier,
                         onClick = {
                             val nextPage = currentPage + 1
                             targetPageForFirstFocus = nextPage
@@ -360,15 +337,7 @@ fun GenreScreen(
                 .padding(paddingValues)
                 .background(Color.Black)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.moje_kino_bg),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.24f)
-            )
+            
             if (isLoading) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
