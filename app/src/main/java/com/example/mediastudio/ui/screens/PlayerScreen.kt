@@ -975,8 +975,14 @@ fun PlayerScreen(
         exoPlayer.addListener(listener)
 
         onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            try {
+                exoPlayer.removeListener(listener)
+                exoPlayer.clearVideoSurface()
+                exoPlayer.stop()
+                exoPlayer.release()
+                SupabaseRepository.trimMemoryCaches()
+            } catch (_: Exception) {
+            }
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }

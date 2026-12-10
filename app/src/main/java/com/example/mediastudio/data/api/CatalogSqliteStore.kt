@@ -70,6 +70,14 @@ class CatalogSqliteStore(context: Context) :
         )
     }
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        try {
+            db.enableWriteAheadLogging()
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -261,10 +269,56 @@ class CatalogSqliteStore(context: Context) :
         }
     }
 
+    private val dbWriteLock = Any()
+
+    private fun createCatalogTableSql(tableName: String): String {
+        return """
+            CREATE TABLE IF NOT EXISTS $tableName (
+                archive_id TEXT PRIMARY KEY,
+                base_id TEXT NOT NULL,
+                row_id INTEGER NOT NULL DEFAULT 0,
+                tmdb_id INTEGER NOT NULL DEFAULT 0,
+                title TEXT NOT NULL,
+                title_lower TEXT NOT NULL,
+                dedup_key TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                genres_pipe TEXT NOT NULL,
+                release_year INTEGER NOT NULL DEFAULT 0,
+                rating REAL NOT NULL DEFAULT 0.0,
+                popularity_score REAL NOT NULL DEFAULT 0.0,
+                display_score REAL NOT NULL DEFAULT 0.0,
+                poster_url TEXT NOT NULL DEFAULT '',
+                backdrop_url TEXT NOT NULL DEFAULT '',
+                stream_url TEXT NOT NULL DEFAULT '',
+                is_featured INTEGER NOT NULL DEFAULT 0,
+                is_adult INTEGER NOT NULL DEFAULT 0,
+                is_animated INTEGER NOT NULL DEFAULT 0,
+                is_short_cartoon INTEGER NOT NULL DEFAULT 0,
+                is_disney INTEGER NOT NULL DEFAULT 0,
+                is_ex_yu INTEGER NOT NULL DEFAULT 0,
+                is_christmas INTEGER NOT NULL DEFAULT 0,
+                is_allowed_region INTEGER NOT NULL DEFAULT 1,
+                tmdb_runtime INTEGER NOT NULL DEFAULT 0,
+                archive_runtime INTEGER NOT NULL DEFAULT 0,
+                original_language TEXT NOT NULL DEFAULT '',
+                production_countries TEXT NOT NULL DEFAULT ''
+            )
+        """.trimIndent()
+    }
+
+    private fun createCatalogIndexesSql(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cat_base_id ON catalog(base_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cat_stream ON catalog(stream_url)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cat_tmdb ON catalog(media_type, tmdb_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cat_browse ON catalog(media_type, is_adult, is_animated, is_allowed_region, display_score DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cat_title_lower ON catalog(title_lower)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cat_year ON catalog(media_type, release_year)")
+    }
+
     fun replaceCatalogStreamed(
         isFullDataset: Boolean,
         streamConsumer: (insertCallback: (SupabaseCatalogItem) -> Unit) -> Int
-    ): Int {
+    ): Int = synchronized(dbWriteLock) {
         val db = writableDatabase
         val seenDedupKeys = HashSet<String>(16384)
         val seenTmdbParts = HashSet<String>(8192)
@@ -272,10 +326,12 @@ class CatalogSqliteStore(context: Context) :
 
         db.beginTransaction()
         try {
-            db.execSQL("DELETE FROM catalog")
+            db.execSQL("DROP TABLE IF EXISTS catalog_staging")
+            db.execSQL(createCatalogTableSql("catalog_staging"))
+
             val stmt: SQLiteStatement = db.compileStatement(
                 """
-                INSERT OR REPLACE INTO catalog (
+                INSERT OR REPLACE INTO catalog_staging (
                     archive_id, base_id, row_id, tmdb_id, title, title_lower, dedup_key,
                     media_type, genres_pipe, release_year, rating, popularity_score, display_score,
                     poster_url, backdrop_url, stream_url, is_featured, is_adult, is_animated,
@@ -388,11 +444,16 @@ class CatalogSqliteStore(context: Context) :
             }
 
             if (insertedCount > 0) {
+                db.execSQL("DROP TABLE IF EXISTS catalog")
+                db.execSQL("ALTER TABLE catalog_staging RENAME TO catalog")
+                createCatalogIndexesSql(db)
                 val flagStmt = db.compileStatement("INSERT OR REPLACE INTO meta_flags(k, v) VALUES(?, ?)")
                 flagStmt.bindString(1, "is_full_dataset")
                 flagStmt.bindString(2, if (isFullDataset) "1" else "0")
                 flagStmt.executeInsert()
                 db.setTransactionSuccessful()
+            } else {
+                db.execSQL("DROP TABLE IF EXISTS catalog_staging")
             }
         } finally {
             db.endTransaction()

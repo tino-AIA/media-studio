@@ -1,6 +1,6 @@
 {
-  "versionCode": 31,
-  "versionName": "1.31",
-  "apkUrl": "https://github.com/tino-AIA/media-studio/releases/download/v1.31/MediaStudio.apk",
-  "changelog": "Ispravljena sintaksa zagrada u Compose ekranima i stabilizirana navigacija na Fire TV Sticku."
+  "versionCode": 32,
+  "versionName": "1.32",
+  "apkUrl": "https://github.com/tino-AIA/media-studio/releases/download/v1.32/MediaStudio.apk",
+  "changelog": "Atomska SQLite baza (WAL + staging tablica bez praznih žanrova), čisto oslobađanje playera pri izlasku i puni 96 MB buffer za 6-8 GB filmove."
 }

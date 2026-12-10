@@ -167,6 +167,10 @@ object SupabaseRepository {
     var catalogVersionCounter: Int = 0
         private set
 
+    private val syncLock = Any()
+    @Volatile
+    private var lastSuccessfulSyncAtMs: Long = 0L
+
     private val episodesByArchiveId = ConcurrentHashMap<String, List<SupabaseEpisodeItem>>()
     private val descriptionByArchiveId = ConcurrentHashMap<String, String>()
     private val authorMoviesByAuthorId = ConcurrentHashMap<Long, List<SupabaseAuthorMovie>>()
@@ -465,7 +469,7 @@ object SupabaseRepository {
         }
     }
 
-    private fun trySyncFromCloudflareMirror(): Boolean {
+    private fun trySyncFromCloudflareMirror(): Boolean = synchronized(syncLock) {
         lastSyncWasNotModified = false
         val rawMirrorUrl = BuildConfig.MIRROR_URL.trim()
         val mirrorKey = BuildConfig.MIRROR_API_KEY.trim()
@@ -483,6 +487,11 @@ object SupabaseRepository {
 
         val dir = filesDirRef
         val fullCacheFile = if (dir != null) File(dir, MIRROR_GZ_CACHE_FILE) else null
+        val currentTotalPre = getTotalCatalogCount()
+        if (!isHomeLiteLoadedOnly && currentTotalPre > 1500 && (System.currentTimeMillis() - lastSuccessfulSyncAtMs) < 6L * 3600L * 1000L) {
+            reportSyncStatus("Lokalna baza je ažurna ($currentTotalPre naslova)")
+            return true
+        }
         val savedEtag = if (fullCacheFile != null && fullCacheFile.exists() && fullCacheFile.length() > 16L) {
             readCacheFile(MIRROR_ETAG_FILE)?.trim().orEmpty()
         } else {
@@ -507,6 +516,7 @@ object SupabaseRepository {
 
             if (code == HttpURLConnection.HTTP_NOT_MODIFIED && currentTotal > 1500 && !isHomeLiteLoadedOnly) {
                 lastSyncWasNotModified = true
+                lastSuccessfulSyncAtMs = System.currentTimeMillis()
                 reportSyncStatus("Katalog je ažuran ($currentTotal naslova)")
                 return true
             }
@@ -556,6 +566,7 @@ object SupabaseRepository {
                     writeCacheFile(MIRROR_ETAG_FILE, newEtag)
                 }
                 isHomeLiteLoadedOnly = false
+                lastSuccessfulSyncAtMs = System.currentTimeMillis()
                 applyMetaOnly(meta)
                 reportSyncStatus("SQLite katalog spreman (${meta.insertedCatalogCount} naslova)")
                 true

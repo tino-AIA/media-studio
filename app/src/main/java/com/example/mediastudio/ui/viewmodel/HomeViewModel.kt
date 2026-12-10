@@ -1440,15 +1440,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun loadAllContent() {
         val hasCachedCatalog = SupabaseRepository.getTotalCatalogCount() > 0
         if (hasCachedCatalog) {
-            _isLoading.value = false
-            cachedSnapshot = null
-            rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
             if (SupabaseRepository.isHomeLiteLoadedOnly && SupabaseRepository.hasFullDiskCache()) {
                 withContext(Dispatchers.IO) {
                     SupabaseRepository.loadFullDiskCacheInBackground()
                 }
                 clearGenreLru()
             }
+            _isLoading.value = false
+            cachedSnapshot = null
+            rebuildCategoriesFromSupabase(fastBootMoviesFirst = false)
         } else {
             if (_movieCategories.value.isEmpty()) {
                 _isLoading.value = true
@@ -1927,7 +1927,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             _currentGenrePage.value = page
 
             try {
-                if (!genre.isAuthorCollection && !genre.isFranchiseCollection && SupabaseRepository.isHomeLiteLoadedOnly) {
+                if (!genre.isAuthorCollection && !genre.isFranchiseCollection &&
+                    (SupabaseRepository.isHomeLiteLoadedOnly || SupabaseRepository.getTotalCatalogCount() < 1500)
+                ) {
                     if (_genreMovies.value.isEmpty()) {
                         _isGenreLoading.value = true
                     }
