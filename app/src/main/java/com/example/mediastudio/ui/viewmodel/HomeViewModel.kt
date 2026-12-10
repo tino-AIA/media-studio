@@ -1997,9 +1997,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         val archiveQuery = if (isHardMode) {
-                            "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR "vintage porn" OR porno) OR creator:("alpha france" OR "dorcel" OR "private" OR "mario salieri")) AND -subject:gay AND -subject:"gay porn" AND -subject:"gay men" AND -subject:twink"
+                            "mediatype:movies AND (collection:(adultvhs OR mensmagazines_post70s) OR subject:(xxx OR hardcore OR \"vintage porn\" OR porno) OR creator:(\"alpha france\" OR \"dorcel\" OR \"private\" OR \"mario salieri\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\" AND -subject:twink"
                         } else {
-                            "mediatype:movies AND (subject:(erotica OR "erotic thriller" OR "erotic comedy" OR "erotic drama") OR creator:("tinto brass" OR "zalman king" OR "just jaeckin" OR "jess franco")) AND -subject:gay AND -subject:"gay porn" AND -subject:"gay men""
+                            "mediatype:movies AND (subject:(erotica OR \"erotic thriller\" OR \"erotic comedy\" OR \"erotic drama\") OR creator:(\"tinto brass\" OR \"zalman king\" OR \"just jaeckin\" OR \"jess franco\")) AND -subject:gay AND -subject:\"gay porn\" AND -subject:\"gay men\""
                         }
 
                         val archiveAdult = fetchFromArchiveFallback(
