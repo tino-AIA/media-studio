@@ -446,7 +446,6 @@ fun DetailsScreen(
                         contentDescription = "Povratak",
                         modifier = Modifier
                             .focusRequester(backButtonFocusRequester)
-                            }
                     ) {
                         Icon(
                             Icons.Default.ArrowBack,
@@ -535,7 +534,6 @@ fun DetailsScreen(
                             .height(42.dp)
                             .padding(bottom = 14.dp)
                             .focusRequester(favButtonFocusRequester)
-                            }
                             .background(
                                 color = if (isFavFocused) Color(0xFF333333) else Color(0xFF1A1A1A),
                                 shape = RoundedCornerShape(10.dp)
@@ -621,7 +619,6 @@ fun DetailsScreen(
                             modifier = focusMod
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)
-                                }
                                 .background(
                                     color = if (isEpFocused) Color(0xFF2E2E2E) else Color(0xFF1A1A1A),
                                     shape = RoundedCornerShape(8.dp)
@@ -680,7 +677,6 @@ fun DetailsScreen(
                                 .weight(1f)
                                 .height(44.dp)
                                 .focusRequester(playButtonFocusRequester)
-                                }
                                 .background(
                                     color = if (isPlayFocused) Color(0xFFFF1E27) else Color(0xFFE50914),
                                     shape = RoundedCornerShape(10.dp)
@@ -723,7 +719,6 @@ fun DetailsScreen(
                                 .weight(1f)
                                 .height(44.dp)
                                 .focusRequester(favButtonFocusRequester)
-                                }
                                 .background(
                                     color = if (isFavFocused) Color(0xFF333333) else Color(0xFF1A1A1A),
                                     shape = RoundedCornerShape(10.dp)
@@ -795,24 +790,6 @@ private fun StructuredInfoCard(
                 color = if (isFocused) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.18f),
                 shape = RoundedCornerShape(10.dp)
             )
-Key.DirectionUp -> {
-                            if (cardScrollState.value > 0) {
-                                coroutineScope.launch {
-                                    cardScrollState.animateScrollTo(
-                                        (cardScrollState.value - 120).coerceAtLeast(0)
-                                    )
-                                }
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        else -> false
-                    }
-                } else {
-                    false
-                }
-            }
             .focusable(interactionSource = interactionSource)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)

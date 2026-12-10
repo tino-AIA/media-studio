@@ -552,12 +552,7 @@ fun HomeScreen(
                                             isAdult = genre.isAdultCategory,
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .focusRequester(if (idx == 0) firstGenreChipFR else chipFR) else if (row2FocusRequesters.isNotEmpty()) {
-                                                        secondRowFirstGenreChipFR
-                                                    } else {
-                                                        FocusRequester.Cancel
-                                                    }
-                                                },
+                                                .focusRequester(if (idx == 0) firstGenreChipFR else chipFR),
                                             onClick = { onGenreSelect(genre) }
                                         )
                                     }
@@ -585,15 +580,7 @@ fun HomeScreen(
                                                 isAdult = genre.isAdultCategory,
                                                 modifier = Modifier
                                                     .weight(chipWeight)
-                                                    .focusRequester(chipFR) else {
-                                                            if (idx == 1) secondRowFirstGenreChipFR else row2FocusRequesters[idx - 1]
-                                                        }
-                                                        right = if (idx < row2FocusRequesters.lastIndex) {
-                                                            row2FocusRequesters[idx + 1]
-                                                        } else {
-                                                            FocusRequester.Cancel
-                                                        }
-                                                    },
+                                                    .focusRequester(chipFR),
                                                 onClick = { onGenreSelect(genre) }
                                             )
                                         }

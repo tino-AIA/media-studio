@@ -1,6 +1,6 @@
 {
-  "versionCode": 30,
-  "versionName": "1.30",
-  "apkUrl": "https://github.com/tino-AIA/media-studio/releases/download/v1.30/MediaStudio.apk",
-  "changelog": "Ispravljeno rušenje pri otvaranju detalja filma/serije, D-pad fokus navigaciji i bijelom ekranu pri pokretanju na Fire TV Sticku."
+  "versionCode": 31,
+  "versionName": "1.31",
+  "apkUrl": "https://github.com/tino-AIA/media-studio/releases/download/v1.31/MediaStudio.apk",
+  "changelog": "Ispravljena sintaksa zagrada u Compose ekranima i stabilizirana navigacija na Fire TV Sticku."
 }

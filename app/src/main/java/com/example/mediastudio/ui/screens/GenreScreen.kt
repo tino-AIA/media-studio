@@ -206,11 +206,7 @@ fun GenreScreen(
                             onClick = onBackClick,
                             contentDescription = "Povratak",
                             modifier = Modifier
-                                .focusRequester(backBtnFR) else if (isTimeMachine) {
-                                        val activeIdx = decadeTabs.indexOfFirst { it.first == timeMachineDecade }.coerceAtLeast(0)
-                                        down = decadeFocusRequesters[activeIdx]
-                                    }
-                                }
+                                .focusRequester(backBtnFR)
                         ) {
                             Icon(
                                 Icons.Default.ArrowBack,

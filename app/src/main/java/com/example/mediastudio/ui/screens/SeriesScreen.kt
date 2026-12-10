@@ -453,7 +453,6 @@ fun SeriesScreen(
                         contentDescription = "Povratak",
                         modifier = Modifier
                             .focusRequester(backButtonFocusRequester)
-                            }
                     ) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Povratak", tint = Color.White)
                     }
