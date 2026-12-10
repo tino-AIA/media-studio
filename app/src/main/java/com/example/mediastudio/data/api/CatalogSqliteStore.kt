@@ -16,7 +16,7 @@ class CatalogSqliteStore(context: Context) :
         private const val DB_VERSION = 1
 
         private val NON_LATIN_REGEX = Regex("[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF\u0900-\u0D7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]")
-        private val YEAR_PAREN_REGEX = Regex("\(\d{4}\)")
+        private val YEAR_PAREN_REGEX = Regex("\\(\\d{4}\\)")
         private val NON_ALNUM_REGEX = Regex("[^a-z0-9čćžšđ]")
         private val ADULT_KEYWORDS = listOf(
             "18+", "erotski", "erotic", "erotica", "erotik", "xxx", "porn", "porno",
@@ -28,10 +28,10 @@ class CatalogSqliteStore(context: Context) :
             "belle de jour", "shortbus", "nymphomaniac", "nimfomanka"
         )
         private val BLOCKED_MALE_GAY_REGEX = Regex(
-            "(?i)(?:\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\w*|homosexual\w*|queer|lgbt\w*|all[\s._-]*male|" +
-                "male[\s._-]*gay|men[\s._-]*on[\s._-]*men|man[\s._-]*on[\s._-]*man|boy[\s._-]*love|yaoi|bara|" +
-                "twinks?|bareback\w*|bel[\s._-]*ami|corbin[\s._-]*fisher|sean[\s._-]*cody|cockyboys|" +
-                "falcon[\s._-]*studios|titan[\s._-]*men|raging[\s._-]*stallion|kristen[\s._-]*bjorn|cazzo[\s._-]*film)\b)"
+            "(?i)(?:\\b(?:gay|gays|gej|gejevi|gejeva|homoseksual\\w*|homosexual\\w*|queer|lgbt\\w*|all[\\s._-]*male|" +
+                "male[\\s._-]*gay|men[\\s._-]*on[\\s._-]*men|man[\\s._-]*on[\\s._-]*man|boy[\\s._-]*love|yaoi|bara|" +
+                "twinks?|bareback\\w*|bel[\\s._-]*ami|corbin[\\s._-]*fisher|sean[\\s._-]*cody|cockyboys|" +
+                "falcon[\\s._-]*studios|titan[\\s._-]*men|raging[\\s._-]*stallion|kristen[\\s._-]*bjorn|cazzo[\\s._-]*film)\\b)"
         )
         private val ANIM_GENRES = setOf(
             "animirani klasici", "disney i pixar klasici", "disney kratki crtići",
@@ -60,13 +60,13 @@ class CatalogSqliteStore(context: Context) :
             "SA", "AE", "EG", "TR", "GR", "RU", "UA", "RO"
         )
         private val SHORT_CARTOON_NOISE_REGEX = Regex(
-            "(?i)(?:friday\s+night\s+funkin|zagrajmy|let'?s\s*play|playthrough|walkthrough|longplay|" +
-                "speedrun|retromat|funny\s+cartoon\s+for\s+kids|cartoon\s+love\s+story|" +
-                "sings\s+goofy\s+goober|animation\s+breakdowns?|secret\s+galaxy|the\s+history\s+of\s+chip|" +
-                "discovery\s+education|cut\s+sequence\s+from|music\s+and\s+effects|minecraft|roblox|gacha\s+life)"
+            "(?i)(?:friday\\s+night\\s+funkin|zagrajmy|let'?s\\s*play|playthrough|walkthrough|longplay|" +
+                "speedrun|retromat|funny\\s+cartoon\\s+for\\s+kids|cartoon\\s+love\\s+story|" +
+                "sings\\s+goofy\\s+goober|animation\\s+breakdowns?|secret\\s+galaxy|the\\s+history\\s+of\\s+chip|" +
+                "discovery\\s+education|cut\\s+sequence\\s+from|music\\s+and\\s+effects|minecraft|roblox|gacha\\s+life)"
         )
         private val CHRISTMAS_REGEX = Regex(
-            "(?i)(?:\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\s+claus|santa\s+clause|djed\s+mraz|grinch|sam\s+u\s+kući|home\s+alone|polar\s+express|christmas\s+carol|it'?s\s+a\s+wonderful\s+life|scrooge|the\s+holiday|love\s+actually|white\s+christmas|klaus|arthur\s+christmas|rudolph|frosty\s+the\s+snowman|nutcracker|orašar)\b)"
+            "(?i)(?:\\b(?:božić|bozic|božićn[aieou]?|bozicn[aieou]?|christmas|xmas|santa\\s+claus|santa\\s+clause|djed\\s+mraz|grinch|sam\\s+u\\s+kući|home\\s+alone|polar\\s+express|christmas\\s+carol|it'?s\\s+a\\s+wonderful\\s+life|scrooge|the\\s+holiday|love\\s+actually|white\\s+christmas|klaus|arthur\\s+christmas|rudolph|frosty\\s+the\\s+snowman|nutcracker|orašar)\\b)"
         )
     }
 
