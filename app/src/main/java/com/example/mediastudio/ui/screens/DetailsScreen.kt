@@ -706,7 +706,11 @@ fun DetailsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "POKRENI",
+                                    text = run {
+                                        val progressKey = if ((sbItem?.tmdbId ?: 0) > 0) "tmdb-${sbItem!!.tmdbId}" else movie.identifier
+                                        val savedMs = PlaybackProgressStore.getSavedPositionMs(context, progressKey)
+                                        if (savedMs >= 45_000L) "NASTAVI (${PlaybackProgressStore.formatShort(savedMs)})" else "POKRENI"
+                                    },
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White

@@ -182,6 +182,62 @@ private data class ParsedEpisodeContext(
     val episodeTitle: String
 )
 
+object PlaybackProgressStore {
+    private const val PREFS_NAME = "mediastudio_playback_progress"
+    private const val MIN_SAVE_MS = 45_000L
+
+    private fun normalizeKey(rawKey: String): String {
+        val clean = rawKey.trim()
+        if (clean.isBlank()) return ""
+        return "prog_" + clean.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(140)
+    }
+
+    fun getSavedPositionMs(context: Context, key: String): Long {
+        val k = normalizeKey(key)
+        if (k.isBlank()) return 0L
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.getLong(k, 0L)
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    fun saveProgress(context: Context, key: String, positionMs: Long, durationMs: Long) {
+        val k = normalizeKey(key)
+        if (k.isBlank()) return
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (durationMs > 120_000L && positionMs >= (durationMs * 0.95).toLong()) {
+                prefs.edit().remove(k).apply()
+            } else if (positionMs >= MIN_SAVE_MS) {
+                prefs.edit().putLong(k, positionMs).apply()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun clearProgress(context: Context, key: String) {
+        val k = normalizeKey(key)
+        if (k.isBlank()) return
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().remove(k).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun formatShort(ms: Long): String {
+        if (ms <= 0L) return ""
+        val totalSec = ms / 1000L
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0L) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -543,6 +599,7 @@ fun PlayerScreen(
 
         val cleanArchiveId = extractArchiveItemId(identifier, directVideoUrl)
         val subtitleDbKey = buildSubtitleDbKey(identifier, directVideoUrl)
+        val progressKey = subtitleDbKey.ifBlank { identifier }
         val safeCacheSlug = subtitleDbKey.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(90)
         val localCacheFile = File(context.cacheDir, "sub_hr_v5_$safeCacheSlug.json")
 
@@ -599,7 +656,12 @@ fun PlayerScreen(
 
         activeStreamUrl = initialUrl
         streamAttemptToken++
-        startStreamDirect(initialUrl, 0L)
+        val savedResumeMs = PlaybackProgressStore.getSavedPositionMs(context, progressKey)
+        startStreamDirect(initialUrl, savedResumeMs)
+        if (savedResumeMs >= 45_000L) {
+            quickHudMessage = "▶ Nastavljeno od ${PlaybackProgressStore.formatShort(savedResumeMs)}"
+            quickHudTick++
+        }
 
         launch {
             delay(1200L)
@@ -976,6 +1038,10 @@ fun PlayerScreen(
 
         onDispose {
             try {
+                val finalPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val finalDur = exoPlayer.duration.coerceAtLeast(0L)
+                val disposeKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
+                PlaybackProgressStore.saveProgress(context, disposeKey, finalPos, finalDur)
                 exoPlayer.removeListener(listener)
                 exoPlayer.clearVideoSurface()
                 exoPlayer.stop()
@@ -988,11 +1054,20 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(exoPlayer, parsedCues, subtitleOffsetMs) {
+    LaunchedEffect(exoPlayer, parsedCues, subtitleOffsetMs, identifier, directVideoUrl) {
+        val activeProgressKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
+        var saveTick = 0
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             currentPosition = pos
             if (exoPlayer.duration > 0) duration = exoPlayer.duration
+            saveTick++
+            if (saveTick >= 50) { // svakih ~10s
+                saveTick = 0
+                if (exoPlayer.isPlaying && pos >= 45_000L) {
+                    PlaybackProgressStore.saveProgress(context, activeProgressKey, pos, exoPlayer.duration)
+                }
+            }
 
             if (parsedCues.isNotEmpty()) {
                 val adjustedPos = pos - subtitleOffsetMs
@@ -1235,6 +1310,8 @@ fun PlayerScreen(
                         PlayerChipButton(
                             label = "↺ Početak",
                             onClick = {
+                                val resetKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
+                                PlaybackProgressStore.clearProgress(context, resetKey)
                                 exoPlayer.seekTo(0L)
                                 exoPlayer.play()
                                 controlsInteractionTick++
@@ -2192,14 +2269,19 @@ private fun isCompatibleSameMovieFile(
         } else {
             targetTitleWords
         }
-        // U paketima s više različitih filmova odbij generičke/brojčane datoteke bez stvarnog podudaranja naslova
         if (effectiveTargetWords.isEmpty() || fileCleanTitle.length < 3) {
             return false
         }
-        if (!titlesMatchStrictly(effectiveTargetWords, fileCleanTitle)) return false
+        val candWords = normalizeTitleWordsForMatch(fileCleanTitle)
+        if (candWords.isEmpty()) return false
+        if (!titlesMatchStrictly(effectiveTargetWords, fileCleanTitle) ||
+            !titlesMatchStrictly(candWords, currentFileStemTitle.ifBlank { fileCleanTitle })
+        ) {
+            return false
+        }
         if (currentFileStemTitle.length >= 3 &&
             !fileCleanTitle.equals(currentFileStemTitle, ignoreCase = true) &&
-            normalizeTitleWordsForMatch(fileCleanTitle) != effectiveTargetWords
+            candWords != effectiveTargetWords
         ) {
             return false
         }
@@ -2413,7 +2495,7 @@ private suspend fun loadAllMovieVersions(
                                 targetSequelSig = targetSequelSig,
                                 targetTitleWords = targetMovieWords,
                                 currentFileStemTitle = currentFileStemTitle,
-                                strictTitleCheck = detectedMultiMovieBundle,
+                                strictTitleCheck = true,
                                 currentRawStem = rawCurrentFileStem
                             )
                         ) {
@@ -2466,122 +2548,6 @@ private suspend fun loadAllMovieVersions(
                 )
             }
         } catch (_: Exception) {
-        }
-    }
-
-    if (searchAlternativeItems) {
-        val searchTitle = translatedEn.ifBlank { cleanLocalized }
-        val targetYear = movieYear.toIntOrNull() ?: 0
-
-        if (searchTitle.length >= 3) {
-            try {
-                val asciiQuery = searchTitle.replace(Regex("[^a-zA-Z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
-                val q = if (episodeCtx.isSeries && episodeCtx.season > 0 && episodeCtx.episode > 0) {
-                    val seTag = String.format(Locale.US, "S%02dE%02d", episodeCtx.season, episodeCtx.episode)
-                    "title:\"$asciiQuery\" AND \"$seTag\" AND mediatype:movies AND -subject:trailer"
-                } else {
-                    val yearClause = if (targetYear > 0) " AND year:[${targetYear - 1} TO ${targetYear + 1}]" else ""
-                    "title:\"$asciiQuery\"$yearClause AND mediatype:movies AND -subject:trailer AND -subject:review"
-                }
-                val encodedQ = URLEncoder.encode(q, "UTF-8")
-                val searchUrl = "https://archive.org/advancedsearch.php?q=$encodedQ&fl[]=identifier&fl[]=title&fl[]=downloads&sort[]=downloads+desc&rows=10&output=json"
-                val conn = URL(searchUrl).openConnection() as HttpURLConnection
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0")
-                conn.connectTimeout = 5000
-                conn.readTimeout = 6000
-                if (conn.responseCode == 200) {
-                    val docs = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                        .optJSONObject("response")
-                        ?.optJSONArray("docs")
-                    val strictWords = normalizeTitleWordsForMatch(searchTitle)
-
-                    if (docs != null) {
-                        for (i in 0 until docs.length()) {
-                            val doc = docs.optJSONObject(i) ?: continue
-                            val altId = doc.optString("identifier")
-                            if (altId.isBlank() || altId == cleanArchiveId || altId.lowercase().startsWith("youtube-")) continue
-                            val altTitle = doc.optString("title")
-                            val altYear = Regex("(19\\d{2}|20\\d{2})").find(altTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                            if (targetYear > 0 && altYear > 0 && abs(altYear - targetYear) > 5) {
-                                continue
-                            }
-                            if (!episodeCtx.isSeries && !titlesMatchStrictly(strictWords, cleanMovieTitleForSubtitleSearch(altTitle))) {
-                                continue
-                            }
-
-                            val altMeta = JSONObject(URL("https://archive.org/metadata/$altId").readText())
-                            if (altMeta.optBoolean("is_dark", false) || altMeta.optBoolean("is_restricted", false)) continue
-                            val altMd = altMeta.optJSONObject("metadata")
-                            val altMetaYear = Regex("(19\\d{2}|20\\d{2})").find(
-                                "${altMd?.optString("year").orEmpty()} ${altMd?.optString("date").orEmpty()} ${altMd?.opt("title")?.toString().orEmpty()}"
-                            )?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                            if (targetYear > 0 && altMetaYear > 0 && abs(altMetaYear - targetYear) > 5) {
-                                continue
-                            }
-
-                            val altBlob = "$altId $altTitle ${altMd?.opt("language")?.toString().orEmpty()}"
-                            val altFiles = altMeta.optJSONArray("files") ?: continue
-
-                            for (j in 0 until altFiles.length()) {
-                                val af = altFiles.optJSONObject(j) ?: continue
-                                val rawName = af.optString("name")
-                                val afName = rawName.lowercase(Locale.ROOT)
-                                if (!afName.endsWith(".mp4") && !afName.endsWith(".mkv")) continue
-                                if (UNWANTED_CLIP_REGEX.containsMatchIn(afName)) continue
-                                val afSize = af.optString("size").toLongOrNull() ?: 0L
-                                if (afSize < (if (episodeCtx.isSeries) 80_000_000L else if (isShortCartoonItem) 15_000_000L else 200_000_000L)) continue
-
-                                val fileYear = Regex("(19\\d{2}|20\\d{2})").find(rawName)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                                if (targetYear > 0 && fileYear > 0 && abs(fileYear - targetYear) > 5) {
-                                    continue
-                                }
-
-                                if (episodeCtx.isSeries) {
-                                    if (!fileMatchesEpisode("$altTitle $rawName", episodeCtx.season, episodeCtx.episode)) {
-                                        continue
-                                    }
-                                } else {
-                                    val afSecs = af.optString("length").toDoubleOrNull()?.toInt() ?: 0
-                                    if (detectedPrimaryRuntimeSecs > 1800 && afSecs > 0) {
-                                        if (afSecs < (detectedPrimaryRuntimeSecs * 0.75).toInt() || afSecs > (detectedPrimaryRuntimeSecs * 1.22).toInt()) {
-                                            continue
-                                        }
-                                    }
-                                }
-
-                                val width = af.optString("width").toDoubleOrNull()?.toInt() ?: 0
-                                val height = af.optString("height").toDoubleOrNull()?.toInt() ?: 0
-                                val isDeriv = afName.endsWith(".ia.mp4") || af.optString("source") == "derivative"
-                                val langRank = classifyVersionLanguageRank("$altBlob $rawName")
-                                val encoded = rawName.split("/").joinToString("/") { part ->
-                                    URLEncoder.encode(part, "UTF-8").replace("+", "%20")
-                                }
-                                val altStreamUrl = "https://archive.org/download/$altId/$encoded"
-                                val label = buildVersionDisplayLabel(
-                                    filename = rawName,
-                                    width = width,
-                                    height = height,
-                                    sizeBytes = afSize,
-                                    langRank = langRank,
-                                    extraTag = if (isDeriv) "IA" else "Archive"
-                                )
-                                addUniqueVersion(
-                                    PlayerVersionOption(
-                                        label = label,
-                                        url = altStreamUrl,
-                                        languageRank = langRank,
-                                        sizeBytes = afSize,
-                                        height = height,
-                                        width = width,
-                                        smoothnessScore = scoreVersionSmoothness(rawName, height, afSize, isDeriv)
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            }
         }
     }
 
