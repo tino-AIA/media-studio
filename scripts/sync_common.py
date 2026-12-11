@@ -1249,7 +1249,7 @@ _TMDB_FOREIGN_TITLES_CACHE = {}
 HARDCODED_SUBS_RE = re.compile(
     r"(?i)(?:^|[\W_])(?:"
     r"subtitulado|sub[\s._-]*espa[nñ]ol|sub[\s._-]*esp|sub[\s._-]*lat|vostfr|"
-    r"hardsub\w*|hard[\s._-]*sub\w*|legendas|legendado|napisy[\s._-]*pl|"
+    r"hardsub\w*|hard[\s._-]*sub\w*|napisy[\s._-]*pl|"
     r"sub[\s._-]*ita|sub[\s._-]*ger|sub[\s._-]*por|sub[\s._-]*fra|"
     r"embedded[\s._-]*subs?|burnt[\s._-]*in[\s._-]*subs?"
     r")(?:$|[\W_])"
@@ -1684,7 +1684,8 @@ def is_foreign_dub_without_english(
     if orig_lang and orig_lang.lower() in EX_YU_LANGUAGES:
         return False
 
-    arch_year = extract_year_from_text(f"{identifier} {archive_md.get('title') or ''} {archive_md.get('year') or ''}")
+    rel_y_tmdb = extract_year_from_text((tmdb_details or {}).get("release_date") or "")
+    arch_year = rel_y_tmdb or extract_year_from_text(f"{identifier} {archive_md.get('title') or ''} {archive_md.get('year') or ''} {filename}")
     if 1890 <= arch_year <= 1929:
         return False
 
@@ -1733,6 +1734,9 @@ def is_foreign_dub_without_english(
 
         if track_cnt >= 2:
             if track_langs & (allowed_iso - {"und", "zxx"}):
+                container_confirmed_allowed = True
+                return False
+            if has_filename_eng_or_multi_tag and (track_langs & {"und", "zxx"}):
                 container_confirmed_allowed = True
                 return False
             if track_langs and not (track_langs & {"und", "zxx"}):
