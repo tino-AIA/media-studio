@@ -1,9 +1,17 @@
 import json
 import os
+import random
 import re
 import signal
 import socket
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import unquote
+
+import requests
+import requests.api
 
 
 def _immediate_cancel_exit(signum, _frame):
@@ -19,34 +27,89 @@ def _immediate_cancel_exit(signum, _frame):
 for _sig_name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
     if hasattr(signal, _sig_name):
         signal.signal(getattr(signal, _sig_name), _immediate_cancel_exit)
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import unquote
 
-import requests
-import requests.api
-
-socket.setdefaulttimeout(20)
+socket.setdefaulttimeout(22)
 
 _ORIG_SESSION_REQUEST = requests.Session.request
 _ORIG_API_REQUEST = requests.api.request
 
 
-def _enforced_timeout_request(self, method, url, *args, **kwargs):
-    if "supabase.co" in str(url):
+class _ArchiveRateController:
+    """Globalni limiter i zaštita od zagušenja / blokade na Archive.org-u tijekom HEAD + TAIL čitanja."""
+    def __init__(self, min_interval=0.065):
+        self._lock = threading.Lock()
+        self._min_interval = min_interval
+        self._next_allowed = 0.0
+        self._cooldown_until = 0.0
+        self.throttle_events = 0
+
+    def wait_slot(self, url):
+        if "archive.org" not in str(url):
+            return
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                wait_until = max(self._next_allowed, self._cooldown_until)
+                if now >= wait_until:
+                    self._next_allowed = now + self._min_interval
+                    return
+                sleep_s = wait_until - now
+            if sleep_s > 0:
+                time.sleep(min(sleep_s, 1.5))
+
+    def report_congestion(self, url):
+        if "archive.org" not in str(url):
+            return
+        with self._lock:
+            self.throttle_events += 1
+            now = time.monotonic()
+            self._min_interval = min(0.28, self._min_interval + 0.015)
+            self._cooldown_until = max(self._cooldown_until, now + random.uniform(3.0, 5.5))
+
+
+_RATE_CTRL = _ArchiveRateController(min_interval=0.065)
+
+
+def _smart_http_request(orig_fn, self_or_method, method_or_url, *args, **kwargs):
+    is_session = orig_fn is _ORIG_SESSION_REQUEST
+    url = str(method_or_url if is_session else args[0] if args else kwargs.get("url", ""))
+
+    if "supabase.co" in url:
         kwargs["timeout"] = (5, 25)
-        return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
-    kwargs["timeout"] = (3.5, 7)
-    return _ORIG_SESSION_REQUEST(self, method, url, *args, **kwargs)
+        return orig_fn(self_or_method, method_or_url, *args, **kwargs)
+
+    if kwargs.get("timeout") is None:
+        kwargs["timeout"] = (4.5, 10.0)
+
+    is_ia = "archive.org" in url
+    max_attempts = 2 if is_ia else 1
+
+    for attempt in range(max_attempts):
+        if is_ia:
+            _RATE_CTRL.wait_slot(url)
+        try:
+            resp = orig_fn(self_or_method, method_or_url, *args, **kwargs)
+            if is_ia and resp.status_code in (429, 500, 502, 503, 504):
+                _RATE_CTRL.report_congestion(url)
+                if attempt + 1 < max_attempts:
+                    time.sleep(1.2 + random.uniform(0.2, 0.6))
+                    continue
+            return resp
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            if is_ia:
+                _RATE_CTRL.report_congestion(url)
+            if attempt + 1 < max_attempts:
+                time.sleep(1.0 + random.uniform(0.2, 0.5))
+                continue
+            raise
+
+
+def _enforced_timeout_request(self, method, url, *args, **kwargs):
+    return _smart_http_request(_ORIG_SESSION_REQUEST, self, method, url, *args, **kwargs)
 
 
 def _enforced_api_request(method, url, **kwargs):
-    if "supabase.co" in str(url):
-        kwargs["timeout"] = (5, 25)
-        return _ORIG_API_REQUEST(method, url, **kwargs)
-    kwargs["timeout"] = (3.5, 7)
-    return _ORIG_API_REQUEST(method, url, **kwargs)
+    return _smart_http_request(_ORIG_API_REQUEST, method, url, **kwargs)
 
 
 requests.Session.request = _enforced_timeout_request
@@ -57,8 +120,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sync_common as sc
 from sync_authors import AUTHORS as _CURATED_AUTHORS
 from sync_common import (
+    CURATED_CANON_ARCHIVE_SLUGS,
+    ENGLISH_OR_ORIG_TRACK_NAME_RE,
     EX_YU_ISO_639_2,
     EX_YU_LANGUAGES,
+    EXPLICIT_DUB_KEYWORDS,
+    EXTENDED_CUT_TAG_RE,
+    FOREIGN_TRACK_NAME_RE,
     ISO_639_1_TO_2,
     MAINSTREAM_PRODUCTION_LANGS,
     SUPABASE_SERVICE_KEY,
@@ -78,7 +146,6 @@ from sync_common import (
     inspect_stream_audio_tracks,
     is_allowed_mainstream_production,
     is_ex_yu_content,
-    is_foreign_dub_without_english,
     is_text_untranslated_to_croatian,
     pick_best_video_file,
     sanitize_tmdb_rating,
@@ -88,12 +155,25 @@ from sync_common import (
     verify_stream_url_playable,
 )
 
+# Uvozimo HEAD + TAIL inspekciju i pomoćne provjere iz audit_mismatched_streams.py (v2.2)
+from audit_mismatched_streams import (
+    DUAL_OR_SUBBED_RELEASE_RE,
+    SPECIAL_EDITION_PROTECT_RE,
+    _candidate_matches_any_expected,
+    _extract_meaningful_container_titles,
+    _read_head_and_tail_full,
+    _track_name_looks_foreign,
+    _track_name_matches_allowed_lang,
+    get_all_tmdb_known_titles,
+)
+
 mem_lock = threading.RLock()
 
 
 def _create_fresh_http_session():
     sess = requests.Session()
-    adp = requests.adapters.HTTPAdapter(pool_connections=48, pool_maxsize=48, max_retries=0)
+    sess.headers.update({"User-Agent": "MediaStudioCatalogAuditUpgrade/5.4 (+https://archive.org)"})
+    adp = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=0)
     sess.mount("https://", adp)
     sess.mount("http://", adp)
     if hasattr(sc, "session"):
@@ -102,6 +182,7 @@ def _create_fresh_http_session():
 
 
 _HTTP_SESSION = _create_fresh_http_session()
+
 
 def _parse_cli_int(flag, default_val):
     for i, arg in enumerate(sys.argv[1:], start=1):
@@ -112,10 +193,10 @@ def _parse_cli_int(flag, default_val):
     return default_val
 
 
-MAX_AUDIT_DURATION_SECONDS = _parse_cli_int("--minutes", 15) * 60
-BATCH_MOVIES_PER_RUN = _parse_cli_int("--limit", 2500)
+MAX_AUDIT_DURATION_SECONDS = _parse_cli_int("--minutes", 18) * 60
+BATCH_MOVIES_PER_RUN = _parse_cli_int("--limit", 1800)
 MAX_COPIES_PER_MOVIE = 3
-CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_3"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_4"
 
 
 def load_audit_checkpoint():
@@ -150,7 +231,7 @@ def save_audit_checkpoint(audited_ids):
             [{
                 "archive_id": CHECKPOINT_ARCHIVE_ID,
                 "tmdb_id": 0,
-                "title": "Catalog Mainstream Region, Genre & Quality Audit Checkpoint v3",
+                "title": "Catalog Mainstream Region, Genre & Quality Audit Checkpoint v5.4",
                 "media_type": "movie",
                 "genres": [],
                 "release_year": 0,
@@ -207,10 +288,91 @@ def fetch_movie_ratings_map():
     return ratings_map
 
 
+def inspect_stream_with_head_tail(s_url, arch_id, title, details, orig_lang, rel_year, tmdb_rt, arch_rt):
+    """
+    Obavezno čitanje HEAD + TAIL kontejnera za svaki film prije bilo kakvog uklanjanja ili ocjene kvalitete.
+    Vraća (is_bad, bad_reason, c_info).
+    """
+    if not s_url.startswith("http"):
+        return True, "prazan stream_url", {}
+
+    c_info = _read_head_and_tail_full(s_url, archive_id=arch_id)
+    if c_info.get("confirmed_dead"):
+        return True, "potvrđeno obrisan/mrtav stream na Archive.org", c_info
+
+    f_sz = int(c_info.get("file_size") or 0)
+    if c_info.get("audio_count", 0) > 0 and c_info.get("video_count", 0) == 0 and (0 < f_sz < 220_000_000):
+        return True, "audio-only datoteka bez video slike", c_info
+
+    # Nijemi filmovi (1890-1929) nikad nisu strana sinkronizacija
+    if 1890 <= rel_year <= 1929:
+        return False, "ok_silent_era", c_info
+
+    fn_decoded = unquote(s_url.split("/")[-1]) if "/" in s_url else arch_id
+    file_and_id_blob = f"{arch_id} {fn_decoded}"
+    is_dual_or_subbed = bool(DUAL_OR_SUBBED_RELEASE_RE.search(file_and_id_blob))
+    is_special_cut = bool(SPECIAL_EDITION_PROTECT_RE.search(f"{title} {file_and_id_blob}"))
+
+    # Provjera ugrađenog IMDb ID-a i naslova iz HEAD + TAIL kontejnera
+    expected_titles = get_all_tmdb_known_titles(int(details.get("tmdb_id") or 0), details=details, local_title=title)
+    container_confirmed_film = False
+    c_imdb = str(c_info.get("imdb_id") or "").strip().lower()
+    exp_imdb = str(details.get("imdb_id") or "").strip().lower()
+    if c_imdb.startswith("tt") and exp_imdb.startswith("tt"):
+        if c_imdb != exp_imdb:
+            return True, f"IMDb u kontejneru {c_imdb} != {exp_imdb}", c_info
+        container_confirmed_film = True
+
+    for ct in _extract_meaningful_container_titles(c_info):
+        if expected_titles and _candidate_matches_any_expected(ct, expected_titles):
+            container_confirmed_film = True
+
+    # Provjera stvarnog trajanja iz kontejnera (uz punu zaštitu za Director's Cut / Extended / Redux / Spicediver)
+    container_rt = int(c_info.get("container_runtime_min") or 0)
+    eff_actual_rt = container_rt if container_rt > 0 else arch_rt
+    is_doc = 99 in (details.get("genre_ids") or [])
+    if not is_doc and tmdb_rt >= 70 and eff_actual_rt > 0:
+        if is_special_cut:
+            min_ok = int(tmdb_rt * 0.55)
+            max_ok = min(340, int(tmdb_rt * 2.35))
+        else:
+            min_ok = int(tmdb_rt * 0.68)
+            max_ok = max(int(tmdb_rt * 1.45), min(255, int(tmdb_rt * 1.75)))
+        if eff_actual_rt < min_ok or eff_actual_rt > max_ok:
+            return True, f"nesklad trajanja kontejnera ({eff_actual_rt}m vs TMDB {tmdb_rt}m)", c_info
+
+    # Provjera audio traka iz zaglavlja kontejnera (zaštita za Ex-Yu, dual-audio, eng-ita i neoznačene 'und' trake)
+    if orig_lang and orig_lang not in EX_YU_LANGUAGES:
+        allowed_iso = {"eng", "und", "zxx"} | EX_YU_ISO_639_2 | ISO_639_1_TO_2.get(orig_lang, set())
+        track_cnt = int(c_info.get("audio_count") or 0)
+        track_langs = c_info.get("langs") or set()
+        track_names = c_info.get("track_names") or []
+
+        if track_names:
+            allowed_tnames = [tn for tn in track_names if _track_name_matches_allowed_lang(tn, orig_lang)]
+            foreign_tnames = [tn for tn in track_names if _track_name_looks_foreign(tn, orig_lang)]
+            if foreign_tnames and not allowed_tnames and len(foreign_tnames) >= max(1, track_cnt):
+                return True, f"strana audio traka u kontejneru ({track_names[:3]})", c_info
+
+        if track_cnt >= 1 and track_langs and not (track_langs & {"und", "zxx"}):
+            if not (track_langs & allowed_iso):
+                return True, f"strani jezik zvuka u kontejneru {sorted(track_langs)} != {orig_lang}", c_info
+
+        # Eksplicitne oznake sinkronizacije u nazivu datoteke (ali NIKAD titlovi poput legendado / sub-esp / ens!)
+        if not is_dual_or_subbed and not container_confirmed_film:
+            has_eng_tag = bool(re.search(r"(?i)(?:^|[\W_])(eng|english|orig|original)(?:$|[\W_])", file_and_id_blob))
+            if not has_eng_tag and any(kw in file_and_id_blob.lower() for kw in EXPLICIT_DUB_KEYWORDS):
+                return True, f"oznaka strane sinkronizacije u nazivu ({orig_lang})", c_info
+
+    return False, "ok", c_info
+
+
 def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids):
     if not is_allowed_mainstream_production(details):
         return None, None, 0
 
+    orig_lang = str(details.get("original_language") or "").lower()
+    tmdb_rt = int(details.get("runtime") or 0)
     titles_to_try = []
     for t in (details.get("orig_title"), details.get("en_title"), details.get("hr_title")):
         if t and t not in titles_to_try:
@@ -232,7 +394,7 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
                     "q": q,
                     "fl[]": ["identifier", "title", "year", "downloads"],
                     "sort[]": "downloads desc",
-                    "rows": 15,
+                    "rows": 12,
                     "page": 1,
                     "output": "json",
                 },
@@ -270,14 +432,16 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
             )
             if not ok:
                 continue
-            if is_foreign_dub_without_english(arch_md, ident, best["stream_url"], details.get("original_language", ""), tmdb_details=details):
+            is_bad, _, _ = inspect_stream_with_head_tail(
+                best["stream_url"], ident, details.get("hr_title") or q_title,
+                details, orig_lang, rel_year, tmdb_rt, arch_rt
+            )
+            if is_bad:
                 continue
             if not verify_stream_url_playable(best["stream_url"]):
                 continue
             return ident, best, arch_rt
     return None, None, 0
-
-
 
 
 def is_catalog_allowed_movie(details, rows):
@@ -287,20 +451,17 @@ def is_catalog_allowed_movie(details, rows):
     countries = {str(c).upper().strip() for c in (details.get("countries") or []) if c}
     vote_cnt = int(details.get("vote_count") or 0)
     vote_avg = float(details.get("vote_average") or 0.0)
-    # Američke/britanske produkcije na TMDB-u koje imaju lokalni jezik (npr. Grk Zorba 1964 - US, lang:el)
     if (countries & {"US", "GB", "UK", "CA", "AU", "NZ"}) and vote_cnt >= 100 and vote_avg >= 6.5:
         return True
-    # Njemački filmovi iz bivšeg DDR-a (ISO kod XG)
     if orig_lang == "de" and "XG" in countries and vote_cnt >= 20:
         return True
-    # Poznati klasici poput Dirkie (1969)
     if any("dirkie" in str(r.get("archive_id") or "").lower() for r in rows):
         return True
     return False
 
 
 def restore_falsely_blocked_us_eu_movies():
-    """Vraća dobre US/EU klasike koji su blokirani zbog TMDB jezične oznake (Grk Zorba, Pjevajuće zvonjavo drvo, Dirkie)."""
+    """Vraća dobre US/EU klasike koji su blokirani zbog TMDB jezične oznake."""
     headers = {
         "apikey": SUPABASE_SERVICE_KEY,
         **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
@@ -325,7 +486,10 @@ def restore_falsely_blocked_us_eu_movies():
 def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
-    print("=== [CATALOG AUDIT & UPGRADE v5.3] Top 3 kopije po filmu, brzi završetak i zaštita od timeouta ===", flush=True)
+    print(
+        "=== [CATALOG AUDIT & UPGRADE v5.4] Obavezni HEAD+TAIL kontejner pregled, Top 3 kopije i anti-throttle zaštita ===",
+        flush=True,
+    )
     restore_falsely_blocked_us_eu_movies()
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
@@ -360,12 +524,7 @@ def audit_and_upgrade_catalog():
             "filmography" in aid_low
             or "complete-films" in aid_low
             or base_id in _author_base_ids
-            or base_id in {
-                "dune-david-lynch-1984",
-                "dune-1984-alternative-edition-redux-fanedit-mkv-flac-subs",
-                "dune-1984-alternative-edition-redux-fanedit",
-                "dunethecompletesagavimeo",
-            }
+            or any(slug in aid_low for slug in CURATED_CANON_ARCHIVE_SLUGS)
         )
 
     def has_priority_issue(m):
@@ -390,10 +549,7 @@ def audit_and_upgrade_catalog():
         has_untranslated = any(is_text_untranslated_to_croatian(r.get("description_hr") or "") for r in rows)
         return (suspicious, len(rows), 1 if has_untranslated else 0)
 
-    pending_mids = [
-        mid for mid in by_tmdb
-        if mid not in audited_ids
-    ]
+    pending_mids = [mid for mid in by_tmdb if mid not in audited_ids]
     pending_mids.sort(key=priority_key, reverse=True)
 
     if not pending_mids:
@@ -404,7 +560,7 @@ def audit_and_upgrade_catalog():
     batch_mids = pending_mids[:BATCH_MOVIES_PER_RUN]
     print(
         f"  Ukupno aktivnih filmova: {len(by_tmdb)} | Već revidirano: {len(audited_ids)} | "
-        f"U ovom paketu: {len(batch_mids)} filmova.",
+        f"U ovom paketu (s obveznim HEAD+TAIL pregledom): {len(batch_mids)} filmova.",
         flush=True,
     )
 
@@ -427,10 +583,7 @@ def audit_and_upgrade_catalog():
             return True
 
         is_protected_row = any(
-            any(
-                str(g).lower() in ("18+ soft", "18+ hard", "18+")
-                for g in (r.get("genres") or [])
-            )
+            any(str(g).lower() in ("18+ soft", "18+ hard", "18+") for g in (r.get("genres") or []))
             for r in rows
         )
         if is_protected_row:
@@ -466,12 +619,12 @@ def audit_and_upgrade_catalog():
             return True
 
         orig_lang = (details.get("original_language") or "").lower()
-        allowed_iso = {"eng", "und", "zxx"} | EX_YU_ISO_639_2 | ISO_639_1_TO_2.get(orig_lang, set())
         rel_year = extract_year_from_text(details.get("release_date") or "") or int(rows[0].get("release_year") or 0)
         hr_title = (details.get("hr_title") or "").strip()
         hr_overview = (details.get("overview_hr") or "").strip()
         vote_cnt = int(details.get("vote_count") or 0)
         vote_avg = float(details.get("vote_average") or 0.0)
+        tmdb_rt = int(details.get("runtime") or 0)
 
         ex_yu = (
             any("ex-yu" in str(g).lower() for g in (rows[0].get("genres") or []))
@@ -511,52 +664,30 @@ def audit_and_upgrade_catalog():
             old_featured = bool(r.get("_cur_featured", False))
             old_genres = list(r.get("genres") or [])
             row_is_author_pkg = is_author_collection_row(r)
+            arch_rt_db = int(r.get("archive_runtime") or 0)
 
-            has_dub_hint = bool(_dub_hint_re.search(f"{arch_id} {fn_from_url}"))
-            needs_deep_archive_check = (
-                len(rows) > MAX_COPIES_PER_MOVIE
-                or has_dub_hint
-                or not s_url.startswith("http")
-                or int(r.get("archive_runtime") or 0) <= 0
+            # OBAVEZNO čitanje kontejnera s početka i kraja (HEAD + TAIL) za SVAKI unos prije bilo kakve odluke!
+            is_bad_stream, bad_reason, c_info = inspect_stream_with_head_tail(
+                s_url, arch_id, hr_title or old_title, details, orig_lang, rel_year, tmdb_rt, arch_rt_db
             )
 
-            c_info = inspect_media_container_full(s_url) if s_url.startswith("http") else {"audio_count": 0, "video_count": 0, "langs": set(), "file_size": 0}
-            f_sz_au = int(c_info.get("file_size") or 0)
-            if c_info["audio_count"] > 0 and c_info["video_count"] == 0 and (0 < f_sz_au < 220_000_000):
+            if is_bad_stream and not row_is_author_pkg:
                 supabase_patch_row("catalog_items", r["id"], {"is_valid": False})
                 with mem_lock:
                     stats["dub_removed"] += 1
                 print(
-                    f"  - [UKLONJEN AUDIO-ONLY BEZ VIDEA] {hr_title} ({rel_year}) [{arch_id}]",
+                    f"  - [UKLONJEN NEISPRAVAN STREAM (HEAD+TAIL) | {bad_reason}] "
+                    f"{hr_title or old_title} ({rel_year}) [{arch_id}]",
                     flush=True,
                 )
                 continue
 
-            track_cnt, track_langs = c_info["audio_count"], c_info["langs"]
-            videos, arch_md = ([], {})
-            if needs_deep_archive_check:
-                videos, arch_md = get_archive_item_details(base_ident, min_size_mb=100, allow_mkv=True)
-
+            track_cnt = int(c_info.get("audio_count") or 0)
             is_multi = track_cnt >= 2
-            is_bad_dub = False
-            if not row_is_author_pkg:
-                if track_cnt >= 1 and track_langs and not (track_langs & {"und", "zxx"}):
-                    if not (track_langs & allowed_iso):
-                        is_bad_dub = True
 
-                if not is_bad_dub:
-                    if is_foreign_dub_without_english(arch_md, base_ident, s_url, orig_lang, tmdb_details=details):
-                        is_bad_dub = True
-
-            if is_bad_dub:
-                supabase_patch_row("catalog_items", r["id"], {"is_valid": False})
-                with mem_lock:
-                    stats["dub_removed"] += 1
-                print(
-                    f"  - [UKLONJENA SINKRONIZACIJA | trake:{list(track_langs)}] {hr_title} ({rel_year}) [{arch_id}]",
-                    flush=True,
-                )
-                continue
+            videos, _ = ([], {})
+            if len(rows) > MAX_COPIES_PER_MOVIE or arch_rt_db <= 0:
+                videos, _ = get_archive_item_details(base_ident, min_size_mb=100, allow_mkv=True)
 
             matched_v = None
             for v in (videos or []):
@@ -566,8 +697,11 @@ def audit_and_upgrade_catalog():
 
             w = matched_v.get("width", 0) if matched_v else 0
             h = matched_v.get("height", 0) if matched_v else 0
-            sz = matched_v.get("size_mb", 0) if matched_v else 0
-            dur = matched_v.get("duration_mins", 0) if matched_v else int(r.get("archive_runtime") or 0)
+            sz = matched_v.get("size_mb", 0) if matched_v else (int(c_info.get("file_size") or 0) / (1024.0 * 1024.0))
+            dur = (
+                int(c_info.get("container_runtime_min") or 0)
+                or (matched_v.get("duration_mins", 0) if matched_v else arch_rt_db)
+            )
             is_deriv = matched_v.get("is_derivative", False) if matched_v else (".ia.mp4" in fn_from_url.lower())
 
             q_score = compute_true_quality_score(
@@ -588,6 +722,9 @@ def audit_and_upgrade_catalog():
                 needs_upgrade = True
 
             patch_payload = {}
+            if dur > 0 and arch_rt_db <= 0:
+                patch_payload["archive_runtime"] = dur
+
             new_pop = compute_hollywood_popularity_score(details_for_rank, rel_year, q_score)
             if is_mainstream and vote_cnt >= 2500 and vote_avg >= 7.6:
                 new_pop += 1800.0
@@ -717,7 +854,7 @@ def audit_and_upgrade_catalog():
     def _hard_deadline_watchdog():
         while True:
             time.sleep(2.0)
-            if time.monotonic() > deadline_ts + 20:
+            if time.monotonic() > deadline_ts + 25:
                 try:
                     save_audit_checkpoint(audited_ids)
                     flush_audit_log(force=True)
@@ -730,17 +867,17 @@ def audit_and_upgrade_catalog():
 
     threading.Thread(target=_hard_deadline_watchdog, daemon=True).start()
 
-    pool = ThreadPoolExecutor(max_workers=22)
+    pool = ThreadPoolExecutor(max_workers=14)
     consecutive_chunk_timeouts = 0
     try:
-        for start_i in range(0, len(batch_mids), 40):
+        for start_i in range(0, len(batch_mids), 35):
             if time.monotonic() > deadline_ts:
                 break
-            chunk = batch_mids[start_i:start_i + 40]
+            chunk = batch_mids[start_i:start_i + 35]
             fut_map = {pool.submit(audit_single_movie, m): m for m in chunk}
             chunk_timed_out = False
             try:
-                for fut in as_completed(fut_map, timeout=min(30, max(2.5, deadline_ts - time.monotonic()))):
+                for fut in as_completed(fut_map, timeout=min(40, max(3.0, deadline_ts - time.monotonic()))):
                     if time.monotonic() > deadline_ts:
                         break
                     m_done = fut_map[fut]
@@ -757,10 +894,10 @@ def audit_and_upgrade_catalog():
 
             if chunk_timed_out:
                 consecutive_chunk_timeouts += 1
-                is_near_end = (start_i + 40) >= int(len(batch_mids) * 0.90)
+                is_near_end = (start_i + 35) >= int(len(batch_mids) * 0.90)
                 if is_near_end or consecutive_chunk_timeouts >= 4:
                     print(
-                        f"  ⚡ Paket je pri kraju ({min(start_i + 40, len(batch_mids))}/{len(batch_mids)}) — "
+                        f"  ⚡ Paket je pri kraju ({min(start_i + 35, len(batch_mids))}/{len(batch_mids)}) — "
                         f"preskačem zapečenu dretvu i odmah zaključujem run.",
                         flush=True,
                     )
@@ -768,13 +905,13 @@ def audit_and_upgrade_catalog():
             else:
                 consecutive_chunk_timeouts = 0
 
-            if (start_i // 40 + 1) % 4 == 0:
+            if (start_i // 35 + 1) % 4 == 0:
                 save_audit_checkpoint(audited_ids)
                 flush_audit_log(force=True)
                 print(
                     f"  ... Revidirano ukupno {len(audited_ids)}/{len(by_tmdb)} | "
                     f"Blokirano: {stats['non_mainstream_blocked']}, višak (>3) uklonjeno: {stats['excess_trimmed']}, "
-                    f"prerangirano: {stats['reranked']}...",
+                    f"prerangirano: {stats['reranked']} | Throttle pauza: {_RATE_CTRL.throttle_events}...",
                     flush=True,
                 )
     finally:
@@ -784,13 +921,13 @@ def audit_and_upgrade_catalog():
     flush_audit_log(force=True)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v5.3] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v5.4] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
         f"Korigirano ocjena: {stats['ratings_fixed']} | Prevedeno na HR: {stats['translated_hr']} | "
         f"Prerangirano: {stats['reranked']} | Multi-Audio: {stats['multi_audio_found']} | "
-        f"Sinkronizacije: {stats['dub_removed']} | Nadograđeno: {stats['upgraded_replaced']}. ===",
+        f"Neispravnih/sinkronizacija (HEAD+TAIL): {stats['dub_removed']} | Nadograđeno: {stats['upgraded_replaced']}. ===",
         flush=True,
     )
 
