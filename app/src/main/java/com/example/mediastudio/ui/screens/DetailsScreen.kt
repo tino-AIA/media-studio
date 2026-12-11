@@ -707,7 +707,8 @@ fun DetailsScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = run {
-                                        val progressKey = if ((sbItem?.tmdbId ?: 0) > 0) "tmdb-${sbItem!!.tmdbId}" else movie.identifier
+                                        val sbCat = SupabaseRepository.getCatalogItem(movie.identifier)
+                                        val progressKey = if ((sbCat?.tmdbId ?: 0) > 0) "tmdb-${sbCat!!.tmdbId}" else movie.identifier
                                         val savedMs = PlaybackProgressStore.getSavedPositionMs(context, progressKey)
                                         if (savedMs >= 45_000L) "NASTAVI (${PlaybackProgressStore.formatShort(savedMs)})" else "POKRENI"
                                     },
