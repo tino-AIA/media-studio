@@ -12,15 +12,20 @@ on:
           - dry-run
           - apply
       filter:
-        description: 'Opcionalni filtar po nazivu (npr. Wildwood, Duša, Harry Potter, prazno = svi)'
+        description: 'Opcionalni filtar po nazivu (prazno = svi filmovi)'
         required: false
         default: ''
+        type: string
+      start_id:
+        description: 'Opcionalni početni ID u bazi (0 = od početka)'
+        required: false
+        default: '0'
         type: string
 
 jobs:
   audit-streams:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,5 +50,8 @@ jobs:
           fi
           if [ -n "${{ github.event.inputs.filter }}" ]; then
             ARGS="$ARGS --filter=${{ github.event.inputs.filter }}"
+          fi
+          if [ -n "${{ github.event.inputs.start_id }}" ] && [ "${{ github.event.inputs.start_id }}" != "0" ]; then
+            ARGS="$ARGS --start-id=${{ github.event.inputs.start_id }}"
           fi
           python scripts/audit_mismatched_streams.py $ARGS
