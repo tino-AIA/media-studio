@@ -34,6 +34,8 @@ requests.api.request = _fast_api_request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     SB_HEADERS,
     SUPABASE_URL,
     TMDB_API_KEY,
@@ -140,6 +142,8 @@ def summarize_episodes(eps):
 def run_silo_sync():
     start_ts = time.monotonic()
     print("=== [SILO DEDICATED SYNC v2] Wildcard pretraga (S01 / S02E01-10 / S03) ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     existing_rows = fetch_existing_silo_rows()
     print(f"1/4 Pronađeno {len(existing_rows)} postojećih redaka u bazi za Silos (tmdb_id={SILO_TMDB_ID}).", flush=True)

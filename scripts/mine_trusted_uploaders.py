@@ -44,6 +44,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
     TMDB_API_KEY,
@@ -426,6 +428,8 @@ def flush_rejected(force=False):
 
 
 def mark_rejected(ident, title, year, existing_archive_ids):
+    if is_archive_outage_active():
+        return
     if not ident or ident.startswith("http"):
         return
     with mem_lock:
@@ -685,6 +689,8 @@ def mine_trusted_uploaders():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
     print("=== [TRUSTED UPLOADERS MINER] Ciljano skeniranje provjerenih profila iz Supabasea ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, c_tmdb_ids, c_title_years, _ = fetch_existing_catalog_state("concert")

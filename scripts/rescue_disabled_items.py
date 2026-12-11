@@ -24,6 +24,8 @@ from mine_hidden_hd_movies import (
     search_tmdb_by_filename_title,
 )
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     PRO_WRESTLING_AND_PPV_RE,
     SB_HEADERS,
     SUPABASE_SERVICE_KEY,
@@ -99,6 +101,8 @@ def rescue_disabled_items(dry_run=False, max_minutes=30):
     deadline_ts = start_ts + (max_minutes * 60)
     mode_lbl = "DRY-RUN (samo provjera bez upisa)" if dry_run else "AKTIVNO SPAŠAVANJE"
     print(f"=== [RESCUE DISABLED ITEMS v1.0 - {mode_lbl}] Provjera is_valid=false zapisa po novim pravilima ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     _, _, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
 

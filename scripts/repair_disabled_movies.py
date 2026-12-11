@@ -5,6 +5,8 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     PRO_WRESTLING_AND_PPV_RE,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
@@ -65,6 +67,8 @@ def repair_disabled_movies():
     orphaned_by_mid = get_orphaned_movie_rows()
     missing_tmdb_ids = sorted(orphaned_by_mid.keys())
     print(f"=== [REPAIR MINER] Pronađeno {len(missing_tmdb_ids)} deaktiviranih filmova bez aktivne kopije ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     restored = 0
     for idx, mid in enumerate(missing_tmdb_ids, 1):

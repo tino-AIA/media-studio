@@ -41,6 +41,8 @@ requests.api.request = _enforced_api_request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     DUNE_1984_MARKER_RE,
     EXTENDED_CUT_TAG_RE,
     SUPABASE_SERVICE_KEY,
@@ -890,6 +892,8 @@ def run_authors_sync():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_SYNC_DURATION_SECONDS
     print(f"=== [AUTORI] Brza sinkronizacija {len(AUTHORS)} kolekcija autora ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
     existing_archive_ids, seen_tmdb_movies, _, all_rows = fetch_existing_catalog_state("movie")
     tmdb_version_counts, tmdb_best_tier = build_movie_version_maps(all_rows)
     author_promoted_rows = [r for r in all_rows if r.get("is_valid", True) and ",tmdb-" in (r.get("archive_id") or "")]

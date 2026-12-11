@@ -45,6 +45,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     PRO_WRESTLING_AND_PPV_RE,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
@@ -345,6 +347,8 @@ def run_archive_radar_sniffer():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_RADAR_DURATION_SECONDS
     print("=== [ARCHIVE RADAR SNIFFER v5.1] Stabilno sondiranje 7 slijepih pjega + 18+ fallback + uploaderi ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, seen_concert_tmdb_ids, seen_concert_title_years, _ = fetch_existing_catalog_state("concert")
@@ -497,6 +501,8 @@ def run_archive_radar_sniffer():
         supabase_upsert("catalog_items", batch, "archive_id")
 
     def mark_rejected(ident, title="", year=0):
+        if is_archive_outage_active():
+            return
         if not ident or ident in existing_archive_ids:
             return
         with mem_lock:

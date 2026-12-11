@@ -36,6 +36,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     clean_filename_to_title,
     compute_aspect_tier,
     contains_blocked_regional_or_arabic,
@@ -597,6 +599,8 @@ def run_concerts_sync():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_CONCERTS_SYNC_SECONDS
     print("=== [KONCERTI] Pokretanje hijerarhijske sinkronizacije koncerata (HD/16:9 + zamjena VHS ripova) ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     existing_archive_ids, _, _, all_concert_rows = fetch_existing_catalog_state("concert")
     best_tier_by_norm, rows_by_norm = build_concert_state_maps(all_concert_rows)

@@ -33,6 +33,8 @@ from mine_hidden_hd_movies import (
     search_tmdb_by_filename_title,
 )
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     PRO_WRESTLING_AND_PPV_RE,
     SB_HEADERS,
     SUPABASE_SERVICE_KEY,
@@ -233,6 +235,8 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
     start_ts = time.monotonic()
     deadline_ts = start_ts + (max_minutes * 60)
     print("=== [MULTI-FILM BUNDLE UNPACKER v2.3] Detekcija i razdvajanje paketa s više filmova (Dina, F1, Interstellar, HP, Avatar 3...) ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, c_tmdb_ids, c_title_years, _ = fetch_existing_catalog_state("concert")

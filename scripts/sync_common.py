@@ -31,6 +31,177 @@ session.headers.update({
 
 state_lock = threading.RLock()
 
+import random
+import signal
+import socket
+import struct
+import requests.api
+
+socket.setdefaulttimeout(24)
+
+_ORIG_SC_SESSION_REQUEST = requests.Session.request
+_ORIG_SC_API_REQUEST = requests.api.request
+
+
+class GlobalArchiveTrafficGuard:
+    """Centralni anti-throttle limiter, health-check i retry sustav za Archive.org kroz SVE skripte."""
+    HEALTH_PROBES = [
+        "https://archive.org/advancedsearch.php?q=identifier:prelinger&fl[]=identifier&rows=1&output=json",
+        "https://archive.org/metadata/night_of_the_living_dead",
+        "https://archive.org/metadata/his_girl_friday",
+        "https://archive.org/metadata/plan_9_from_outer_space",
+    ]
+
+    def __init__(self, min_interval=0.08):
+        self._lock = threading.Lock()
+        self._min_interval = min_interval
+        self._next_allowed = 0.0
+        self._cooldown_until = 0.0
+        self.throttle_events = 0
+        self.consecutive_failures = 0
+        self.outage_detected = False
+
+    def wait_slot(self, url):
+        if "archive.org" not in str(url):
+            return
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                wait_until = max(self._next_allowed, self._cooldown_until)
+                if now >= wait_until:
+                    self._next_allowed = now + self._min_interval
+                    return
+                sleep_s = wait_until - now
+            if sleep_s > 0:
+                time.sleep(min(sleep_s, 1.5))
+
+    def report_success(self, url):
+        if "archive.org" not in str(url):
+            return
+        with self._lock:
+            self.consecutive_failures = 0
+            if self._min_interval > 0.08:
+                self._min_interval = max(0.08, self._min_interval - 0.002)
+
+    def report_congestion(self, url, reason=""):
+        if "archive.org" not in str(url):
+            return
+        with self._lock:
+            self.throttle_events += 1
+            self.consecutive_failures += 1
+            now = time.monotonic()
+            self._min_interval = min(0.35, self._min_interval + 0.02)
+            backoff = min(12.0, random.uniform(3.0, 6.0) + (self.consecutive_failures * 0.25))
+            self._cooldown_until = max(self._cooldown_until, now + backoff)
+            if self.consecutive_failures >= 45:
+                self.outage_detected = True
+
+    def verify_archive_available(self, max_rounds=3, pause_between_rounds=12.0):
+        """Višekratna provjera dostupnosti Archive.org-a (3 kruga x 4 probe) prije obrade kandidata."""
+        for rnd in range(1, max_rounds + 1):
+            ok_probes = 0
+            for probe_url in self.HEALTH_PROBES:
+                for attempt in range(2):
+                    try:
+                        r = _ORIG_SC_SESSION_REQUEST(
+                            session,
+                            "GET",
+                            probe_url,
+                            headers={"User-Agent": "MediaStudioHealthCheck/2.0"},
+                            timeout=(5, 10),
+                        )
+                        if r.status_code == 200 and len(r.text or "") > 20:
+                            ok_probes += 1
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(1.2)
+            print(
+                f"  [ARCHIVE.ORG HEALTH CHECK {rnd}/{max_rounds}] Uspješnih probnih upita: {ok_probes}/{len(self.HEALTH_PROBES)}",
+                flush=True,
+            )
+            if ok_probes >= 3:
+                with self._lock:
+                    self.consecutive_failures = 0
+                    self.outage_detected = False
+                return True
+            if rnd < max_rounds:
+                print(
+                    f"  ⏳ Archive.org trenutno usporen ili preopterećen — čekam {pause_between_rounds:.0f}s prije ponovne provjere...",
+                    flush=True,
+                )
+                time.sleep(pause_between_rounds)
+        with self._lock:
+            self.outage_detected = True
+        print(
+            "  ⚠ [SIGURNOSNI PREKID] Archive.org je nedostupan nakon 3 kruga provjere — "
+            "kandidati se NEĆE odbacivati niti brisati dok se server ne oporavi!",
+            flush=True,
+        )
+        return False
+
+
+ARCHIVE_GUARD = GlobalArchiveTrafficGuard(min_interval=0.08)
+
+
+def verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+    return ARCHIVE_GUARD.verify_archive_available(max_rounds=max_rounds, pause_between_rounds=pause_between_rounds)
+
+
+def is_archive_outage_active():
+    return bool(ARCHIVE_GUARD.outage_detected)
+
+
+def _guarded_http_request(orig_fn, self_or_method, method_or_url, *args, **kwargs):
+    is_session = orig_fn is _ORIG_SC_SESSION_REQUEST
+    url = str(method_or_url if is_session else args[0] if args else kwargs.get("url", ""))
+
+    if "supabase.co" in url:
+        kwargs["timeout"] = (6, 25)
+        return orig_fn(self_or_method, method_or_url, *args, **kwargs)
+
+    is_ia = "archive.org" in url
+    if kwargs.get("timeout") is None:
+        kwargs["timeout"] = (5.0, 12.0) if is_ia else (4.0, 10.0)
+    elif is_ia and isinstance(kwargs.get("timeout"), (int, float)) and kwargs["timeout"] < 6:
+        kwargs["timeout"] = (5.0, 12.0)
+
+    max_attempts = 3 if is_ia else 2
+    for attempt in range(max_attempts):
+        if is_ia:
+            ARCHIVE_GUARD.wait_slot(url)
+        try:
+            resp = orig_fn(self_or_method, method_or_url, *args, **kwargs)
+            if is_ia:
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    ARCHIVE_GUARD.report_congestion(url, f"HTTP {resp.status_code}")
+                    if attempt + 1 < max_attempts:
+                        time.sleep(1.5 * (attempt + 1) + random.uniform(0.3, 0.8))
+                        continue
+                elif resp.status_code in (200, 206):
+                    ARCHIVE_GUARD.report_success(url)
+            return resp
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            if is_ia:
+                ARCHIVE_GUARD.report_congestion(url, type(exc).__name__)
+            if attempt + 1 < max_attempts:
+                time.sleep(1.3 * (attempt + 1) + random.uniform(0.3, 0.7))
+                continue
+            raise
+
+
+def _guarded_session_request(self, method, url, *args, **kwargs):
+    return _guarded_http_request(_ORIG_SC_SESSION_REQUEST, self, method, url, *args, **kwargs)
+
+
+def _guarded_api_request(method, url, **kwargs):
+    return _guarded_http_request(_ORIG_SC_API_REQUEST, method, url, **kwargs)
+
+
+requests.Session.request = _guarded_session_request
+requests.api.request = _guarded_api_request
+
+
 def get_active_script_context():
     script_name = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "unknown_script.py"
     gh_run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
@@ -768,9 +939,10 @@ def has_sequel_number_mismatch(expected_titles, *candidate_texts):
     return False
 
 
-def safe_get(url, params=None, timeout=6, max_bytes=3_000_000):
-    req_timeout = (3, min(float(timeout or 6), 5.0))
-    for attempt in range(2):
+def safe_get(url, params=None, timeout=8, max_bytes=3_500_000):
+    is_ia = "archive.org" in str(url)
+    req_timeout = (5.0, max(float(timeout or 8), 10.0)) if is_ia else (4.0, max(float(timeout or 8), 7.0))
+    for attempt in range(3 if is_ia else 2):
         try:
             with session.get(url, params=params, timeout=req_timeout, stream=True) as r:
                 if r.status_code == 200:
@@ -784,13 +956,12 @@ def safe_get(url, params=None, timeout=6, max_bytes=3_000_000):
                             return None
                         chunks.append(chunk)
                     return json.loads(b"".join(chunks).decode("utf-8", errors="replace"))
-                if r.status_code in (429, 502, 503, 504) and attempt == 0:
-                    time.sleep(0.8)
+                if r.status_code in (429, 500, 502, 503, 504):
+                    time.sleep(1.2 * (attempt + 1))
                     continue
                 return None
         except Exception:
-            if attempt == 0:
-                time.sleep(0.3)
+            time.sleep(0.6 * (attempt + 1))
     return None
 
 
@@ -951,9 +1122,49 @@ def supabase_upsert(table, rows, conflict_col):
         stamped_rows = []
         for row in rows:
             r_copy = dict(row)
+            aid_val = str(r_copy.get("archive_id") or "")
+            s_url_val = str(r_copy.get("stream_url") or "")
+            is_system_row = aid_val.startswith(("checkpoint:", "tv_queue:", "tv_queue_done:", "series_seed:", "bundle_checked:"))
+
+            # Obvezno HEAD+TAIL čitanje kontejnera za svaki novi aktivni zapis sa stream_url-om
+            if not is_system_row and r_copy.get("is_valid", True) and s_url_val.startswith("http"):
+                c_ht = read_stream_head_and_tail(s_url_val)
+                if c_ht.get("confirmed_dead"):
+                    continue
+                f_sz_ht = int(c_ht.get("file_size") or 0)
+                if c_ht.get("audio_count", 0) > 0 and c_ht.get("video_count", 0) == 0 and (0 < f_sz_ht < 220_000_000):
+                    continue
+                c_rt_ht = int(c_ht.get("container_runtime_min") or 0)
+                if c_rt_ht > 0 and int(r_copy.get("archive_runtime") or 0) <= 0:
+                    r_copy["archive_runtime"] = c_rt_ht
+
+                # Provjera stvarnog trajanja iz kontejnera za filmove (uz zaštitu za Director's Cut / Extended / Redux)
+                if r_copy.get("media_type") == "movie":
+                    tmdb_rt_val = int(r_copy.get("tmdb_runtime") or 0)
+                    g_low_set = {str(g).lower() for g in (r_copy.get("genres") or [])}
+                    is_protected_niche = bool(g_low_set & {"18+ soft", "18+ hard", "18+", "klasični crtići", "disney kratki crtići", "dokumentarni"})
+                    if not is_protected_niche and tmdb_rt_val >= 70 and c_rt_ht > 0:
+                        is_ext = bool(EXTENDED_CUT_TAG_RE.search(f"{aid_val} {s_url_val} {r_copy.get('title') or ''}"))
+                        min_rt_ok = int(tmdb_rt_val * (0.55 if is_ext else 0.68))
+                        max_rt_ok = min(340, int(tmdb_rt_val * (2.35 if is_ext else 1.65)))
+                        if c_rt_ht < min_rt_ok or c_rt_ht > max_rt_ok:
+                            continue
+
+                # Osiguraj hrvatski opis i latinični/hrvatski naslov ako je prazan ili na engleskom
+                t_val = str(r_copy.get("title") or "").strip()
+                if t_val and NON_LATIN_TITLE_RE.search(t_val):
+                    tr_t = translate_to_croatian(t_val)
+                    if tr_t and not NON_LATIN_TITLE_RE.search(tr_t):
+                        r_copy["title"] = tr_t
+                d_val = str(r_copy.get("description_hr") or "").strip()
+                if d_val and is_text_untranslated_to_croatian(d_val):
+                    r_copy["description_hr"] = translate_to_croatian(d_val)
+
             r_copy["last_updated_by"] = f"{script_name} | {run_id}"
             stamped_rows.append(r_copy)
         rows = stamped_rows
+        if not rows:
+            return []
 
     url = f"{SUPABASE_URL}/rest/v1/{table}?on_conflict={conflict_col}"
     try:
@@ -1614,6 +1825,130 @@ def inspect_media_container_full(stream_url, http_session=None):
     return res
 
 
+
+def _sc_parse_mp4_mvhd_minutes(buf):
+    if not buf:
+        return 0
+    idx = buf.find(b"mvhd")
+    if idx < 0 or idx + 24 >= len(buf):
+        return 0
+    try:
+        ver = buf[idx + 4]
+        if ver == 0 and idx + 24 <= len(buf):
+            ts, dur = struct.unpack(">II", buf[idx + 16:idx + 24])
+            if ts > 0 and dur > 0:
+                m = int(round((dur / float(ts)) / 60.0))
+                if 1 <= m <= 600:
+                    return m
+        elif ver == 1 and idx + 36 <= len(buf):
+            ts, dur = struct.unpack(">IQ", buf[idx + 24:idx + 36])
+            if ts > 0 and dur > 0:
+                m = int(round((dur / float(ts)) / 60.0))
+                if 1 <= m <= 600:
+                    return m
+    except Exception:
+        pass
+    return 0
+
+
+def _sc_parse_mkv_duration_minutes(buf):
+    if not buf or b"\x1a\x45\xdf\xa3" not in buf[:64]:
+        return 0
+    try:
+        ts_scale = 1000000
+        ts_idx = buf.find(b"\x2a\xd7\xb1")
+        if 0 <= ts_idx and ts_idx + 8 < len(buf):
+            sz_b = buf[ts_idx + 3]
+            if sz_b & 0x80:
+                sz = sz_b & 0x7F
+                if 1 <= sz <= 8 and ts_idx + 4 + sz <= len(buf):
+                    val = int.from_bytes(buf[ts_idx + 4:ts_idx + 4 + sz], "big")
+                    if val > 0:
+                        ts_scale = val
+        dur_idx = buf.find(b"\x44\x89")
+        if 0 <= dur_idx and dur_idx + 7 < len(buf):
+            sz_b = buf[dur_idx + 2]
+            if sz_b == 0x84 and dur_idx + 7 <= len(buf):
+                ticks = struct.unpack(">f", buf[dur_idx + 3:dur_idx + 7])[0]
+                m = int(round(((ticks * ts_scale) / 1e9) / 60.0))
+                if 1 <= m <= 600:
+                    return m
+            elif sz_b == 0x88 and dur_idx + 11 <= len(buf):
+                ticks = struct.unpack(">d", buf[dur_idx + 3:dur_idx + 11])[0]
+                m = int(round(((ticks * ts_scale) / 1e9) / 60.0))
+                if 1 <= m <= 600:
+                    return m
+    except Exception:
+        pass
+    return 0
+
+
+def read_stream_head_and_tail(stream_url, http_session=None):
+    """Obavezno čitanje početka (HEAD 0-256KB) i kraja (TAIL zadnjih 512KB) kontejnera."""
+    c_info = inspect_media_container_full(stream_url, http_session=http_session)
+    f_size = int(c_info.get("file_size") or 0)
+    c_info = dict(c_info)
+    c_info["container_runtime_min"] = 0
+    c_info["io_inconclusive"] = False
+    c_info["confirmed_dead"] = False
+    if not stream_url or not str(stream_url).startswith("http"):
+        c_info["confirmed_dead"] = True
+        return c_info
+
+    sess = http_session or session
+    try:
+        r_head = sess.get(
+            stream_url,
+            headers={"Range": "bytes=0-262143"},
+            allow_redirects=True,
+            timeout=(6.0, 15.0),
+        )
+        if r_head.status_code in (200, 206):
+            buf_h = r_head.content or b""
+            if f_size <= 0:
+                cr = r_head.headers.get("Content-Range") or ""
+                if "/" in cr:
+                    try:
+                        f_size = int(cr.split("/")[-1].strip())
+                        c_info["file_size"] = f_size
+                    except Exception:
+                        pass
+            rt_h = _sc_parse_mp4_mvhd_minutes(buf_h) or _sc_parse_mkv_duration_minutes(buf_h)
+            if rt_h > 0:
+                c_info["container_runtime_min"] = rt_h
+        elif r_head.status_code in (429, 500, 502, 503, 504):
+            c_info["io_inconclusive"] = True
+            return c_info
+        elif r_head.status_code in (403, 404, 410, 451):
+            c_info["confirmed_dead"] = True
+            return c_info
+    except Exception:
+        if f_size <= 0:
+            c_info["io_inconclusive"] = True
+            return c_info
+
+    if f_size > 524288 and c_info["container_runtime_min"] == 0:
+        try:
+            tail_start = max(0, f_size - 524288)
+            r_tail = sess.get(
+                stream_url,
+                headers={"Range": f"bytes={tail_start}-{f_size - 1}"},
+                allow_redirects=True,
+                timeout=(6.0, 15.0),
+            )
+            if r_tail.status_code in (200, 206):
+                buf_t = r_tail.content or b""
+                rt_t = _sc_parse_mp4_mvhd_minutes(buf_t) or _sc_parse_mkv_duration_minutes(buf_t)
+                if rt_t > 0:
+                    c_info["container_runtime_min"] = rt_t
+            elif r_tail.status_code in (429, 500, 502, 503, 504):
+                c_info["io_inconclusive"] = True
+        except Exception:
+            pass
+
+    return c_info
+
+
 def inspect_stream_audio_tracks(stream_url):
     info = inspect_media_container_full(stream_url)
     return info["audio_count"], info["langs"]
@@ -2269,7 +2604,9 @@ def probe_video_container_title(stream_url, http_session=None):
 
 
 def get_archive_item_details(identifier, min_size_mb=35, allow_mkv=True):
-    meta = safe_get(f"https://archive.org/metadata/{identifier}", timeout=6, max_bytes=3_500_000)
+    meta = safe_get(f"https://archive.org/metadata/{identifier}", timeout=10, max_bytes=4_000_000)
+    if meta is None:
+        return [], {"_transient_error": True}
     if not meta or meta.get("is_dark") or meta.get("is_restricted"):
         return [], {}
 

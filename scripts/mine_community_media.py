@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     EXTENDED_CUT_TAG_RE,
     PRO_WRESTLING_AND_PPV_RE,
     SB_HEADERS,
@@ -124,6 +126,8 @@ def flush_rejected_buffer(force=False):
 
 
 def record_rejected_archive_id(ident, title, rel_year, existing_archive_ids):
+    if is_archive_outage_active():
+        return
     if not ident or ident.startswith("http"):
         return
     if isinstance(rel_year, list):
@@ -618,6 +622,8 @@ def run_community_media_sync():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_CM_SYNC_SECONDS
     print("=== [USER UPLOADS] Rudarenje korisničkih filmskih uploadova (opensource_movies + additional_collections_video) ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     tmdb_version_counts, tmdb_best_tier = build_movie_version_maps(all_movie_rows)

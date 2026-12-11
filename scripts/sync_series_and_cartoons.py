@@ -40,6 +40,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     MAINSTREAM_PRODUCTION_COUNTRIES,
     MAINSTREAM_PRODUCTION_LANGS,
     PRO_WRESTLING_AND_PPV_RE,
@@ -2206,6 +2208,8 @@ def run_series_and_cartoons_sync():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_SYNC_DURATION_SECONDS
     print("=== [SERIJE I CRTIĆI] Pokretanje hijerarhijske sinkronizacije serija, Ex-Yu i klasičnih crtića ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     _, seen_tmdb_series, _, existing_series_rows = fetch_existing_catalog_state("series")
     def enforce_complete_s1_on_all_active_series(rows):

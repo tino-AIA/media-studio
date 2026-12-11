@@ -39,6 +39,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     EXTENDED_CUT_TAG_RE,
     NON_LATIN_TITLE_RE,
     TMDB_API_KEY,
@@ -357,6 +359,8 @@ def flush_rejected_buffer(force=False):
 
 
 def record_rejected_archive_id(ident, title, rel_year, existing_archive_ids):
+    if is_archive_outage_active():
+        return
     if not ident or ident.startswith("http"):
         return
     if isinstance(rel_year, list):
@@ -3015,6 +3019,8 @@ def run_movies_sync():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MOVIES_SYNC_SECONDS
     print(f"=== [FILMOVI] Pokretanje brze hijerarhijske sinkronizacije igranih, animiranih i Ex-Yu filmova ({MIN_MOVIE_YEAR}.–{MAX_MOVIE_YEAR}.) ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
     c_arch_ids, c_tmdb_ids, _, _ = fetch_existing_catalog_state("concert")
     existing_archive_ids.update(c_arch_ids)

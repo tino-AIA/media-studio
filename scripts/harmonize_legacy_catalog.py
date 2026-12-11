@@ -37,6 +37,8 @@ requests.api.request = _fast_api_request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     SB_HEADERS,
     NON_LATIN_TITLE_RE,
     SUPABASE_URL,
@@ -1018,6 +1020,8 @@ def run_harmonize_legacy_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_DURATION_SECONDS
     print("=== [HARMONIZE LEGACY CATALOG v4] Potpuna harmonizacija cijelog kataloga (filmovi, serije, streamovi, autori) ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     # Poseban popravak: Song Of The South (4K) iz koncerata u Disney filmove (tmdb_id=12312)
     try:

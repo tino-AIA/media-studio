@@ -43,6 +43,8 @@ requests.api.request = _enforced_api_request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sync_common import (
+    is_archive_outage_active,
+    verify_archive_org_available,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
     TMDB_API_KEY,
@@ -208,6 +210,8 @@ def run_fix_cartoon_movie_mixups():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_DURATION_SECONDS
     print("=== [FIX CARTOON / MOVIE MIXUPS] Čišćenje crtića pod igranim filmovima i razdvajanje žanrova ===", flush=True)
+    if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
+        return
 
     existing_archive_ids, _, _, all_rows = fetch_existing_catalog_state(None)
     active_movies = [r for r in all_rows if r.get("is_valid", True) and r.get("media_type") == "movie"]
