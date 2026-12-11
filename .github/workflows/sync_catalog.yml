@@ -4,12 +4,12 @@ on:
   schedule:
     # Ciklus A (svaka 4 dana u 03:00 UTC): glavni izvori, serije, franšize, audit (top 3 kopije) i R2 mirror
     - cron: '0 3 */4 * *'
-    # Ciklus B (svakih 10 dana u 05:00 UTC): 18+, koncerti, autori, povrat filmova (pop=50), audit i R2 mirror
+    # Ciklus B (svakih 10 dana u 05:00 UTC): 18+, koncerti, autori, audit i R2 mirror
     - cron: '0 5 */10 * *'
   workflow_dispatch:
     inputs:
       target:
-        description: 'Što sinkronizirati (all, cycle_4d, cycle_10d, export_mirror, harmonize_legacy, sync_silo, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, unpack_multi_film_bundles, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, audit_disney_animation, audit_concerts, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams, tag_christmas_movies, clean_exyu_cartoons, rollback_mass_restore, restore_good_movies, rescue_disabled_dry_run, rescue_disabled, rollback_list, rollback_last, rollback_auto)'
+        description: 'Što sinkronizirati (all, cycle_4d, cycle_10d, export_mirror, harmonize_legacy, sync_silo, radar_sniffer, authors, franchises, mine_franchises, mine_tmdb, unpack_packages, unpack_multi_film_bundles, fix_cartoon_mixups, movies, hidden_hd_movies, trusted_uploaders, adult_movies, categorize_adult, repair_disabled, audit_catalog, audit_disney_animation, audit_concerts, community_media_search, series_cartoons, concerts, directors_search, franchises_search, export_layers, disguised_videos, check_dead_streams, tag_christmas_movies, clean_exyu_cartoons, rollback_mass_restore, rescue_disabled_dry_run, rescue_disabled, rollback_list, rollback_last, rollback_auto)'
         required: true
         default: 'cycle_4d'
         type: choice
@@ -48,7 +48,6 @@ on:
           - tag_christmas_movies
           - clean_exyu_cartoons
           - rollback_mass_restore
-          - restore_good_movies
           - rescue_disabled_dry_run
           - rescue_disabled
           - rollback_list
@@ -230,28 +229,6 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python scripts/sync_concerts.py
 
-  restore-good-movies:
-    if: >-
-      (github.event_name == 'schedule' && github.event.schedule == '0 5 */10 * *') ||
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'restore_good_movies'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install dependencies
-        run: pip install requests
-      - name: Restore Valid Mainstream Movies with popularity_score=50
-        env:
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python -u scripts/restore_good_50_movies.py
-
   # =========================================================================
   # 2. DRUGI VAL: TRUSTED UPLOADERS (4 DANA) I AUTORI (10 DANA)
   # =========================================================================
@@ -282,7 +259,7 @@ jobs:
         run: python -u scripts/mine_trusted_uploaders.py
 
   sync-authors:
-    needs: [mine-adult-movies, sync-concerts, restore-good-movies]
+    needs: [mine-adult-movies, sync-concerts]
     if: >-
       always() && (
         (github.event_name == 'schedule' && github.event.schedule == '0 5 */10 * *') ||
@@ -850,7 +827,7 @@ jobs:
 
   keep-repo-alive:
     if: always()
-    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, unpack-multi-film-bundles, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, audit-concerts, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers, check-dead-streams, tag-christmas-movies, clean-exyu-cartoons, rollback-mass-restore, smart-rollback-inspector, restore-good-movies, harmonize-legacy-catalog, sync-silo-series, rescue-disabled-items, export-catalog-mirror]
+    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, unpack-multi-film-bundles, fix-cartoon-movie-mixups, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, repair-disabled-movies, audit-and-upgrade-catalog, audit-concerts, sync-community-media, sync-series-cartoons, sync-concerts, search-directors-archive, search-franchises-archive, export-archive-layers, check-dead-streams, tag-christmas-movies, clean-exyu-cartoons, rollback-mass-restore, smart-rollback-inspector, harmonize-legacy-catalog, sync-silo-series, rescue-disabled-items, export-catalog-mirror]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
