@@ -38,7 +38,7 @@ _ORIG_API_REQUEST = requests.api.request
 
 class _ArchiveRateController:
     """Globalni limiter i zaštita od zagušenja / blokade na Archive.org-u."""
-    def __init__(self, min_interval=0.11):
+    def __init__(self, min_interval=0.075):
         self._lock = threading.Lock()
         self._min_interval = min_interval
         self._next_allowed = 0.0
@@ -65,12 +65,11 @@ class _ArchiveRateController:
         with self._lock:
             self.throttle_events += 1
             now = time.monotonic()
-            # Povećaj razmak i pauziraj sve dretve 4-7 sekundi da se Archive.org rastereti
-            self._min_interval = min(0.35, self._min_interval + 0.02)
-            self._cooldown_until = max(self._cooldown_until, now + random.uniform(4.0, 7.0))
+            self._min_interval = min(0.30, self._min_interval + 0.015)
+            self._cooldown_until = max(self._cooldown_until, now + random.uniform(3.5, 6.5))
 
 
-_RATE_CTRL = _ArchiveRateController(min_interval=0.11)
+_RATE_CTRL = _ArchiveRateController(min_interval=0.075)
 
 
 def _smart_http_request(orig_fn, self_or_method, method_or_url, *args, **kwargs):
@@ -95,14 +94,14 @@ def _smart_http_request(orig_fn, self_or_method, method_or_url, *args, **kwargs)
             if is_ia and resp.status_code in (429, 500, 502, 503, 504):
                 _RATE_CTRL.report_congestion(url, f"HTTP {resp.status_code}")
                 if attempt + 1 < max_attempts:
-                    time.sleep(1.5 * (attempt + 1) + random.uniform(0.2, 0.8))
+                    time.sleep(1.4 * (attempt + 1) + random.uniform(0.2, 0.7))
                     continue
             return resp
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
             if is_ia:
                 _RATE_CTRL.report_congestion(url, type(exc).__name__)
             if attempt + 1 < max_attempts:
-                time.sleep(1.2 * (attempt + 1) + random.uniform(0.2, 0.7))
+                time.sleep(1.2 * (attempt + 1) + random.uniform(0.2, 0.6))
                 continue
             raise
 
@@ -164,8 +163,8 @@ mem_lock = threading.RLock()
 
 def _create_fresh_http_session():
     sess = requests.Session()
-    sess.headers.update({"User-Agent": "MediaStudioCatalogAudit/2.1 (+https://archive.org)"})
-    adp = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=0)
+    sess.headers.update({"User-Agent": "MediaStudioCatalogAudit/2.2 (+https://archive.org)"})
+    adp = requests.adapters.HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=0)
     sess.mount("https://", adp)
     sess.mount("http://", adp)
     if hasattr(sc, "session"):
@@ -202,10 +201,37 @@ GENERIC_FILENAME_STEM_RE = re.compile(
     r"m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|[0-9a-f]{10,}|[a-z0-9]{10,})$"
 )
 
+# Sveobuhvatna zaštita za Director's Cut, Extended, Redux (npr. Dina Redux / Apocalypse Now Redux),
+# Spicediver, Workprint, Assembly Cut, Ultimate Cut, Open Matte, Despecialized, Final Cut, Uncut, Criterion, itd.
 SPECIAL_EDITION_PROTECT_RE = re.compile(
     r"(?i)(?:" + EXTENDED_CUT_TAG_RE.pattern.replace("(?i)", "", 1) +
-    r"|\b(?:special\s+edition|ultimate\s+edition|collector'?s?\s+edition|anniversary\s+edition|"
-    r"criterion|restored|remastered|theatrical\s+edition|theatrical\s+version|international\s+cut)\b)"
+    r"|\b(?:redux|spicediver|final[\s._-]*cut|assembly[\s._-]*cut|workprint|rough[\s._-]*cut|"
+    r"special[\s._-]*edition|ultimate[\s._-]*(?:cut|edition)|collector'?s?[\s._-]*edition|"
+    r"anniversary[\s._-]*edition|criterion|restored|remastered|4k[\s._-]*remaster|"
+    r"theatrical[\s._-]*(?:cut|edition|version)|international[\s._-]*(?:cut|version)|"
+    r"tv[\s._-]*(?:cut|version|edition)|television[\s._-]*(?:cut|version|edition)|"
+    r"uncut|unrated|open[\s._-]*matte|despecialized|4k77|4k80|4k83|"
+    r"alternat(?:e|ive)[\s._-]*(?:cut|edition|version|ending)|"
+    r"complete[\s._-]*(?:cut|version)|integral[\s._-]*(?:cut|version)|"
+    r"hybrid[\s._-]*(?:cut|edition)|colorized|black[\s._-]*and[\s._-]*white)\b)"
+)
+
+# Tagovi verzija koji se uklanjaju iz imena datoteke prilikom usporedbe s čistim TMDB naslovom
+EDITION_STRIP_FOR_TITLE_COMPARE_RE = re.compile(
+    r"(?i)\b(?:redux|spicediver|director'?s?[\s._-]*cut|extended(?:[\s._-]*(?:cut|edition|version))?|"
+    r"final[\s._-]*cut|assembly[\s._-]*cut|workprint|rough[\s._-]*cut|"
+    r"special[\s._-]*edition|ultimate[\s._-]*(?:cut|edition)|collector'?s?[\s._-]*edition|"
+    r"anniversary[\s._-]*edition|criterion(?:[\s._-]*collection)?|restored|remastered|"
+    r"theatrical[\s._-]*(?:cut|edition|version)|international[\s._-]*(?:cut|version)|"
+    r"tv[\s._-]*(?:cut|version|edition)|uncut|unrated|open[\s._-]*matte|despecialized|"
+    r"4k77|4k80|4k83|alternat(?:e|ive)[\s._-]*(?:cut|edition|version|ending)|"
+    r"hybrid[\s._-]*(?:cut|edition)|colorized)\b"
+)
+
+# Očiti parodijski ili tuđi mashupovi koji NISU legitimne verzije filma
+FAKE_PARODY_MASHUP_RE = re.compile(
+    r"(?i)\b(?:anti-cheese|de-feminized|minecraft[\s._-]*movie|gameplay|walkthrough|cutscenes|"
+    r"reaction|review|ending[\s._-]*explained|video[\s._-]*essay|audio[\s._-]*book|audiobook)\b"
 )
 
 CONTAINER_ENCODER_WATERMARK_RE = re.compile(
@@ -487,10 +513,47 @@ def _parse_mp4_mvhd_duration_minutes(buf):
     return 0
 
 
+def _parse_mkv_duration_minutes(buf):
+    """Izvlači stvarno trajanje (u minutama) iz Matroska (MKV/WebM) SegmentInfo zaglavlja."""
+    if not buf or b"\x1a\x45\xdf\xa3" not in buf[:64]:
+        return 0
+    try:
+        # TimestampScale element ID: 0x2AD7B1 (zadano 1_000_000 ns)
+        ts_scale = 1000000
+        ts_idx = buf.find(b"\x2a\xd7\xb1")
+        if 0 <= ts_idx and ts_idx + 8 < len(buf):
+            sz_byte = buf[ts_idx + 3]
+            if sz_byte & 0x80:
+                sz = sz_byte & 0x7F
+                if 1 <= sz <= 8 and ts_idx + 4 + sz <= len(buf):
+                    val = int.from_bytes(buf[ts_idx + 4:ts_idx + 4 + sz], "big")
+                    if val > 0:
+                        ts_scale = val
+        # Duration element ID: 0x4489 (float32 ili float64)
+        dur_idx = buf.find(b"\x44\x89")
+        if 0 <= dur_idx and dur_idx + 7 < len(buf):
+            sz_byte = buf[dur_idx + 2]
+            if sz_byte == 0x84 and dur_idx + 7 <= len(buf):
+                dur_ticks = struct.unpack(">f", buf[dur_idx + 3:dur_idx + 7])[0]
+                secs = (dur_ticks * ts_scale) / 1e9
+                mins = int(round(secs / 60.0))
+                if 1 <= mins <= 600:
+                    return mins
+            elif sz_byte == 0x88 and dur_idx + 11 <= len(buf):
+                dur_ticks = struct.unpack(">d", buf[dur_idx + 3:dur_idx + 11])[0]
+                secs = (dur_ticks * ts_scale) / 1e9
+                mins = int(round(secs / 60.0))
+                if 1 <= mins <= 600:
+                    return mins
+    except Exception:
+        pass
+    return 0
+
+
 def _read_head_and_tail_full(s_url, archive_id=""):
     """
-    Učitava HEAD + TAIL kontejnera uz zaštitu od Archive.org zagušenja.
-    Ako mreža zakaže ili vrati privremeni 429/503, označava `io_inconclusive=True` kako film NE bi bio lažno odbačen.
+    Učitava HEAD + TAIL kontejnera (MP4 + MKV trajanje, audio/video trake, IMDb/naslov tagovi)
+    uz zaštitu od Archive.org zagušenja (`io_inconclusive=True` ako mreža privremeno zakaže).
     """
     c_info = inspect_media_container_full(s_url, http_session=_HTTP_SESSION)
     f_size = int(c_info.get("file_size") or 0)
@@ -498,56 +561,57 @@ def _read_head_and_tail_full(s_url, archive_id=""):
     c_info["confirmed_dead"] = False
     c_info["io_inconclusive"] = False
 
-    head_status = 0
-    head_buf = b""
-    try:
-        r_head = _HTTP_SESSION.get(
-            s_url,
-            headers={"Range": "bytes=0-262143"},
-            allow_redirects=True,
-            timeout=(6.0, 15.0),
-        )
-        head_status = r_head.status_code
-        if head_status in (200, 206):
-            head_buf = r_head.content or b""
-            if f_size <= 0:
-                cr = r_head.headers.get("Content-Range") or ""
-                if "/" in cr:
-                    try:
-                        f_size = int(cr.split("/")[-1].strip())
-                        c_info["file_size"] = f_size
-                    except Exception:
-                        pass
-            rt_m = _parse_mp4_mvhd_duration_minutes(head_buf)
-            if rt_m > 0:
-                c_info["container_runtime_min"] = rt_m
-        elif head_status in (429, 500, 502, 503, 504):
-            c_info["io_inconclusive"] = True
-            return c_info
-        elif head_status in (403, 404, 410, 451):
-            # Prije nego što stream proglasimo mrtvim, provjeravamo Archive.org metadata API
-            # (štiti od privremene blokade jednog iaXXXX čvora!)
-            ia_md = get_archive_item_metadata_on_demand(archive_id)
-            if ia_md is None:
+    # Ako kontejner već ima ugrađene tekstualne naslove/IMDb/audio podatke i veličinu, očitan je uspješno
+    already_parsed_rich = bool(
+        f_size > 0 and (c_info.get("titles") or c_info.get("imdb_id") or c_info.get("langs") or c_info.get("track_names"))
+    )
+
+    if not already_parsed_rich or f_size <= 0:
+        try:
+            r_head = _HTTP_SESSION.get(
+                s_url,
+                headers={"Range": "bytes=0-262143"},
+                allow_redirects=True,
+                timeout=(6.0, 15.0),
+            )
+            head_status = r_head.status_code
+            if head_status in (200, 206):
+                head_buf = r_head.content or b""
+                if f_size <= 0:
+                    cr = r_head.headers.get("Content-Range") or ""
+                    if "/" in cr:
+                        try:
+                            f_size = int(cr.split("/")[-1].strip())
+                            c_info["file_size"] = f_size
+                        except Exception:
+                            pass
+                rt_m = _parse_mp4_mvhd_duration_minutes(head_buf) or _parse_mkv_duration_minutes(head_buf)
+                if rt_m > 0:
+                    c_info["container_runtime_min"] = rt_m
+            elif head_status in (429, 500, 502, 503, 504):
                 c_info["io_inconclusive"] = True
                 return c_info
-            if ia_md.get("is_dark_or_deleted"):
-                c_info["confirmed_dead"] = True
+            elif head_status in (403, 404, 410, 451):
+                ia_md = get_archive_item_metadata_on_demand(archive_id)
+                if ia_md is None:
+                    c_info["io_inconclusive"] = True
+                    return c_info
+                if ia_md.get("is_dark_or_deleted"):
+                    c_info["confirmed_dead"] = True
+                    return c_info
+                fn_raw = unquote(s_url.split("/")[-1]) if "/" in s_url else ""
+                if fn_raw and fn_raw not in (ia_md.get("file_names") or set()):
+                    c_info["confirmed_dead"] = True
+                    return c_info
+                c_info["io_inconclusive"] = True
                 return c_info
-            fn_raw = unquote(s_url.split("/")[-1]) if "/" in s_url else ""
-            if fn_raw and fn_raw not in (ia_md.get("file_names") or set()):
-                c_info["confirmed_dead"] = True
+        except Exception:
+            if f_size <= 0:
+                c_info["io_inconclusive"] = True
                 return c_info
-            # Stavka i datoteka postoje u Archive.org metadati, znači da je čvor samo privremeno zagušen!
-            c_info["io_inconclusive"] = True
-            return c_info
-    except Exception:
-        if f_size <= 0:
-            c_info["io_inconclusive"] = True
-            return c_info
 
-    # Za velike fajlove obavezno čitamo i TAIL (zadnjih 512 KB) ako trajanje nije bilo u HEAD-u
-    if f_size > 524288 and c_info["container_runtime_min"] == 0:
+    # Za velike fajlove gdje trajanje još nije pronađeno u HEAD-u, čitamo i TAIL (zadnjih 512 KB)
+    if f_size > 524288 and c_info["container_runtime_min"] == 0 and not already_parsed_rich:
         try:
             tail_start = max(0, f_size - 524288)
             r_tail = _HTTP_SESSION.get(
@@ -558,7 +622,7 @@ def _read_head_and_tail_full(s_url, archive_id=""):
             )
             if r_tail.status_code in (200, 206):
                 tail_buf = r_tail.content or b""
-                rt_tail = _parse_mp4_mvhd_duration_minutes(tail_buf)
+                rt_tail = _parse_mp4_mvhd_duration_minutes(tail_buf) or _parse_mkv_duration_minutes(tail_buf)
                 if rt_tail > 0:
                     c_info["container_runtime_min"] = rt_tail
             elif r_tail.status_code in (429, 500, 502, 503, 504):
@@ -590,9 +654,16 @@ def _roman_to_arabic_tokens(s):
     return re.sub(r"\b(?:ii|iii|iv|v|vi|vii|viii|ix|x)\b", _repl, str(s or ""), flags=re.I)
 
 
+def _strip_edition_tags_from_title(text):
+    """Uklanja 'Redux', 'Spicediver', 'Director's Cut', 'Extended', 'Workprint', 'Open Matte' itd. radi čiste usporedbe naslova."""
+    s = EDITION_STRIP_FOR_TITLE_COMPARE_RE.sub(" ", str(text or ""))
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _normalize_compact(text):
     raw_unbracketed = re.sub(r"^\s*\[([^\]]+)\]", r"\1", str(text or ""))
-    raw_arabic = _roman_to_arabic_tokens(raw_unbracketed)
+    raw_no_ed = _strip_edition_tags_from_title(raw_unbracketed)
+    raw_arabic = _roman_to_arabic_tokens(raw_no_ed)
     norm = normalize_for_exact_title_compare(raw_arabic)
     if not norm:
         return ""
@@ -601,7 +672,8 @@ def _normalize_compact(text):
 
 
 def _title_tokens(text):
-    norm = normalize_for_exact_title_compare(text)
+    cleaned_ed = _strip_edition_tags_from_title(text)
+    norm = normalize_for_exact_title_compare(cleaned_ed)
     if not norm:
         return set()
     norm_ascii = _strip_accents_basic(norm)
@@ -609,7 +681,7 @@ def _title_tokens(text):
 
 
 def _build_acronym(title_text):
-    words = re.findall(r"[a-z0-9]+", _strip_accents_basic(str(title_text or "")))
+    words = re.findall(r"[a-z0-9]+", _strip_accents_basic(_strip_edition_tags_from_title(title_text)))
     if len(words) < 3:
         return ""
     return "".join(w[0] for w in words if w)
@@ -618,11 +690,12 @@ def _build_acronym(title_text):
 def _candidate_matches_any_expected(candidate_text, expected_titles):
     if not candidate_text or not expected_titles:
         return False
-    cand_norm = normalize_for_exact_title_compare(candidate_text)
+    cand_cleaned = _strip_edition_tags_from_title(candidate_text)
+    cand_norm = normalize_for_exact_title_compare(cand_cleaned)
     if not cand_norm or len(cand_norm) < 2:
         return False
     cand_ascii = _strip_accents_basic(cand_norm)
-    cand_compact = _normalize_compact(candidate_text)
+    cand_compact = _normalize_compact(cand_cleaned)
 
     expected_norms = set()
     expected_compacts = set()
@@ -630,14 +703,15 @@ def _candidate_matches_any_expected(candidate_text, expected_titles):
     for t in expected_titles:
         if not t:
             continue
-        n = normalize_for_exact_title_compare(t)
+        t_clean = _strip_edition_tags_from_title(t)
+        n = normalize_for_exact_title_compare(t_clean)
         if n:
             expected_norms.add(n)
             expected_norms.add(_strip_accents_basic(n))
-        c = _normalize_compact(t)
+        c = _normalize_compact(t_clean)
         if len(c) >= 2:
             expected_compacts.add(c)
-        acr = _build_acronym(t)
+        acr = _build_acronym(t_clean)
         if len(acr) >= 4:
             expected_acronyms.add(acr)
 
@@ -663,7 +737,7 @@ def _candidate_matches_any_expected(candidate_text, expected_titles):
     if titles_match_flexibly(cand_norm, expected_norms) or titles_match_flexibly(cand_ascii, expected_norms):
         return True
 
-    cand_words = _title_tokens(candidate_text)
+    cand_words = _title_tokens(cand_cleaned)
     if not cand_words:
         return False
 
@@ -813,8 +887,8 @@ def _is_series_episode_intruder(aid, fn_decoded, title, details, expected_titles
 
 def inspect_row_for_mismatch(row, check_containers=True):
     """
-    Obavezno provodi HEAD + TAIL inspekciju kontejnera uz zaštitu od Archive.org zagušenja/timeouta.
-    Ako se kontejner nije mogao očitati zbog privremenog zagušenja (`io_inconclusive`), film se NE odbacuje lažno.
+    Obavezno provodi HEAD + TAIL inspekciju kontejnera uz zaštitu od Archive.org zagušenja/timeouta
+    te punu podršku za posebne verzije filmova (Director's Cut, Extended, Redux, Spicediver, Workprint, Open Matte...).
     """
     aid = str(row.get("archive_id") or "").strip()
     title = str(row.get("title") or "").strip()
@@ -832,10 +906,11 @@ def inspect_row_for_mismatch(row, check_containers=True):
     stem_raw = os.path.splitext(os.path.basename(fn_decoded))[0]
     stem_no_ia = _detach_glued_year(re.sub(r"(?i)\.ia$", "", stem_raw).strip())
     file_and_id_blob = f"{aid} {fn_decoded}"
+    full_context_blob = f"{title} {file_and_id_blob}"
 
     is_dual_or_subbed_release = bool(DUAL_OR_SUBBED_RELEASE_RE.search(file_and_id_blob))
-    is_special_cut = bool(SPECIAL_EDITION_PROTECT_RE.search(f"{title} {file_and_id_blob}"))
-    is_fanedit_cut = bool(re.search(r"(?i)\b(?:fanedit|fan[\s._-]*edit|anti-cheese|de-feminized)\b", file_and_id_blob))
+    is_fake_mashup = bool(FAKE_PARODY_MASHUP_RE.search(file_and_id_blob))
+    is_special_cut = bool(SPECIAL_EDITION_PROTECT_RE.search(full_context_blob)) and not is_fake_mashup
 
     details = get_tmdb_movie_details(mid) if mid > 0 else None
     expected_titles = get_all_tmdb_known_titles(mid, details=details, local_title=title)
@@ -876,9 +951,10 @@ def inspect_row_for_mismatch(row, check_containers=True):
         track_names = c_info.get("track_names") or []
 
         if track_names:
-            has_allowed_tname = any(_track_name_matches_allowed_lang(tn, orig_lang) for tn in track_names)
-            has_foreign_tname = any(_track_name_looks_foreign(tn, orig_lang) for tn in track_names)
-            if has_foreign_tname and not has_allowed_tname:
+            allowed_tnames = [tn for tn in track_names if _track_name_matches_allowed_lang(tn, orig_lang)]
+            foreign_tnames = [tn for tn in track_names if _track_name_looks_foreign(tn, orig_lang)]
+            # Odbacujemo samo kad postoje strane trake, nema dopuštenih traka I sve audio trake su imenovane kao strane
+            if foreign_tnames and not allowed_tnames and len(foreign_tnames) >= max(1, track_cnt):
                 return True, "CONTAINER_AUDIO_DUB", f"Kontejner naziv trake strani ({track_names[:3]}) != {orig_lang} ({size_gb:.2f} GB)"
 
         if track_cnt >= 1 and track_langs and not (track_langs & {"und", "zxx"}):
@@ -899,6 +975,8 @@ def inspect_row_for_mismatch(row, check_containers=True):
     for ct in container_titles:
         if OBVIOUS_NON_MOVIE_INTRUDER_RE.search(ct):
             return True, "CONTAINER_INTRUDER_TITLE", f"Ugrađeni naslov u kontejneru '{ct}' ({size_gb:.2f} GB)"
+        if SPECIAL_EDITION_PROTECT_RE.search(ct) and not FAKE_PARODY_MASHUP_RE.search(ct):
+            is_special_cut = True
         if expected_titles and _candidate_matches_any_expected(ct, expected_titles):
             container_confirmed_film = True
 
@@ -918,7 +996,7 @@ def inspect_row_for_mismatch(row, check_containers=True):
     if OBVIOUS_NON_MOVIE_INTRUDER_RE.search(file_and_id_blob) and not container_confirmed_film:
         return True, "NON_MOVIE_INTRUDER", f"Koncert/intervju/emisija umjesto filma: {fn_decoded}"
 
-    # 4. Provjera TMDB detalja
+    # 4. Provjera TMDB detalja uz punu toleranciju za Director's Cut / Extended / Redux / Spicediver / Workprint
     if details:
         rel_date = details.get("release_date") or ""
         status = str(details.get("status") or "")
@@ -934,14 +1012,18 @@ def inspect_row_for_mismatch(row, check_containers=True):
         eff_actual_rt = container_rt if container_rt > 0 else arch_rt
 
         if container_rt > 0 and eff_tmdb_rt >= 70:
-            if int(eff_tmdb_rt * 0.88) <= container_rt <= int(eff_tmdb_rt * 1.15):
+            if is_special_cut:
+                if int(eff_tmdb_rt * 0.55) <= container_rt <= min(340, int(eff_tmdb_rt * 2.35)):
+                    container_confirmed_film = True
+            elif int(eff_tmdb_rt * 0.88) <= container_rt <= int(eff_tmdb_rt * 1.15):
                 container_confirmed_film = True
 
         is_doc = 99 in (details.get("genre_ids") or [])
         if not is_doc and eff_tmdb_rt >= 70 and eff_actual_rt > 0:
-            if is_special_cut and not is_fanedit_cut:
-                min_ok = int(eff_tmdb_rt * 0.65)
-                max_ok = min(295, int(eff_tmdb_rt * 2.10))
+            if is_special_cut:
+                # Director's Cut / Extended / Redux / Spicediver / Workprint / TV Cut: široki raspon (0.55x - 2.35x)
+                min_ok = int(eff_tmdb_rt * 0.55)
+                max_ok = min(340, int(eff_tmdb_rt * 2.35))
             else:
                 min_ok = int(eff_tmdb_rt * 0.68)
                 max_ok = max(int(eff_tmdb_rt * 1.45), min(255, int(eff_tmdb_rt * 1.75)))
@@ -1013,9 +1095,10 @@ def run_audit_mismatched_streams():
     title_filter = _parse_cli_str("--filter", "").lower()
 
     mode_lbl = "AKTIVNO GAŠENJE (is_valid=false)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.1] Način: {mode_lbl} ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.2] Način: {mode_lbl} ===", flush=True)
     print(
-        f"  HEAD + TAIL pregled + Archive.org Anti-Throttle zaštita: {'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO (10 dretvi + backoff)'}",
+        f"  HEAD + TAIL pregled + Anti-Throttle + Zaštita posebnih verzija (Redux/Extended/DC): "
+        f"{'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO'}",
         flush=True,
     )
 
@@ -1065,10 +1148,10 @@ def run_audit_mismatched_streams():
                     flush=True,
                 )
 
-    pool = ThreadPoolExecutor(max_workers=10)
+    pool = ThreadPoolExecutor(max_workers=14)
     try:
-        for i in range(0, len(candidates), 40):
-            chunk = candidates[i:i + 40]
+        for i in range(0, len(candidates), 50):
+            chunk = candidates[i:i + 50]
             futs = [pool.submit(worker, r) for r in chunk]
             for fut in as_completed(futs):
                 try:
@@ -1137,7 +1220,7 @@ def run_audit_mismatched_streams():
         )
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.1] Završeno za {elapsed:.1f} min! ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.2] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
