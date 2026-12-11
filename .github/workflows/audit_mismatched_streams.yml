@@ -1,0 +1,49 @@
+name: Audit Mismatched Streams (Dry-Run / Apply)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Način rada (dry-run = samo izvještaj bez izmjena, apply = ugasi uljeze)'
+        required: true
+        default: 'dry-run'
+        type: choice
+        options:
+          - dry-run
+          - apply
+      filter:
+        description: 'Opcionalni filtar po nazivu (npr. Wildwood, Duša, Harry Potter, prazno = svi)'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  audit-streams:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run audit_mismatched_streams.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          ARGS=""
+          if [ "${{ github.event.inputs.mode }}" = "apply" ]; then
+            ARGS="$ARGS --apply"
+          fi
+          if [ -n "${{ github.event.inputs.filter }}" ]; then
+            ARGS="$ARGS --filter=${{ github.event.inputs.filter }}"
+          fi
+          python scripts/audit_mismatched_streams.py $ARGS
