@@ -58,6 +58,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync_common as sc
 from sync_authors import AUTHORS as _CURATED_AUTHORS
+from sync_concerts import (
+    CONCERT_CLASSICAL_JAZZ_ARTISTS,
+    CONCERT_POP_ARTISTS,
+    CONCERT_ROCK_METAL_ARTISTS,
+    classify_concert_genre,
+    is_junk_concert,
+)
+from sync_movies import queue_series_candidate_for_tv_sync
 from sync_common import (
     CONTAINER_JUNK_TITLE_RE,
     CURATED_CANON_ARCHIVE_SLUGS,
@@ -343,7 +351,8 @@ def _strip_accents_basic(s):
 
 
 def _normalize_compact(text):
-    norm = normalize_for_exact_title_compare(text)
+    raw_unbracketed = re.sub(r"^\s*\[([^\]]+)\]", r"\1", str(text or ""))
+    norm = normalize_for_exact_title_compare(raw_unbracketed)
     if not norm:
         return ""
     return re.sub(r"[^a-z0-9]", "", _strip_accents_basic(norm))
@@ -474,6 +483,66 @@ def _track_name_looks_foreign(track_name, orig_lang):
     return False
 
 
+
+_ALL_CONCERT_ARTISTS = [
+    a.lower() for a in (CONCERT_ROCK_METAL_ARTISTS + CONCERT_POP_ARTISTS + CONCERT_CLASSICAL_JAZZ_ARTISTS)
+    if len(a) >= 4
+]
+TRUE_CONCERT_URL_RE = re.compile(
+    r"(?i)(?:\b(?:live[\s._-]*(?:at|in|from|on)|in[\s._-]*concert|full[\s._-]*concert|"
+    r"unplugged|world[\s._-]*tour|wembley|budokan|montreux|woodstock|glastonbury|live[\s._-]*aid)\b)"
+)
+
+
+def _detect_reclassifiable_concert(aid, fn_decoded, arch_rt):
+    if arch_rt > 0 and arch_rt < 25:
+        return None
+    clean_stem, parsed_y = clean_filename_to_title(os.path.splitext(os.path.basename(fn_decoded))[0], fallback_to_stem=True)
+    if not clean_stem or len(clean_stem) < 5:
+        return None
+    blob = f"{aid} {fn_decoded} {clean_stem}"
+    if is_junk_concert(aid, blob):
+        return None
+    low = blob.lower()
+    has_artist = any(art in low for art in _ALL_CONCERT_ARTISTS)
+    has_concert_sig = bool(TRUE_CONCERT_URL_RE.search(blob))
+    if has_artist and has_concert_sig:
+        genre = classify_concert_genre(clean_stem, "", "", None)
+        base_id = aid.split(",tmdb-")[0].split(",mp4")[0].strip()
+        return {
+            "title": clean_stem[:180],
+            "genre": genre,
+            "release_year": parsed_y if 1950 <= parsed_y <= 2026 else 0,
+            "poster_url": f"https://archive.org/services/img/{base_id}" if base_id else "",
+        }
+    return None
+
+
+
+SERIES_EPISODE_INTRUDER_RE = re.compile(
+    r"(?i)(?:\bs0?\d{1,2}[\s._-]*e\d{1,3}\b|"
+    r"\b\d{1,2}x(?!264\b|265\b|480\b|540\b|576\b|720\b|1080\b)\d{2,3}\b|"
+    r"\b(?:season|sezona|staffel|temporada|stagione|saison)[\s._-]*\d{1,2}\b|"
+    r"\bcomplete[\s._-]*series\b|"
+    r"\b(?:episode|epizoda)[\s._-]*(?:0?\d{1,3})\b)"
+)
+
+
+def _is_series_episode_intruder(aid, fn_decoded, title, details):
+    blob = f"{aid} {fn_decoded}"
+    if not SERIES_EPISODE_INTRUDER_RE.search(blob):
+        return False
+    # Ignore Star Wars Roman numeral episodes (Episode I - IX)
+    if re.search(r"(?i)\bepisode[\s._-]*(?:i|ii|iii|iv|v|vi|vii|viii|ix)\b", blob):
+        return False
+    # If TMDB movie title itself contains "Season" or "Episode", don't flag
+    if details:
+        t_blob = f"{title} {details.get('orig_title') or ''} {details.get('en_title') or ''}"
+        if SERIES_EPISODE_INTRUDER_RE.search(t_blob):
+            return False
+    return True
+
+
 def inspect_row_for_mismatch(row, check_containers=True):
     """Vraća (is_bad, reason_code, detail_msg) uz punu zaštitu Director's Cut / Extended / Special Edition izdanja."""
     aid = str(row.get("archive_id") or "").strip()
@@ -500,11 +569,16 @@ def inspect_row_for_mismatch(row, check_containers=True):
     # 1. Očiti ne-filmski uljezi u nazivu datoteke / URL-a / ID-a
     if PRO_WRESTLING_AND_PPV_RE.search(file_and_id_blob):
         return True, "WRESTLING_OR_PPV", f"Kečeri/PPV u streamu: {fn_decoded}"
+    concert_info = _detect_reclassifiable_concert(aid, fn_decoded, arch_rt)
+    if concert_info is not None:
+        return True, "RECLASSIFY_TO_CONCERT", f"Prebaciti u Koncerte [{concert_info['genre']}]: '{concert_info['title']}' ({fn_decoded})"
+    details = get_tmdb_movie_details(mid) if mid > 0 else None
+    if _is_series_episode_intruder(aid, fn_decoded, title, details):
+        return True, "QUEUE_TO_SERIES", f"Epizoda/sezona serije pod filmom -> prebaciti u tv_queue: {fn_decoded}"
     if OBVIOUS_NON_MOVIE_INTRUDER_RE.search(file_and_id_blob):
         return True, "NON_MOVIE_INTRUDER", f"Koncert/intervju/emisija umjesto filma: {fn_decoded}"
 
-    # 2. Dohvat TMDB detalja i svih poznatih međunarodnih naslova ako postoji tmdb_id > 0
-    details = get_tmdb_movie_details(mid) if mid > 0 else None
+    # 2. Dohvat svih poznatih međunarodnih naslova ako postoji tmdb_id > 0
     expected_titles = get_all_tmdb_known_titles(mid, details=details, local_title=title)
 
     # Provjera odgovara li već sam archive_id ili sirovi naziv datoteke filmu (štiti [REC], McLintock!, No, itd.)
@@ -631,7 +705,7 @@ def run_audit_mismatched_streams():
     title_filter = _parse_cli_str("--filter", "").lower()
 
     mode_lbl = "AKTIVNO GAŠENJE (is_valid=false)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
-    print(f"=== [AUDIT MISMATCHED STREAMS v1.5] Način: {mode_lbl} ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v1.7] Način: {mode_lbl} ===", flush=True)
     print(
         f"  Čitanje kontejnera (HEAD + TAIL za velike fajlove): {'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO'}",
         flush=True,
@@ -703,11 +777,48 @@ def run_audit_mismatched_streams():
             print(f"  · {code}: {cnt}", flush=True)
 
     if apply_changes and findings:
-        print(f"\n  Primjenjujem gašenje (is_valid=false) za {len(findings)} zapisa s punim rollback dnevnikom...", flush=True)
+        moved_concerts = 0
+        queued_series = 0
+        disabled_bad = 0
+        print(f"\n  Primjenjujem izmjene za {len(findings)} zapisa s punim rollback dnevnikom...", flush=True)
         for row, code, msg in findings:
+            if code == "RECLASSIFY_TO_CONCERT":
+                fn_dec = unquote(str(row.get("stream_url") or "").split("/")[-1])
+                c_meta = _detect_reclassifiable_concert(
+                    str(row.get("archive_id") or ""), fn_dec, int(row.get("archive_runtime") or 0)
+                )
+                if c_meta:
+                    patch_c = {
+                        "media_type": "concert",
+                        "tmdb_id": 0,
+                        "title": c_meta["title"],
+                        "genres": [c_meta["genre"]],
+                        "is_featured": False,
+                        "is_valid": True,
+                    }
+                    if c_meta["release_year"] > 0:
+                        patch_c["release_year"] = c_meta["release_year"]
+                    if c_meta["poster_url"]:
+                        patch_c["poster_url"] = c_meta["poster_url"]
+                    supabase_patch_row("catalog_items", row["id"], patch_c)
+                    moved_concerts += 1
+                    continue
+            if code == "QUEUE_TO_SERIES":
+                aid_str = str(row.get("archive_id") or "")
+                fn_dec = unquote(str(row.get("stream_url") or "").split("/")[-1])
+                clean_s_title, _ = clean_filename_to_title(os.path.splitext(os.path.basename(fn_dec))[0], fallback_to_stem=True)
+                queue_series_candidate_for_tv_sync(aid_str, clean_s_title or str(row.get("title") or ""))
+                supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+                queued_series += 1
+                continue
             supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+            disabled_bad += 1
         flush_audit_log(force=True)
-        print(f"  ✓ Deaktivirano {len(findings)} neispravnih zapisa (moguć rollback preko scripts/rollback_run.py).", flush=True)
+        print(
+            f"  ✓ Deaktivirano {disabled_bad} neispravnih zapisa, prebačeno {moved_concerts} koncerata u Koncerte "
+            f"i proslijeđeno {queued_series} serija u tv_queue (moguć rollback preko scripts/rollback_run.py).",
+            flush=True,
+        )
     elif findings:
         print(
             "\n  ℹ️ Ovo je bio DRY-RUN — nijedan zapis u Supabaseu nije mijenjan. "
@@ -716,7 +827,7 @@ def run_audit_mismatched_streams():
         )
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [AUDIT MISMATCHED STREAMS v1.5] Završeno za {elapsed:.1f} min! ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v1.7] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
