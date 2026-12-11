@@ -3,9 +3,12 @@ name: Build Android APK
 on:
   push:
     branches: [ "main" ]
-    paths-ignore:
-      - '.github/last_sync.txt'
-      - 'scripts/**'
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 jobs:
@@ -21,6 +24,43 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Configure resilient Maven Central mirror fallback (prevents HTTP 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirrors.gradle
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+                google()
+                mavenCentral()
+              }
+            }
+            repositories {
+              maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+              google()
+              mavenCentral()
+            }
+          }
+          settingsEvaluated { settings ->
+            settings.pluginManagement {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+                google()
+                gradlePluginPortal()
+                mavenCentral()
+              }
+            }
+            settings.dependencyResolutionManagement {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+                google()
+                mavenCentral()
+              }
+            }
+          }
+          EOF
 
       - name: Decode persistent signing key
         env:
