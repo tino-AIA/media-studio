@@ -63,6 +63,7 @@ from sync_common import (
     CURATED_CANON_ARCHIVE_SLUGS,
     EX_YU_ISO_639_2,
     EX_YU_LANGUAGES,
+    EXTENDED_CUT_TAG_RE,
     ISO_639_1_TO_2,
     PRO_WRESTLING_AND_PPV_RE,
     SB_HEADERS,
@@ -80,7 +81,6 @@ from sync_common import (
     is_foreign_dub_without_english,
     is_future_release,
     normalize_for_exact_title_compare,
-    safe_get,
     supabase_patch_row,
     titles_match_flexibly,
 )
@@ -113,7 +113,7 @@ OBVIOUS_NON_MOVIE_INTRUDER_RE = re.compile(
     r"recorded[\s._-]*live|live[\s._-]*in[\s._-]*concert|full[\s._-]*concert|"
     r"press[\s._-]*junket|red[\s._-]*carpet|cast[\s._-]*interview|full[\s._-]*interview|"
     r"charlie[\s._-]*rose|q\s*&\s*a\s+with|featurette|making[\s._-]*of|"
-    r"behind[\s._-]*the[\s._-]*scenes|deleted[\s._-]*scenes?|bloopers?|gag[\s._-]*reel|"
+    r"behind[\s._-]*the[\\s._-]*scenes|deleted[\s._-]*scenes?|bloopers?|gag[\s._-]*reel|"
     r"video[\s._-]*essay|film[\s._-]*review|ending[\s._-]*explained|podcast|webinar|lecture)\b)"
 )
 
@@ -122,7 +122,14 @@ GENERIC_FILENAME_STEM_RE = re.compile(
     r"file|chapter|vts|segment|feature|main|rip|stream|img|vid|mov|dsc|dcim|tape|capture)[\s._-]*\d*|"
     r"vts[\s._-]*\d+[\s._-]*\d*|dvd[\s._-]*video|screen[\s._-]*recording.*|"
     r"vlc[\s._-]*record.*|obs[\s._-]*record.*|"
+    r"20\d{2}[-_.]\d{2}[-_.]\d{2}(?:[\s._-]+\d{2}[-_.]\d{2}[-_.]\d{2})?|"
     r"m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|[0-9a-f]{10,}|[a-z0-9]{10,})$"
+)
+
+SPECIAL_EDITION_PROTECT_RE = re.compile(
+    r"(?i)(?:" + EXTENDED_CUT_TAG_RE.pattern.replace("(?i)", "", 1) +
+    r"|\b(?:special\s+edition|ultimate\s+edition|collector'?s?\s+edition|anniversary\s+edition|"
+    r"criterion|restored|remastered|theatrical\s+edition|theatrical\s+version|international\s+cut)\b)"
 )
 
 CONTAINER_ENCODER_WATERMARK_RE = re.compile(
@@ -207,8 +214,23 @@ def fetch_all_active_movies():
     return rows
 
 
+def _expand_with_subtitles(titles_set):
+    """Dodaje i podnaslove iza dvotočke ili crtice (npr. 'The Hunger Games: Mockingjay - Part 1' -> 'Mockingjay - Part 1')."""
+    expanded = set(titles_set)
+    for t in list(titles_set):
+        if ":" in t:
+            after_colon = t.split(":", 1)[1].strip()
+            if len(after_colon) >= 4:
+                expanded.add(after_colon)
+        if " - " in t:
+            after_dash = t.split(" - ", 1)[1].strip()
+            if len(after_dash) >= 4:
+                expanded.add(after_dash)
+    return expanded
+
+
 def get_all_tmdb_known_titles(tmdb_id, details=None, local_title=""):
-    """Dohvaća SVE poznate naslove filma (HR, EN, izvorni + sve prijevode/alternativne naslove s TMDB-a)."""
+    """Dohvaća SVE poznate naslove filma (HR, EN, izvorni + podnaslove + prijevode) izravno s dužim timeoutom."""
     mid = int(tmdb_id or 0)
     base_titles = set()
     if local_title:
@@ -219,39 +241,43 @@ def get_all_tmdb_known_titles(tmdb_id, details=None, local_title=""):
             if v:
                 base_titles.add(v)
     if mid <= 0:
-        return list(base_titles)
+        return list(_expand_with_subtitles(base_titles))
 
     with mem_lock:
         cached = _ALL_TMDB_TITLES_CACHE.get(mid)
     if cached is not None:
-        return list(base_titles | cached)
+        return list(_expand_with_subtitles(base_titles | cached))
 
     fetched = set()
-    en_data = safe_get(
-        f"{TMDB_BASE}/movie/{mid}",
-        {"api_key": TMDB_API_KEY, "language": "en-US", "append_to_response": "translations,alternative_titles"},
-        timeout=5,
-    )
-    if isinstance(en_data, dict):
-        for k in ("title", "original_title"):
-            v = str(en_data.get(k) or "").strip()
-            if v:
-                fetched.add(v)
-        for tr in ((en_data.get("translations") or {}).get("translations") or []):
-            t_val = str((tr.get("data") or {}).get("title") or "").strip()
-            if t_val:
-                fetched.add(t_val)
-        for alt in ((en_data.get("alternative_titles") or {}).get("titles") or []):
-            t_val = str(alt.get("title") or "").strip()
-            if t_val:
-                fetched.add(t_val)
+    try:
+        r = _HTTP_SESSION.get(
+            f"{TMDB_BASE}/movie/{mid}",
+            params={"api_key": TMDB_API_KEY, "language": "en-US", "append_to_response": "translations,alternative_titles"},
+            timeout=(4.0, 10.0),
+        )
+        if r.status_code == 200:
+            en_data = r.json() or {}
+            for k in ("title", "original_title"):
+                v = str(en_data.get(k) or "").strip()
+                if v:
+                    fetched.add(v)
+            for tr in ((en_data.get("translations") or {}).get("translations") or []):
+                t_val = str((tr.get("data") or {}).get("title") or "").strip()
+                if t_val:
+                    fetched.add(t_val)
+            for alt in ((en_data.get("alternative_titles") or {}).get("titles") or []):
+                t_val = str(alt.get("title") or "").strip()
+                if t_val:
+                    fetched.add(t_val)
+    except Exception:
+        pass
 
     with mem_lock:
         if len(_ALL_TMDB_TITLES_CACHE) > 15000:
             _ALL_TMDB_TITLES_CACHE.clear()
         _ALL_TMDB_TITLES_CACHE[mid] = fetched
 
-    return list(base_titles | fetched)
+    return list(_expand_with_subtitles(base_titles | fetched))
 
 
 def _strip_accents_basic(s):
@@ -331,7 +357,7 @@ def _extract_real_film_year_excluding_timestamps(filename_stem):
 
 
 def inspect_row_for_mismatch(row, check_containers=True):
-    """Vraća (is_bad, reason_code, detail_msg) bez diranja ispravnih filmova."""
+    """Vraća (is_bad, reason_code, detail_msg) uz punu zaštitu Director's Cut / Extended / Special Edition izdanja."""
     aid = str(row.get("archive_id") or "").strip()
     title = str(row.get("title") or "").strip()
     s_url = str(row.get("stream_url") or "").strip()
@@ -347,10 +373,13 @@ def inspect_row_for_mismatch(row, check_containers=True):
     fn_decoded = unquote(s_url.split("/")[-1]) if "/" in s_url else aid
     stem_raw = os.path.splitext(os.path.basename(fn_decoded))[0]
     stem_no_ia = re.sub(r"(?i)\.ia$", "", stem_raw).strip()
-    is_dual_or_subbed_release = bool(DUAL_OR_SUBBED_RELEASE_RE.search(f"{aid} {fn_decoded}"))
+    file_and_id_blob = f"{aid} {fn_decoded}"
+
+    is_dual_or_subbed_release = bool(DUAL_OR_SUBBED_RELEASE_RE.search(file_and_id_blob))
+    is_special_cut = bool(SPECIAL_EDITION_PROTECT_RE.search(f"{title} {file_and_id_blob}"))
+    is_fanedit_cut = bool(re.search(r"(?i)\b(?:fanedit|fan[\s._-]*edit|anti-cheese|de-feminized)\b", file_and_id_blob))
 
     # 1. Očiti ne-filmski uljezi u nazivu datoteke / URL-a / ID-a
-    file_and_id_blob = f"{aid} {fn_decoded}"
     if PRO_WRESTLING_AND_PPV_RE.search(file_and_id_blob):
         return True, "WRESTLING_OR_PPV", f"Kečeri/PPV u streamu: {fn_decoded}"
     if OBVIOUS_NON_MOVIE_INTRUDER_RE.search(file_and_id_blob):
@@ -375,11 +404,15 @@ def inspect_row_for_mismatch(row, check_containers=True):
             orig_lang = str(details.get("original_language") or "").strip().lower()
         eff_tmdb_rt = int(details.get("runtime") or 0) or tmdb_rt
 
-        # Drastičan nesklad trajanja (npr. 46 min Soul Train umjesto 100 min Duše)
+        # Provjera trajanja uz zaštitu za Director's Cut / Extended / Special Edition (do 2.10x trajanja)
         is_doc = 99 in (details.get("genre_ids") or [])
         if not is_doc and eff_tmdb_rt >= 70 and arch_rt > 0:
-            min_ok = int(eff_tmdb_rt * 0.68)
-            max_ok = max(int(eff_tmdb_rt * 1.45), min(255, int(eff_tmdb_rt * 1.75)))
+            if is_special_cut and not is_fanedit_cut:
+                min_ok = int(eff_tmdb_rt * 0.65)
+                max_ok = min(295, int(eff_tmdb_rt * 2.10))
+            else:
+                min_ok = int(eff_tmdb_rt * 0.68)
+                max_ok = max(int(eff_tmdb_rt * 1.45), min(255, int(eff_tmdb_rt * 1.75)))
             if arch_rt < min_ok or arch_rt > max_ok:
                 return True, "SEVERE_RUNTIME_MISMATCH", f"Trajanje {arch_rt}m vs TMDB {eff_tmdb_rt}m ({fn_decoded})"
 
@@ -455,7 +488,7 @@ def run_audit_mismatched_streams():
     title_filter = _parse_cli_str("--filter", "").lower()
 
     mode_lbl = "AKTIVNO GAŠENJE (is_valid=false)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
-    print(f"=== [AUDIT MISMATCHED STREAMS v1.1] Način: {mode_lbl} ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v1.2] Način: {mode_lbl} ===", flush=True)
     print(
         f"  Čitanje kontejnera (HEAD + TAIL za velike fajlove): {'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO'}",
         flush=True,
@@ -540,7 +573,7 @@ def run_audit_mismatched_streams():
         )
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [AUDIT MISMATCHED STREAMS v1.1] Završeno za {elapsed:.1f} min! ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v1.2] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
