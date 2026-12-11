@@ -68,18 +68,19 @@ from sync_common import (
     SB_HEADERS,
     SUPABASE_SERVICE_KEY,
     SUPABASE_URL,
+    TMDB_API_KEY,
+    TMDB_BASE,
     clean_filename_to_title,
-    extract_sequel_numbers,
     extract_year_from_text,
     flush_audit_log,
     get_tmdb_movie_details,
     has_animation_live_action_mismatch,
     has_sequel_number_mismatch,
     inspect_media_container_full,
-    is_ex_yu_content,
     is_foreign_dub_without_english,
     is_future_release,
     normalize_for_exact_title_compare,
+    safe_get,
     supabase_patch_row,
     titles_match_flexibly,
 )
@@ -120,10 +121,28 @@ GENERIC_FILENAME_STEM_RE = re.compile(
     r"(?i)^(?:(?:video|movie|film|output|final|encode|title|track|disc|disk|dvd|cd|part|pt|"
     r"file|chapter|vts|segment|feature|main|rip|stream|img|vid|mov|dsc|dcim|tape|capture)[\s._-]*\d*|"
     r"vts[\s._-]*\d+[\s._-]*\d*|dvd[\s._-]*video|screen[\s._-]*recording.*|"
+    r"vlc[\s._-]*record.*|obs[\s._-]*record.*|"
     r"m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|[0-9a-f]{10,}|[a-z0-9]{10,})$"
 )
 
-STOP_WORDS = {"the", "a", "an", "of", "and", "in", "on", "to", "for", "at", "by", "with", "from", "la", "le", "les", "el", "los", "las", "der", "die", "das", "il", "lo", "i", "gli"}
+CONTAINER_ENCODER_WATERMARK_RE = re.compile(
+    r"(?i)(?:encoded\s+by|ripped\s+by|video-editor|free\s+video\s+editor|video\s+compressor|"
+    r"video\s+converter|handbrake|ffmpeg|lavf|mkvmerge|gpac|yts|yify|rarbg|galaxyrg|etrg|psa|pahe|"
+    r"bdrip|brrip|webrip|web-dl|bluray|1080p|720p|2160p|x264|x265|hevc|dts|aac|ac3)"
+)
+
+DUAL_OR_SUBBED_RELEASE_RE = re.compile(
+    r"(?i)(?:^|[\W_])(?:dual[\s._-]*audio|dual[\s._-]*[aá]udio|dual|multi[\s._-]*audio|"
+    r"2audio|3audio|vietsub|viet[\s._-]*sub|ensub|subbed|vostfr|sub[\s._-]*esp|sub[\s._-]*por)(?:$|[\W_])"
+)
+
+STOP_WORDS = {
+    "the", "a", "an", "of", "and", "in", "on", "to", "for", "at", "by", "with", "from",
+    "la", "le", "les", "el", "los", "las", "der", "die", "das", "il", "lo", "i", "gli",
+    "os", "as", "o", "um", "uma", "de", "do", "da", "dos", "das", "em", "no", "na", "part", "dio"
+}
+
+_ALL_TMDB_TITLES_CACHE = {}
 
 
 def _parse_cli_int(flag, default_val):
@@ -188,11 +207,64 @@ def fetch_all_active_movies():
     return rows
 
 
+def get_all_tmdb_known_titles(tmdb_id, details=None, local_title=""):
+    """Dohvaća SVE poznate naslove filma (HR, EN, izvorni + sve prijevode/alternativne naslove s TMDB-a)."""
+    mid = int(tmdb_id or 0)
+    base_titles = set()
+    if local_title:
+        base_titles.add(local_title.strip())
+    if details:
+        for k in ("hr_title", "orig_title", "en_title"):
+            v = str(details.get(k) or "").strip()
+            if v:
+                base_titles.add(v)
+    if mid <= 0:
+        return list(base_titles)
+
+    with mem_lock:
+        cached = _ALL_TMDB_TITLES_CACHE.get(mid)
+    if cached is not None:
+        return list(base_titles | cached)
+
+    fetched = set()
+    en_data = safe_get(
+        f"{TMDB_BASE}/movie/{mid}",
+        {"api_key": TMDB_API_KEY, "language": "en-US", "append_to_response": "translations,alternative_titles"},
+        timeout=5,
+    )
+    if isinstance(en_data, dict):
+        for k in ("title", "original_title"):
+            v = str(en_data.get(k) or "").strip()
+            if v:
+                fetched.add(v)
+        for tr in ((en_data.get("translations") or {}).get("translations") or []):
+            t_val = str((tr.get("data") or {}).get("title") or "").strip()
+            if t_val:
+                fetched.add(t_val)
+        for alt in ((en_data.get("alternative_titles") or {}).get("titles") or []):
+            t_val = str(alt.get("title") or "").strip()
+            if t_val:
+                fetched.add(t_val)
+
+    with mem_lock:
+        if len(_ALL_TMDB_TITLES_CACHE) > 15000:
+            _ALL_TMDB_TITLES_CACHE.clear()
+        _ALL_TMDB_TITLES_CACHE[mid] = fetched
+
+    return list(base_titles | fetched)
+
+
+def _strip_accents_basic(s):
+    repl = str.maketrans("čćžšđáàâãäéèêëíìîïóòôõöúùûüñç", "cczsdabcdeeeeeiiiiooooouuuunc"[0:5] + "aaaaaeeeeiiiiooooouuuunc")
+    return s.lower().translate(repl)
+
+
 def _title_tokens(text):
     norm = normalize_for_exact_title_compare(text)
     if not norm:
         return set()
-    return {w for w in norm.split() if len(w) >= 2 and w not in STOP_WORDS}
+    norm_ascii = _strip_accents_basic(norm)
+    return {w for w in norm_ascii.split() if len(w) >= 2 and w not in STOP_WORDS}
 
 
 def _candidate_matches_any_expected(candidate_text, expected_titles):
@@ -201,12 +273,20 @@ def _candidate_matches_any_expected(candidate_text, expected_titles):
     cand_norm = normalize_for_exact_title_compare(candidate_text)
     if not cand_norm or len(cand_norm) < 3:
         return False
-    expected_norms = {normalize_for_exact_title_compare(t) for t in expected_titles if t}
-    expected_norms.discard("")
+    cand_ascii = _strip_accents_basic(cand_norm)
+
+    expected_norms = set()
+    for t in expected_titles:
+        if not t:
+            continue
+        n = normalize_for_exact_title_compare(t)
+        if n:
+            expected_norms.add(n)
+            expected_norms.add(_strip_accents_basic(n))
     if not expected_norms:
         return False
 
-    if titles_match_flexibly(cand_norm, expected_norms):
+    if titles_match_flexibly(cand_norm, expected_norms) or titles_match_flexibly(cand_ascii, expected_norms):
         return True
 
     cand_words = _title_tokens(candidate_text)
@@ -232,18 +312,26 @@ def _extract_meaningful_container_titles(c_info):
             continue
         if re.match(r"^tt\d{7,8}$", cleaned_raw, re.I):
             continue
-        if CONTAINER_JUNK_TITLE_RE.match(cleaned_raw):
+        if CONTAINER_JUNK_TITLE_RE.match(cleaned_raw) or CONTAINER_ENCODER_WATERMARK_RE.search(cleaned_raw):
             continue
         cleaned_title, _ = clean_filename_to_title(cleaned_raw, fallback_to_stem=False)
         if cleaned_title and len(cleaned_title) >= 4 and not CONTAINER_JUNK_TITLE_RE.match(cleaned_title):
-            if cleaned_title not in out:
+            if not CONTAINER_ENCODER_WATERMARK_RE.search(cleaned_title) and cleaned_title not in out:
                 out.append(cleaned_title)
     return out
 
 
+def _extract_real_film_year_excluding_timestamps(filename_stem):
+    """Ignorira datume snimanja tipa 2026-02-04 ili 2023-09-04 kod VLC/OBS ripova."""
+    s = re.sub(r"\b20\d{2}[-_.]\d{2}[-_.]\d{2}\b", " ", str(filename_stem or ""))
+    s = re.sub(r"\b20\d{6}\b", " ", s)
+    s = re.sub(r"_20\d{4,6}\b", " ", s)
+    _, yr = clean_filename_to_title(s, fallback_to_stem=False)
+    return yr
+
+
 def inspect_row_for_mismatch(row, check_containers=True):
     """Vraća (is_bad, reason_code, detail_msg) bez diranja ispravnih filmova."""
-    row_id = row["id"]
     aid = str(row.get("archive_id") or "").strip()
     title = str(row.get("title") or "").strip()
     s_url = str(row.get("stream_url") or "").strip()
@@ -259,16 +347,19 @@ def inspect_row_for_mismatch(row, check_containers=True):
     fn_decoded = unquote(s_url.split("/")[-1]) if "/" in s_url else aid
     stem_raw = os.path.splitext(os.path.basename(fn_decoded))[0]
     stem_no_ia = re.sub(r"(?i)\.ia$", "", stem_raw).strip()
+    is_dual_or_subbed_release = bool(DUAL_OR_SUBBED_RELEASE_RE.search(f"{aid} {fn_decoded}"))
 
-    # 1. Očiti ne-filmski uljezi u nazivu datoteke / URL-a / ID-a (Soul Train, Amphitheater Concert, Cast Interview...)
+    # 1. Očiti ne-filmski uljezi u nazivu datoteke / URL-a / ID-a
     file_and_id_blob = f"{aid} {fn_decoded}"
     if PRO_WRESTLING_AND_PPV_RE.search(file_and_id_blob):
         return True, "WRESTLING_OR_PPV", f"Kečeri/PPV u streamu: {fn_decoded}"
     if OBVIOUS_NON_MOVIE_INTRUDER_RE.search(file_and_id_blob):
         return True, "NON_MOVIE_INTRUDER", f"Koncert/intervju/emisija umjesto filma: {fn_decoded}"
 
-    # 2. Dohvat TMDB detalja ako postoji tmdb_id > 0
+    # 2. Dohvat TMDB detalja i svih poznatih međunarodnih naslova ako postoji tmdb_id > 0
     details = get_tmdb_movie_details(mid) if mid > 0 else None
+    expected_titles = get_all_tmdb_known_titles(mid, details=details, local_title=title)
+
     if details:
         rel_date = details.get("release_date") or ""
         status = str(details.get("status") or "")
@@ -284,13 +375,6 @@ def inspect_row_for_mismatch(row, check_containers=True):
             orig_lang = str(details.get("original_language") or "").strip().lower()
         eff_tmdb_rt = int(details.get("runtime") or 0) or tmdb_rt
 
-        expected_titles = list({
-            title,
-            details.get("hr_title") or "",
-            details.get("orig_title") or "",
-            details.get("en_title") or "",
-        } - {""})
-
         # Drastičan nesklad trajanja (npr. 46 min Soul Train umjesto 100 min Duše)
         is_doc = 99 in (details.get("genre_ids") or [])
         if not is_doc and eff_tmdb_rt >= 70 and arch_rt > 0:
@@ -299,7 +383,7 @@ def inspect_row_for_mismatch(row, check_containers=True):
             if arch_rt < min_ok or arch_rt > max_ok:
                 return True, "SEVERE_RUNTIME_MISMATCH", f"Trajanje {arch_rt}m vs TMDB {eff_tmdb_rt}m ({fn_decoded})"
 
-        # Pogrešan broj nastavka u imenu datoteke (npr. Harry Potter 2 vs pogrešan nastavak)
+        # Pogrešan broj nastavka u imenu datoteke
         if has_sequel_number_mismatch(expected_titles, fn_decoded):
             return True, "SEQUEL_NUMBER_MISMATCH", f"Nesklad broja nastavka: '{fn_decoded}' za '{title}'"
 
@@ -311,22 +395,20 @@ def inspect_row_for_mismatch(row, check_containers=True):
         # Provjera ima li datoteka vlastiti čitljiv filmski naslov koji pripada sasvim drugom filmu
         is_generic_stem = bool(GENERIC_FILENAME_STEM_RE.match(stem_no_ia))
         if not is_generic_stem:
-            cleaned_file_title, file_year = clean_filename_to_title(stem_no_ia, fallback_to_stem=False)
+            cleaned_file_title, _ = clean_filename_to_title(stem_no_ia, fallback_to_stem=False)
+            file_year = _extract_real_film_year_excluding_timestamps(stem_no_ia)
             if cleaned_file_title and len(cleaned_file_title) >= 4:
-                # Ako datoteka ima eksplicitnu godinu koja odstupa > 2 god. od TMDB godine
                 if tmdb_year > 0 and file_year > 0 and abs(file_year - tmdb_year) > 2:
                     return True, "FILE_YEAR_MISMATCH", f"Godina u datoteci {file_year} vs TMDB {tmdb_year} ({fn_decoded})"
 
-                # Ako datoteka ima jasan naslov (barem 2 riječi ili >= 6 znakova) koji se NIMALO ne podudara s TMDB naslovima
                 f_words = _title_tokens(cleaned_file_title)
                 if (len(f_words) >= 2 or len(cleaned_file_title) >= 7) and not _candidate_matches_any_expected(cleaned_file_title, expected_titles):
                     return True, "FILENAME_TITLE_MISMATCH", f"Datoteka '{cleaned_file_title}' ({fn_decoded}) ne odgovara '{title}'"
 
-        # Provjera sinkronizacije po utvrđenim pravilima (filename + metadata + kontejner)
-        if is_foreign_dub_without_english({}, aid, s_url, orig_lang=orig_lang, tmdb_details=details):
-            return True, "FOREIGN_DUB_RULE", f"Strana sinkronizacija bez originala ({orig_lang}): {fn_decoded}"
-    else:
-        expected_titles = [title] if title else []
+        # Provjera sinkronizacije po utvrđenim pravilima (ne rušimo Dual Audio / Vietsub izdanja)
+        if not is_dual_or_subbed_release:
+            if is_foreign_dub_without_english({}, aid, s_url, orig_lang=orig_lang, tmdb_details=details):
+                return True, "FOREIGN_DUB_RULE", f"Strana sinkronizacija bez originala ({orig_lang}): {fn_decoded}"
 
     # 3. Adaptivno čitanje početka (HEAD) i kraja (TAIL) kontejnera za velike fajlove (4–15+ GB)
     if check_containers:
@@ -347,7 +429,7 @@ def inspect_row_for_mismatch(row, check_containers=True):
                 if not (track_langs & allowed_iso):
                     return True, "CONTAINER_AUDIO_DUB", f"Kontejner audio trake {sorted(track_langs)} != {orig_lang} ({size_gb:.2f} GB)"
 
-        # Provjera ugrađenog naslova i IMDb ID-a unutar samog MKV/MP4/AVI kontejnera
+        # Provjera ugrađenog IMDb ID-a i stvarnog naslova unutar kontejnera
         c_imdb = str(c_info.get("imdb_id") or "").strip().lower()
         if details and c_imdb.startswith("tt"):
             expected_imdb = str(details.get("imdb_id") or "").strip().lower()
@@ -373,7 +455,7 @@ def run_audit_mismatched_streams():
     title_filter = _parse_cli_str("--filter", "").lower()
 
     mode_lbl = "AKTIVNO GAŠENJE (is_valid=false)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
-    print(f"=== [AUDIT MISMATCHED STREAMS v1.0] Način: {mode_lbl} ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v1.1] Način: {mode_lbl} ===", flush=True)
     print(
         f"  Čitanje kontejnera (HEAD + TAIL za velike fajlove): {'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO'}",
         flush=True,
@@ -458,7 +540,7 @@ def run_audit_mismatched_streams():
         )
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [AUDIT MISMATCHED STREAMS v1.0] Završeno za {elapsed:.1f} min! ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v1.1] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
