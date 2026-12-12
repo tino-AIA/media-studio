@@ -145,15 +145,22 @@ from sync_common import (
     SUPABASE_URL,
     TMDB_API_KEY,
     TMDB_BASE,
+    TMDB_IMG_BACKDROP,
+    TMDB_IMG_POSTER,
     clean_filename_to_title,
+    compute_hollywood_popularity_score,
+    compute_true_quality_score,
+    determine_primary_genres,
     extract_year_from_text,
     flush_audit_log,
     get_tmdb_movie_details,
     has_animation_live_action_mismatch,
     has_sequel_number_mismatch,
     inspect_media_container_full,
+    is_allowed_mainstream_production,
     is_future_release,
     normalize_for_exact_title_compare,
+    sanitize_tmdb_rating,
     supabase_patch_row,
     titles_match_flexibly,
 )
@@ -926,7 +933,209 @@ def _is_series_episode_intruder(aid, fn_decoded, title, details, expected_titles
     return True
 
 
-def inspect_row_for_mismatch(row, check_containers=True):
+
+def _attempt_direct_tmdb_rematch(row, fn_decoded, stem_no_ia, c_info, old_mid):
+    """
+    Pokušava pronaći TOČAN TMDB zapis za dobar film koji je greškom bio pridružen pogrešnom TMDB ID-u
+    (npr. po ugrađenom IMDb ID-u u kontejneru/nazivu datoteke ili po čistom naslovu + godini datoteke).
+    Vraća dict s poljima za PATCH u catalog_items ili None ako se ne može 100% pouzdano potvrditi.
+    """
+    f_size = int(c_info.get("file_size") or 0)
+    container_rt = int(c_info.get("container_runtime_min") or 0)
+    arch_rt = int(row.get("archive_runtime") or 0)
+    eff_rt = container_rt if container_rt > 0 else arch_rt
+    aid = str(row.get("archive_id") or "").strip()
+
+    # Odbaci očite ne-filmske datoteke i generičke nazive
+    if PRO_WRESTLING_AND_PPV_RE.search(f"{aid} {fn_decoded}") or OBVIOUS_NON_MOVIE_INTRUDER_RE.search(f"{aid} {fn_decoded}"):
+        return None
+    if FAKE_PARODY_MASHUP_RE.search(f"{aid} {fn_decoded}"):
+        return None
+    if GENERIC_FILENAME_STEM_RE.match(stem_no_ia):
+        return None
+
+    candidate_mid = 0
+
+    # A) Provjera ugrađenog IMDb ID-a iz kontejnera ili naziva datoteke -> TMDB /find/{imdb_id}
+    imdb_cand = str(c_info.get("imdb_id") or "").strip().lower()
+    if not imdb_cand.startswith("tt"):
+        m_fn_tt = re.search(r"(?:^|[\W_])(tt\d{7,8})(?:$|[\W_])", stem_no_ia, re.I)
+        if m_fn_tt:
+            imdb_cand = m_fn_tt.group(1).lower()
+
+    if imdb_cand.startswith("tt"):
+        try:
+            r_find = _HTTP_SESSION.get(
+                f"{TMDB_BASE}/find/{imdb_cand}",
+                params={"api_key": TMDB_API_KEY, "external_source": "imdb_id"},
+                timeout=(6.0, 14.0),
+            )
+            if r_find.status_code == 200:
+                m_res = (r_find.json() or {}).get("movie_results") or []
+                if m_res:
+                    found_id = int(m_res[0].get("id") or 0)
+                    if found_id > 0 and found_id != old_mid:
+                        candidate_mid = found_id
+        except Exception:
+            pass
+
+    # B) Ako nemamo IMDb ID, pretraži TMDB po očišćenom nazivu i godini iz datoteke / kontejnera
+    c_titles = _extract_meaningful_container_titles(c_info)
+    cleaned_fn, parsed_y = clean_filename_to_title(stem_no_ia, fallback_to_stem=False)
+    cand_years = _extract_all_candidate_years(stem_no_ia)
+    search_year = parsed_y or (cand_years[0] if cand_years else 0)
+
+    search_queries = []
+    if cleaned_fn and len(cleaned_fn) >= 4 and not re.match(r"^tt\d{7,8}$", cleaned_fn, re.I):
+        search_queries.append(cleaned_fn)
+    for ct in c_titles:
+        if len(ct) >= 4 and ct not in search_queries:
+            search_queries.append(ct)
+
+    if candidate_mid <= 0 and search_queries and search_year > 0:
+        for q_title in search_queries[:2]:
+            try:
+                r_s = _HTTP_SESSION.get(
+                    f"{TMDB_BASE}/search/movie",
+                    params={"api_key": TMDB_API_KEY, "query": q_title, "year": search_year, "language": "en-US"},
+                    timeout=(6.0, 14.0),
+                )
+                if r_s.status_code == 200:
+                    results = (r_s.json() or {}).get("results") or []
+                    for item in results[:5]:
+                        cand_id = int(item.get("id") or 0)
+                        if cand_id <= 0 or cand_id == old_mid:
+                            continue
+                        ry = extract_year_from_text(item.get("release_date") or "")
+                        if ry <= 0 or abs(ry - search_year) > 1:
+                            continue
+                        cand_titles = [
+                            str(item.get("title") or "").strip(),
+                            str(item.get("original_title") or "").strip(),
+                        ]
+                        if _candidate_matches_any_expected(q_title, cand_titles):
+                            candidate_mid = cand_id
+                            break
+                if candidate_mid > 0:
+                    break
+            except Exception:
+                pass
+
+    if candidate_mid <= 0 or candidate_mid == old_mid:
+        return None
+
+    new_details = get_tmdb_movie_details(candidate_mid)
+    if not new_details:
+        return None
+    if new_details.get("adult") or not is_allowed_mainstream_production(new_details):
+        return None
+
+    rel_date = new_details.get("release_date") or ""
+    status = str(new_details.get("status") or "")
+    new_year = extract_year_from_text(rel_date)
+    if is_future_release(rel_date) or new_year > 2026 or new_year <= 0:
+        return None
+    if status and status not in ("Released", ""):
+        return None
+
+    if search_year > 0 and abs(new_year - search_year) > 2:
+        return None
+
+    new_expected_titles = get_all_tmdb_known_titles(
+        candidate_mid, details=new_details, local_title=new_details.get("hr_title") or ""
+    )
+
+    # Provjera naslova i broja nastavka protiv novog TMDB filma
+    if has_sequel_number_mismatch(new_expected_titles, fn_decoded):
+        return None
+
+    is_new_anim = 16 in (new_details.get("genre_ids") or [])
+    if has_animation_live_action_mismatch(is_new_anim, {}, aid, fn_decoded):
+        return None
+
+    title_ok = bool(imdb_cand.startswith("tt"))
+    if not title_ok:
+        for q_t in search_queries:
+            if _candidate_matches_any_expected(q_t, new_expected_titles):
+                title_ok = True
+                break
+    if not title_ok:
+        return None
+
+    # Provjera trajanja i minimalne veličine
+    new_tmdb_rt = int(new_details.get("runtime") or 0)
+    is_special_cut = bool(SPECIAL_EDITION_PROTECT_RE.search(f"{aid} {fn_decoded}"))
+    is_doc = 99 in (new_details.get("genre_ids") or [])
+    if not is_doc and new_tmdb_rt >= 70:
+        if eff_rt > 0:
+            min_ok = int(new_tmdb_rt * (0.55 if is_special_cut else 0.72))
+            max_ok = min(460, int(new_tmdb_rt * (2.45 if is_special_cut else 1.50)))
+            if eff_rt < min_ok or eff_rt > max_ok:
+                return None
+        elif f_size > 0 and f_size < 160_000_000:
+            return None
+
+    # Provjera jezika audio traka u kontejneru za novi film
+    new_orig_lang = str(new_details.get("original_language") or "").strip().lower()
+    if new_orig_lang and new_orig_lang not in EX_YU_LANGUAGES:
+        allowed_iso = {"eng", "und", "zxx"} | EX_YU_ISO_639_2 | ISO_639_1_TO_2.get(new_orig_lang, set())
+        track_langs = c_info.get("langs") or set()
+        if c_info.get("audio_count", 0) >= 1 and track_langs and not (track_langs & {"und", "zxx"}):
+            if not (track_langs & allowed_iso):
+                return None
+
+    hr_title = str(new_details.get("hr_title") or new_details.get("orig_title") or "").strip()
+    orig_title = str(new_details.get("orig_title") or hr_title).strip()
+    overview_hr = str(new_details.get("overview_hr") or "").strip()
+    poster_path = str(new_details.get("poster_path") or "").strip()
+    backdrop_path = str(new_details.get("backdrop_path") or "").strip()
+    poster_url = f"{TMDB_IMG_POSTER}{poster_path}" if poster_path else ""
+    backdrop_url = f"{TMDB_IMG_BACKDROP}{backdrop_path}" if backdrop_path else ""
+    if not poster_url:
+        return None
+
+    genres = determine_primary_genres(
+        new_details.get("genre_ids") or [],
+        new_details.get("companies") or [],
+        orig_title,
+        hr_title,
+        overview_hr,
+        orig_lang=new_orig_lang,
+        countries=new_details.get("countries") or [],
+        rel_year=new_year,
+        vote_average=new_details.get("vote_average") or 0.0,
+        has_backdrop=bool(backdrop_url),
+    )
+    q_score = compute_true_quality_score(fn_decoded, size_mb=(f_size / (1024.0 * 1024.0)) if f_size > 0 else 0.0, duration_mins=eff_rt)
+    pop_score = compute_hollywood_popularity_score(new_details, new_year, q_score)
+    rating_val = sanitize_tmdb_rating(new_details)
+
+    patch_payload = {
+        "tmdb_id": candidate_mid,
+        "title": hr_title[:180],
+        "genres": genres,
+        "release_year": new_year,
+        "rating": rating_val,
+        "popularity_score": pop_score,
+        "description_hr": overview_hr,
+        "poster_url": poster_url,
+        "backdrop_url": backdrop_url,
+        "tmdb_runtime": new_tmdb_rt,
+        "is_valid": True,
+    }
+    if eff_rt > 0:
+        patch_payload["archive_runtime"] = eff_rt
+
+    return {
+        "new_tmdb_id": candidate_mid,
+        "new_title": hr_title,
+        "new_year": new_year,
+        "genres": genres,
+        "patch": patch_payload,
+    }
+
+
+def inspect_row_for_mismatch(row, check_containers=True, rematch_store=None):
     """
     Obavezno provodi HEAD + TAIL inspekciju kontejnera uz zaštitu od Archive.org zagušenja/timeouta
     te punu podršku za posebne verzije filmova (Director's Cut, Extended, Redux, Spicediver, Workprint, Open Matte...).
@@ -1008,7 +1217,7 @@ def inspect_row_for_mismatch(row, check_containers=True):
         expected_imdb = get_tmdb_imdb_id_on_demand(mid, details=details)
         if expected_imdb.startswith("tt"):
             if c_imdb != expected_imdb:
-                return True, "CONTAINER_IMDB_MISMATCH", f"IMDb u kontejneru {c_imdb} != {expected_imdb} ({fn_decoded})"
+                return _mismatch_or_rematch("CONTAINER_IMDB_MISMATCH", f"IMDb u kontejneru {c_imdb} != {expected_imdb} ({fn_decoded})")
             container_confirmed_film = True
 
     container_titles = _extract_meaningful_container_titles(c_info)
@@ -1028,7 +1237,20 @@ def inspect_row_for_mismatch(row, check_containers=True):
         for ct in container_titles:
             if expected_titles and len(_title_tokens(ct)) >= 2 and not (aid_matches_film and raw_stem_matches_film):
                 if not _candidate_matches_any_expected(ct, expected_titles):
-                    return True, "CONTAINER_TITLE_MISMATCH", f"Naslov u kontejneru '{ct}' != '{title}' ({size_gb:.2f} GB)"
+                    return _mismatch_or_rematch("CONTAINER_TITLE_MISMATCH", f"Naslov u kontejneru '{ct}' != '{title}' ({size_gb:.2f} GB)")
+
+    def _mismatch_or_rematch(m_code, m_msg):
+        if rematch_store is not None:
+            rm = _attempt_direct_tmdb_rematch(row, fn_decoded, stem_no_ia, c_info, mid)
+            if rm is not None:
+                with mem_lock:
+                    rematch_store[int(row["id"])] = rm["patch"]
+                return (
+                    True,
+                    "REMATCH_TO_TMDB",
+                    f"Prebaciti na točan TMDB id={rm['new_tmdb_id']}: '{rm['new_title']}' ({rm['new_year']}) {rm['genres']} ({fn_decoded})",
+                )
+        return True, m_code, m_msg
 
     # 3. Provjera ne-filmskih uljeza u imenu datoteke / URL-a
     if PRO_WRESTLING_AND_PPV_RE.search(file_and_id_blob) and not container_confirmed_film:
@@ -1072,11 +1294,11 @@ def inspect_row_for_mismatch(row, check_containers=True):
                 return True, "SEVERE_RUNTIME_MISMATCH", f"Trajanje ({rt_src}) {eff_actual_rt}m vs TMDB {eff_tmdb_rt}m ({fn_decoded})"
 
         if not container_confirmed_film and has_sequel_number_mismatch(expected_titles, fn_decoded):
-            return True, "SEQUEL_NUMBER_MISMATCH", f"Nesklad broja nastavka: '{fn_decoded}' za '{title}'"
+            return _mismatch_or_rematch("SEQUEL_NUMBER_MISMATCH", f"Nesklad broja nastavka: '{fn_decoded}' za '{title}'")
 
         is_tmdb_anim = 16 in (details.get("genre_ids") or [])
         if not container_confirmed_film and has_animation_live_action_mismatch(is_tmdb_anim, {}, aid, fn_decoded):
-            return True, "ANIM_LIVE_MISMATCH", f"Nesklad animirani/igrani u datoteci: {fn_decoded}"
+            return _mismatch_or_rematch("ANIM_LIVE_MISMATCH", f"Nesklad animirani/igrani u datoteci: {fn_decoded}")
 
         # Provjera IMDb ID-a u imenu datoteke (npr. tt0106262.mp4 ili art-9-tt13149356.mp4)
         fn_imdb_m = re.search(r"(?:^|[\W_])(tt\d{7,8})(?:$|[\W_])", stem_no_ia, re.I)
@@ -1088,7 +1310,7 @@ def inspect_row_for_mismatch(row, check_containers=True):
                     raw_stem_matches_film = True
                     container_confirmed_film = True
                 else:
-                    return True, "FILENAME_IMDB_MISMATCH", f"IMDb u nazivu datoteke {fn_imdb} != {exp_imdb} ({fn_decoded})"
+                    return _mismatch_or_rematch("FILENAME_IMDB_MISMATCH", f"IMDb u nazivu datoteke {fn_imdb} != {exp_imdb} ({fn_decoded})")
 
         # Ako se kontejner NIJE mogao očitati zbog privremenog zagušenja Archive.org-a, ne odbacujemo po nazivu datoteke
         is_generic_stem = bool(GENERIC_FILENAME_STEM_RE.match(stem_no_ia))
@@ -1099,7 +1321,7 @@ def inspect_row_for_mismatch(row, check_containers=True):
                 # Ako se naslov datoteke poklapa s filmom (npr. produkcijska 1979 vs emitiranje 1982), dopuštamo ±3 god.
                 year_tol = 3 if (raw_stem_matches_film or aid_matches_film) else 2
                 if not any(abs(cy - vy) <= year_tol for cy in candidate_years for vy in valid_years):
-                    return True, "FILE_YEAR_MISMATCH", f"Godina u datoteci {candidate_years[0]} vs TMDB {tmdb_year} ({fn_decoded})"
+                    return _mismatch_or_rematch("FILE_YEAR_MISMATCH", f"Godina u datoteci {candidate_years[0]} vs TMDB {tmdb_year} ({fn_decoded})")
 
             if not raw_stem_matches_film and cleaned_file_title and len(cleaned_file_title) >= 4:
                 f_words = _title_tokens(cleaned_file_title)
@@ -1120,7 +1342,7 @@ def inspect_row_for_mismatch(row, check_containers=True):
                             if year_ok and (_candidate_matches_any_expected(ia_md["title"], expected_titles) or _candidate_matches_any_expected(ia_title_clean, expected_titles)):
                                 saved_by_ia_md = True
                         if not saved_by_ia_md:
-                            return True, "FILENAME_TITLE_MISMATCH", f"Datoteka '{cleaned_file_title}' ({fn_decoded}) ne odgovara '{title}' (HEAD+TAIL provjereno)"
+                            return _mismatch_or_rematch("FILENAME_TITLE_MISMATCH", f"Datoteka '{cleaned_file_title}' ({fn_decoded}) ne odgovara '{title}' (HEAD+TAIL provjereno)")
 
         if not is_dual_or_subbed_release and orig_lang and orig_lang not in EX_YU_LANGUAGES:
             has_eng_tag = bool(re.search(r"(?i)(?:^|[\W_])(eng|english|orig|original)(?:$|[\W_])", file_and_id_blob))
@@ -1138,8 +1360,8 @@ def run_audit_mismatched_streams():
     start_id = _parse_cli_int("--start-id", 0)
     title_filter = _parse_cli_str("--filter", "").lower()
 
-    mode_lbl = "AKTIVNO GAŠENJE (is_valid=false)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.3] Način: {mode_lbl} ===", flush=True)
+    mode_lbl = "AKTIVNO ČIŠĆENJE + RE-UPARIVANJE (DB PATCH)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.4] Način: {mode_lbl} ===", flush=True)
     print(
         f"  HEAD + TAIL pregled + Anti-Throttle + Zaštita posebnih verzija (Redux/Extended/DC do 460m): "
         f"{'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO'}",
@@ -1170,12 +1392,13 @@ def run_audit_mismatched_streams():
     )
 
     findings = []
+    rematch_payloads = {}
     checked = [0]
     last_checked_id = [start_id]
     reasons_count = {}
 
     def worker(row):
-        is_bad, code, msg = inspect_row_for_mismatch(row, check_containers=(not no_container))
+        is_bad, code, msg = inspect_row_for_mismatch(row, check_containers=(not no_container), rematch_store=rematch_payloads)
         with mem_lock:
             checked[0] += 1
             rid = int(row.get("id") or 0)
@@ -1219,11 +1442,18 @@ def run_audit_mismatched_streams():
             print(f"  · {code}: {cnt}", flush=True)
 
     if apply_changes and findings:
+        rematched_movies = 0
         moved_concerts = 0
         queued_series = 0
         disabled_bad = 0
         print(f"\n  Primjenjujem izmjene za {len(findings)} zapisa s punim rollback dnevnikom...", flush=True)
         for row, code, msg in findings:
+            if code == "REMATCH_TO_TMDB":
+                patch_m = rematch_payloads.get(int(row["id"]))
+                if patch_m:
+                    supabase_patch_row("catalog_items", row["id"], patch_m)
+                    rematched_movies += 1
+                    continue
             if code == "RECLASSIFY_TO_CONCERT":
                 fn_dec = unquote(str(row.get("stream_url") or "").split("/")[-1])
                 c_meta = _detect_reclassifiable_concert(
@@ -1257,8 +1487,9 @@ def run_audit_mismatched_streams():
             disabled_bad += 1
         flush_audit_log(force=True)
         print(
-            f"  ✓ Deaktivirano {disabled_bad} neispravnih zapisa, prebačeno {moved_concerts} koncerata u Koncerte "
-            f"i proslijeđeno {queued_series} serija u tv_queue (moguć rollback preko scripts/rollback_run.py).",
+            f"  ✓ Prebačeno {rematched_movies} dobrih filmova na točan TMDB ID, prebačeno {moved_concerts} koncerata u Koncerte, "
+            f"proslijeđeno {queued_series} serija u tv_queue i deaktivirano {disabled_bad} neispravnih zapisa "
+            f"(moguć rollback preko scripts/rollback_run.py).",
             flush=True,
         )
     elif findings:
@@ -1269,7 +1500,7 @@ def run_audit_mismatched_streams():
         )
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.3] Završeno za {elapsed:.1f} min! ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.4] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
