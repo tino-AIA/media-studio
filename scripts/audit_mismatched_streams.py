@@ -230,9 +230,11 @@ EDITION_STRIP_FOR_TITLE_COMPARE_RE = re.compile(
     r"special[\s._-]*edition|ultimate[\s._-]*(?:cut|edition)|collector'?s?[\s._-]*edition|"
     r"anniversary[\s._-]*edition|criterion(?:[\s._-]*collection)?|restored|remastered|"
     r"theatrical[\s._-]*(?:cut|edition|version)|international[\s._-]*(?:cut|version)|"
+    r"taiwanese[\s._-]*(?:cut|version)|usa[\s._-]*(?:cut|version)|us[\s._-]*(?:cut|version)|"
+    r"uk[\s._-]*(?:cut|version)|hong[\s._-]*kong[\s._-]*(?:cut|version)|european[\s._-]*(?:cut|version)|"
     r"tv[\s._-]*(?:cut|version|edition)|uncut|unrated|open[\s._-]*matte|despecialized|"
     r"4k77|4k80|4k83|alternat(?:e|ive)[\s._-]*(?:cut|edition|version|ending)|"
-    r"hybrid[\s._-]*(?:cut|edition)|colorized)\b"
+    r"hybrid[\s._-]*(?:cut|edition)|colorized|high[\s._-]*code|highcode)\b"
 )
 
 # Očiti parodijski ili tuđi mashupovi koji NISU legitimne verzije filma
@@ -711,7 +713,8 @@ def _strip_edition_tags_from_title(text):
 def _normalize_compact(text):
     raw_unbracketed = re.sub(r"^\s*\[([^\]]+)\]", r"\1", str(text or ""))
     raw_no_ed = _strip_edition_tags_from_title(raw_unbracketed)
-    raw_arabic = _roman_to_arabic_tokens(raw_no_ed)
+    raw_no_yr = re.sub(r"\b(?:19|20)\d{2}\b", " ", raw_no_ed)
+    raw_arabic = _roman_to_arabic_tokens(raw_no_yr)
     norm = normalize_for_exact_title_compare(raw_arabic)
     if not norm:
         return ""
@@ -987,10 +990,15 @@ def _attempt_direct_tmdb_rematch(row, fn_decoded, stem_no_ia, c_info, old_mid):
 
     search_queries = []
     if cleaned_fn and len(cleaned_fn) >= 4 and not re.match(r"^tt\d{7,8}$", cleaned_fn, re.I):
-        search_queries.append(cleaned_fn)
+        cleaned_fn_no_ed = _strip_edition_tags_from_title(cleaned_fn)
+        if len(cleaned_fn_no_ed) >= 4:
+            search_queries.append(cleaned_fn_no_ed)
+        if cleaned_fn not in search_queries:
+            search_queries.append(cleaned_fn)
     for ct in c_titles:
-        if len(ct) >= 4 and ct not in search_queries:
-            search_queries.append(ct)
+        ct_no_ed = _strip_edition_tags_from_title(ct)
+        if len(ct_no_ed) >= 4 and ct_no_ed not in search_queries:
+            search_queries.append(ct_no_ed)
 
     if candidate_mid <= 0 and search_queries and search_year > 0:
         for q_title in search_queries[:2]:
@@ -1346,7 +1354,15 @@ def inspect_row_for_mismatch(row, check_containers=True, rematch_store=None):
 
         if not is_dual_or_subbed_release and orig_lang and orig_lang not in EX_YU_LANGUAGES:
             has_eng_tag = bool(re.search(r"(?i)(?:^|[\W_])(eng|english|orig|original)(?:$|[\W_])", file_and_id_blob))
-            if not has_eng_tag and any(kw in file_and_id_blob.lower() for kw in EXPLICIT_DUB_KEYWORDS):
+            native_full_movie_kws = {
+                "it": {"film completo"},
+                "pt": {"filme completo"},
+                "es": {"pelicula completa", "película completa"},
+                "fr": {"film complet"},
+                "de": {"ganzer film"},
+            }.get(orig_lang, set())
+            effective_dub_kws = [kw for kw in EXPLICIT_DUB_KEYWORDS if kw not in native_full_movie_kws]
+            if not has_eng_tag and any(kw in file_and_id_blob.lower() for kw in effective_dub_kws):
                 return True, "FOREIGN_DUB_RULE", f"Oznaka strane sinkronizacije u nazivu ({orig_lang}): {fn_decoded}"
 
     return False, "OK", ""
@@ -1361,7 +1377,7 @@ def run_audit_mismatched_streams():
     title_filter = _parse_cli_str("--filter", "").lower()
 
     mode_lbl = "AKTIVNO ČIŠĆENJE + RE-UPARIVANJE (DB PATCH)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.4] Način: {mode_lbl} ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.5] Način: {mode_lbl} ===", flush=True)
     print(
         f"  HEAD + TAIL pregled + Anti-Throttle + Zaštita posebnih verzija (Redux/Extended/DC do 460m): "
         f"{'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO'}",
@@ -1500,7 +1516,7 @@ def run_audit_mismatched_streams():
         )
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.4] Završeno za {elapsed:.1f} min! ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.5] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
