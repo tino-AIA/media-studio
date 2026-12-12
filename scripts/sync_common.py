@@ -271,7 +271,7 @@ def _record_run_journal_event(action, row_id=None, archive_id="", tmdb_id=0, tit
     if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
     script_name, run_id = get_active_script_context()
-    if script_name in ("rollback_run.py", "export_catalog_mirror.py", "export_archive_layers.py"):
+    if script_name in ("rollback_run.py", "export_catalog_mirror.py"):
         return
     with _RUN_JOURNAL_LOCK:
         _RUN_JOURNAL_INITIALIZED = True
@@ -300,7 +300,7 @@ def flush_run_history_journal():
     if not _RUN_JOURNAL_INITIALIZED or not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
         return
     script_name, run_id = get_active_script_context()
-    if script_name in ("rollback_run.py", "export_catalog_mirror.py", "export_archive_layers.py"):
+    if script_name in ("rollback_run.py", "export_catalog_mirror.py"):
         return
     with _RUN_JOURNAL_LOCK:
         total_ops = (
@@ -1239,10 +1239,6 @@ def supabase_patch_row(table, row_id, payload):
         # Zaštita kuriranih žanrova (18+, Ex-Yu, Disney, Božićni) od slučajnog pregažavanja općim skriptama
         if before_row and "genres" in payload and script_name not in (
             "categorize_adult_subcategories.py",
-            "clean_exyu_and_cartoons.py",
-            "audit_disney_and_animation.py",
-            "tag_christmas_movies.py",
-            "harmonize_legacy_catalog.py",
         ):
             old_g = list(before_row.get("genres") or [])
             protected_present = [g for g in old_g if str(g).lower() in CURATED_PROTECTED_GENRES]
