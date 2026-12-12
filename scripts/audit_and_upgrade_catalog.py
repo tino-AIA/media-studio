@@ -139,6 +139,7 @@ from sync_common import (
     extract_year_from_text,
     fetch_existing_catalog_state,
     flush_audit_log,
+    has_foreign_explicit_dub_keyword,
     get_archive_item_details,
     get_tmdb_movie_details,
     has_multiple_tmdb_versions,
@@ -165,6 +166,7 @@ from audit_mismatched_streams import (
     _track_name_looks_foreign,
     _track_name_matches_allowed_lang,
     get_all_tmdb_known_titles,
+    get_tmdb_imdb_id_on_demand,
 )
 
 mem_lock = threading.RLock()
@@ -317,7 +319,7 @@ def inspect_stream_with_head_tail(s_url, arch_id, title, details, orig_lang, rel
     expected_titles = get_all_tmdb_known_titles(int(details.get("tmdb_id") or 0), details=details, local_title=title)
     container_confirmed_film = False
     c_imdb = str(c_info.get("imdb_id") or "").strip().lower()
-    exp_imdb = str(details.get("imdb_id") or "").strip().lower()
+    exp_imdb = get_tmdb_imdb_id_on_demand(int(details.get("tmdb_id") or 0), details=details)
     if c_imdb.startswith("tt") and exp_imdb.startswith("tt"):
         if c_imdb != exp_imdb:
             return True, f"IMDb u kontejneru {c_imdb} != {exp_imdb}", c_info
@@ -334,7 +336,7 @@ def inspect_stream_with_head_tail(s_url, arch_id, title, details, orig_lang, rel
     if not is_doc and tmdb_rt >= 70 and eff_actual_rt > 0:
         if is_special_cut:
             min_ok = int(tmdb_rt * 0.55)
-            max_ok = min(340, int(tmdb_rt * 2.35))
+            max_ok = min(460, int(tmdb_rt * 2.45))
         else:
             min_ok = int(tmdb_rt * 0.68)
             max_ok = max(int(tmdb_rt * 1.45), min(255, int(tmdb_rt * 1.75)))
@@ -361,7 +363,7 @@ def inspect_stream_with_head_tail(s_url, arch_id, title, details, orig_lang, rel
         # Eksplicitne oznake sinkronizacije u nazivu datoteke (ali NIKAD titlovi poput legendado / sub-esp / ens!)
         if not is_dual_or_subbed and not container_confirmed_film:
             has_eng_tag = bool(re.search(r"(?i)(?:^|[\W_])(eng|english|orig|original)(?:$|[\W_])", file_and_id_blob))
-            if not has_eng_tag and any(kw in file_and_id_blob.lower() for kw in EXPLICIT_DUB_KEYWORDS):
+            if not has_eng_tag and has_foreign_explicit_dub_keyword(file_and_id_blob, orig_lang):
                 return True, f"oznaka strane sinkronizacije u nazivu ({orig_lang})", c_info
 
     return False, "ok", c_info
@@ -487,7 +489,7 @@ def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
     print(
-        "=== [CATALOG AUDIT & UPGRADE v5.4] Obavezni HEAD+TAIL kontejner pregled, Top 3 kopije i anti-throttle zaštita ===",
+        "=== [CATALOG AUDIT & UPGRADE v5.5] Obavezni HEAD+TAIL kontejner pregled, Top 3 kopije i anti-throttle zaštita ===",
         flush=True,
     )
     restore_falsely_blocked_us_eu_movies()
@@ -583,7 +585,7 @@ def audit_and_upgrade_catalog():
             return True
 
         is_protected_row = any(
-            any(str(g).lower() in ("18+ soft", "18+ hard", "18+") for g in (r.get("genres") or []))
+            any(str(g).lower() in ("18+ soft", "18+ hard", "18+", "ex-yu klasici", "ex-yu animirani") for g in (r.get("genres") or []))
             for r in rows
         )
         if is_protected_row:
@@ -921,7 +923,7 @@ def audit_and_upgrade_catalog():
     flush_audit_log(force=True)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v5.4] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v5.5] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "

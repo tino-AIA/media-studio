@@ -222,7 +222,7 @@ MIN_SILENT_FEATURE_RUNTIME_MINS = 40
 
 CURATED_PROTECTED_GENRES = {
     "18+ soft", "18+ hard", "18+",
-    "ex-yu filmovi", "ex-yu crtići",
+    "ex-yu filmovi", "ex-yu klasici", "ex-yu crtići", "ex-yu animirani",
     "disney i pixar klasici", "disney kratki crtići",
     "božićni",
 }
@@ -634,8 +634,10 @@ VARIANT_TAG_RE = re.compile(
 
 EXTENDED_CUT_TAG_RE = re.compile(
     r"(?i)\b("
-    r"redux|extended|complete\s+saga|complete\s+novel|alternative\s+edition|"
-    r"director'?s?\s*cut|tv\s*cut|tv\s*version|uncut|special\s+edition|fanedit|fan\s*edit|open\s+matte|imax"
+    r"redux|spicediver|extended|complete\s+saga|complete\s+novel|alternative\s+edition|"
+    r"director'?s?\s*cut|final\s*cut|assembly\s*cut|workprint|rough\s*cut|ultimate\s*(?:cut|edition)|"
+    r"tv\s*cut|tv\s*version|uncut|unrated|special\s+edition|fanedit|fan\s*edit|open\s+matte|imax|"
+    r"despecialized|4k77|4k80|4k83|hybrid\s*(?:cut|edition)|integral\s*(?:cut|version)"
     r")\b"
 )
 
@@ -1146,7 +1148,7 @@ def supabase_upsert(table, rows, conflict_col):
                     if not is_protected_niche and tmdb_rt_val >= 70 and c_rt_ht > 0:
                         is_ext = bool(EXTENDED_CUT_TAG_RE.search(f"{aid_val} {s_url_val} {r_copy.get('title') or ''}"))
                         min_rt_ok = int(tmdb_rt_val * (0.55 if is_ext else 0.68))
-                        max_rt_ok = min(340, int(tmdb_rt_val * (2.35 if is_ext else 1.65)))
+                        max_rt_ok = min(460, int(tmdb_rt_val * (2.45 if is_ext else 1.65)))
                         if c_rt_ht < min_rt_ok or c_rt_ht > max_rt_ok:
                             continue
 
@@ -2003,6 +2005,28 @@ def validate_media_container_and_authenticity(
     return True, "ok"
 
 
+NATIVE_FULL_MOVIE_KEYWORDS_BY_LANG = {
+    "it": {"film completo"},
+    "pt": {"filme completo"},
+    "es": {"pelicula completa", "película completa"},
+    "fr": {"film complet"},
+    "de": {"ganzer film"},
+}
+
+
+def has_foreign_explicit_dub_keyword(text_blob, orig_lang=""):
+    low = str(text_blob or "").lower()
+    if not low:
+        return False
+    native_allow = NATIVE_FULL_MOVIE_KEYWORDS_BY_LANG.get((orig_lang or "").strip().lower(), set())
+    for kw in EXPLICIT_DUB_KEYWORDS:
+        if kw in native_allow:
+            continue
+        if kw in low:
+            return True
+    return False
+
+
 def is_foreign_dub_without_english(
     archive_md,
     identifier,
@@ -2086,7 +2110,7 @@ def is_foreign_dub_without_english(
     if HARDCODED_SUBS_RE.search(file_id_blob) and not container_confirmed_allowed:
         return True
 
-    if any(kw in blob for kw in EXPLICIT_DUB_KEYWORDS):
+    if has_foreign_explicit_dub_keyword(blob, orig_lang):
         return True
 
     tmdb_mid = int((tmdb_details or {}).get("tmdb_id") or (tmdb_details or {}).get("id") or 0)
@@ -2750,6 +2774,7 @@ def get_tmdb_movie_details(tmdb_id):
 
     return {
         "tmdb_id": tmdb_id,
+        "imdb_id": str(data.get("imdb_id") or "").strip().lower(),
         "runtime": int(data.get("runtime") or 0),
         "status": str(data.get("status") or ""),
         "release_date": str(data.get("release_date") or ""),
@@ -2933,9 +2958,9 @@ def validate_movie_match(
 
     if tmdb_runtime > 0:
         if archive_mins > 0:
-            min_allowed = max(45, int(tmdb_runtime * 0.72))
-            max_multiplier = 1.75 if is_extended_cut else 1.45
-            max_allowed = min(275, int(tmdb_runtime * max_multiplier))
+            min_allowed = max(45, int(tmdb_runtime * (0.55 if is_extended_cut else 0.72)))
+            max_multiplier = 2.45 if is_extended_cut else 1.45
+            max_allowed = min(460, int(tmdb_runtime * max_multiplier))
             if archive_mins < min_allowed or archive_mins > max_allowed:
                 return False, f"runtime_mismatch (archive={archive_mins}m vs tmdb={tmdb_runtime}m)"
         else:
