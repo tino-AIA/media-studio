@@ -301,9 +301,12 @@ jobs:
         run: python scripts/audit_and_upgrade_catalog.py
 
   audit-concerts:
+    needs: [sync-concerts]
     if: >-
-      (github.event_name == 'schedule' && github.event.schedule == '0 5 */10 * *') ||
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'audit_concerts'))
+      always() && (
+        (github.event_name == 'schedule' && github.event.schedule == '0 5 */10 * *') ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'audit_concerts'))
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
