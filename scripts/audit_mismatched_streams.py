@@ -170,7 +170,7 @@ mem_lock = threading.RLock()
 
 def _create_fresh_http_session():
     sess = requests.Session()
-    sess.headers.update({"User-Agent": "MediaStudioCatalogAudit/2.3 (+https://archive.org)"})
+    sess.headers.update({"User-Agent": "MediaStudioCatalogAudit/2.6 (+https://archive.org)"})
     adp = requests.adapters.HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=0)
     sess.mount("https://", adp)
     sess.mount("http://", adp)
@@ -205,6 +205,7 @@ GENERIC_FILENAME_STEM_RE = re.compile(
     r"vts[\s._-]*\d+[\s._-]*\d*|dvd[\s._-]*video|dvd[\s._-]*volume|screen[\s._-]*recording.*|"
     r"vlc[\s._-]*record.*|obs[\s._-]*record.*|"
     r"20\d{2}[-_.]\d{2}[-_.]\d{2}(?:[\s._-]+\d{2}[-_.]\d{2}[-_.]\d{2})?|"
+    r"\d{5,}-[a-z0-9]{10,}(?:-\d+)?|"
     r"m4v\d+|nveexport|[a-z]\d+[\s._-]*t\d+|\d+[\s._-]*\d+|[0-9a-f]{10,}|[a-z0-9]{10,})$"
 )
 
@@ -234,7 +235,7 @@ EDITION_STRIP_FOR_TITLE_COMPARE_RE = re.compile(
     r"uk[\s._-]*(?:cut|version)|hong[\s._-]*kong[\s._-]*(?:cut|version)|european[\s._-]*(?:cut|version)|"
     r"tv[\s._-]*(?:cut|version|edition)|uncut|unrated|open[\s._-]*matte|despecialized|"
     r"4k77|4k80|4k83|alternat(?:e|ive)[\s._-]*(?:cut|edition|version|ending)|"
-    r"hybrid[\s._-]*(?:cut|edition)|colorized|high[\s._-]*code|highcode)\b"
+    r"hybrid[\s._-]*(?:cut|edition)|colorized|high[\s._-]*code|highcode|dvdrip|dv[\s._-]*drip|fxg|axxo|yify|rarbg)\b"
 )
 
 # Očiti parodijski ili tuđi mashupovi koji NISU legitimne verzije filma
@@ -706,7 +707,9 @@ def _roman_to_arabic_tokens(s):
 
 def _strip_edition_tags_from_title(text):
     """Uklanja 'Redux', 'Spicediver', 'Director's Cut', 'Extended', 'Workprint', 'Open Matte' itd. radi čiste usporedbe naslova."""
-    s = EDITION_STRIP_FOR_TITLE_COMPARE_RE.sub(" ", str(text or ""))
+    s = re.sub(r"([A-Za-zčćžšđČĆŽŠĐ0-9])([\(\[])", r"\1 \2", str(text or ""))
+    s = re.sub(r"([\)\]])([A-Za-zčćžšđČĆŽŠĐ0-9])", r"\1 \2", s)
+    s = EDITION_STRIP_FOR_TITLE_COMPARE_RE.sub(" ", s)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -826,7 +829,9 @@ def _extract_meaningful_container_titles(c_info):
 
 
 def _detach_glued_year(stem_text):
-    return re.sub(r"([A-Za-zčćžšđČĆŽŠĐ]{3,})((?:19|20)\d{2})\b", r"\1 \2", str(stem_text or ""))
+    s = re.sub(r"([A-Za-zčćžšđČĆŽŠĐ0-9])([\(\[])", r"\1 \2", str(stem_text or ""))
+    s = re.sub(r"([\)\]])([A-Za-zčćžšđČĆŽŠĐ0-9])", r"\1 \2", s)
+    return re.sub(r"([A-Za-zčćžšđČĆŽŠĐ]{3,})((?:19|20)\d{2})\b", r"\1 \2", s)
 
 
 def _extract_all_candidate_years(filename_stem):
@@ -1305,7 +1310,9 @@ def inspect_row_for_mismatch(row, check_containers=True, rematch_store=None):
             return _mismatch_or_rematch("SEQUEL_NUMBER_MISMATCH", f"Nesklad broja nastavka: '{fn_decoded}' za '{title}'")
 
         is_tmdb_anim = 16 in (details.get("genre_ids") or [])
-        if not container_confirmed_film and has_animation_live_action_mismatch(is_tmdb_anim, {}, aid, fn_decoded):
+        directors_low = {str(d).strip().lower() for d in (details.get("directors") or []) if d}
+        is_hybrid_stopmotion_auteur = bool(directors_low & {"jan švankmajer", "jan svankmajer", "brothers quay", "terry gilliam", "henry selick"})
+        if not container_confirmed_film and not is_hybrid_stopmotion_auteur and has_animation_live_action_mismatch(is_tmdb_anim, {}, aid, fn_decoded):
             return _mismatch_or_rematch("ANIM_LIVE_MISMATCH", f"Nesklad animirani/igrani u datoteci: {fn_decoded}")
 
         # Provjera IMDb ID-a u imenu datoteke (npr. tt0106262.mp4 ili art-9-tt13149356.mp4)
@@ -1376,8 +1383,8 @@ def run_audit_mismatched_streams():
     start_id = _parse_cli_int("--start-id", 0)
     title_filter = _parse_cli_str("--filter", "").lower()
 
-    mode_lbl = "AKTIVNO ČIŠĆENJE + RE-UPARIVANJE (DB PATCH)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.5] Način: {mode_lbl} ===", flush=True)
+    mode_lbl = "AKTIVNO ČIŠĆENJE + RE-UPARIVANJE U HODU (STREAMING DB PATCH)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.6] Način: {mode_lbl} ===", flush=True)
     print(
         f"  HEAD + TAIL pregled + Anti-Throttle + Zaštita posebnih verzija (Redux/Extended/DC do 460m): "
         f"{'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO'}",
@@ -1413,6 +1420,51 @@ def run_audit_mismatched_streams():
     last_checked_id = [start_id]
     reasons_count = {}
 
+    applied_stats = {"rematched": 0, "concerts": 0, "series": 0, "disabled": 0}
+
+    def _apply_finding_immediately(row, code):
+        if code == "REMATCH_TO_TMDB":
+            patch_m = rematch_payloads.get(int(row["id"]))
+            if patch_m:
+                supabase_patch_row("catalog_items", row["id"], patch_m)
+                with mem_lock:
+                    applied_stats["rematched"] += 1
+                return
+        if code == "RECLASSIFY_TO_CONCERT":
+            fn_dec = unquote(str(row.get("stream_url") or "").split("/")[-1])
+            c_meta = _detect_reclassifiable_concert(
+                str(row.get("archive_id") or ""), fn_dec, int(row.get("archive_runtime") or 0)
+            )
+            if c_meta:
+                patch_c = {
+                    "media_type": "concert",
+                    "tmdb_id": 0,
+                    "title": c_meta["title"],
+                    "genres": [c_meta["genre"]],
+                    "is_featured": False,
+                    "is_valid": True,
+                }
+                if c_meta["release_year"] > 0:
+                    patch_c["release_year"] = c_meta["release_year"]
+                if c_meta["poster_url"]:
+                    patch_c["poster_url"] = c_meta["poster_url"]
+                supabase_patch_row("catalog_items", row["id"], patch_c)
+                with mem_lock:
+                    applied_stats["concerts"] += 1
+                return
+        if code == "QUEUE_TO_SERIES":
+            aid_str = str(row.get("archive_id") or "")
+            fn_dec = unquote(str(row.get("stream_url") or "").split("/")[-1])
+            clean_s_title, _ = clean_filename_to_title(os.path.splitext(os.path.basename(fn_dec))[0], fallback_to_stem=True)
+            queue_series_candidate_for_tv_sync(aid_str, clean_s_title or str(row.get("title") or ""))
+            supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+            with mem_lock:
+                applied_stats["series"] += 1
+            return
+        supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
+        with mem_lock:
+            applied_stats["disabled"] += 1
+
     def worker(row):
         is_bad, code, msg = inspect_row_for_mismatch(row, check_containers=(not no_container), rematch_store=rematch_payloads)
         with mem_lock:
@@ -1423,7 +1475,8 @@ def run_audit_mismatched_streams():
             if checked[0] % 500 == 0:
                 print(
                     f"  ... Provjereno {checked[0]}/{len(candidates)} filmova (zadnji id={last_checked_id[0]}) | "
-                    f"Pronađeno uljeza: {len(findings)} | Throttle pauza: {_RATE_CTRL.throttle_events}...",
+                    f"Pronađeno uljeza: {len(findings)} | Spremljeno u bazu: {sum(applied_stats.values())} | "
+                    f"Throttle pauza: {_RATE_CTRL.throttle_events}...",
                     flush=True,
                 )
             if is_bad:
@@ -1434,6 +1487,8 @@ def run_audit_mismatched_streams():
                     f"[{row.get('archive_id')}] -> {msg}",
                     flush=True,
                 )
+        if is_bad and apply_changes:
+            _apply_finding_immediately(row, code)
 
     pool = ThreadPoolExecutor(max_workers=14)
     try:
@@ -1458,54 +1513,13 @@ def run_audit_mismatched_streams():
             print(f"  · {code}: {cnt}", flush=True)
 
     if apply_changes and findings:
-        rematched_movies = 0
-        moved_concerts = 0
-        queued_series = 0
-        disabled_bad = 0
-        print(f"\n  Primjenjujem izmjene za {len(findings)} zapisa s punim rollback dnevnikom...", flush=True)
-        for row, code, msg in findings:
-            if code == "REMATCH_TO_TMDB":
-                patch_m = rematch_payloads.get(int(row["id"]))
-                if patch_m:
-                    supabase_patch_row("catalog_items", row["id"], patch_m)
-                    rematched_movies += 1
-                    continue
-            if code == "RECLASSIFY_TO_CONCERT":
-                fn_dec = unquote(str(row.get("stream_url") or "").split("/")[-1])
-                c_meta = _detect_reclassifiable_concert(
-                    str(row.get("archive_id") or ""), fn_dec, int(row.get("archive_runtime") or 0)
-                )
-                if c_meta:
-                    patch_c = {
-                        "media_type": "concert",
-                        "tmdb_id": 0,
-                        "title": c_meta["title"],
-                        "genres": [c_meta["genre"]],
-                        "is_featured": False,
-                        "is_valid": True,
-                    }
-                    if c_meta["release_year"] > 0:
-                        patch_c["release_year"] = c_meta["release_year"]
-                    if c_meta["poster_url"]:
-                        patch_c["poster_url"] = c_meta["poster_url"]
-                    supabase_patch_row("catalog_items", row["id"], patch_c)
-                    moved_concerts += 1
-                    continue
-            if code == "QUEUE_TO_SERIES":
-                aid_str = str(row.get("archive_id") or "")
-                fn_dec = unquote(str(row.get("stream_url") or "").split("/")[-1])
-                clean_s_title, _ = clean_filename_to_title(os.path.splitext(os.path.basename(fn_dec))[0], fallback_to_stem=True)
-                queue_series_candidate_for_tv_sync(aid_str, clean_s_title or str(row.get("title") or ""))
-                supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
-                queued_series += 1
-                continue
-            supabase_patch_row("catalog_items", row["id"], {"is_valid": False})
-            disabled_bad += 1
         flush_audit_log(force=True)
         print(
-            f"  ✓ Prebačeno {rematched_movies} dobrih filmova na točan TMDB ID, prebačeno {moved_concerts} koncerata u Koncerte, "
-            f"proslijeđeno {queued_series} serija u tv_queue i deaktivirano {disabled_bad} neispravnih zapisa "
-            f"(moguć rollback preko scripts/rollback_run.py).",
+            f"\n  ✓ Prebačeno {applied_stats['rematched']} dobrih filmova na točan TMDB ID, "
+            f"prebačeno {applied_stats['concerts']} koncerata u Koncerte, "
+            f"proslijeđeno {applied_stats['series']} serija u tv_queue i "
+            f"deaktivirano {applied_stats['disabled']} neispravnih zapisa "
+            f"(sve spremano odmah u hodu uz rollback dnevnik).",
             flush=True,
         )
     elif findings:
@@ -1516,7 +1530,7 @@ def run_audit_mismatched_streams():
         )
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.5] Završeno za {elapsed:.1f} min! ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.6] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
