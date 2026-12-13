@@ -118,35 +118,38 @@ private object StreamDiskCacheHolder {
     }
 }
 
-private suspend fun resolveDirectArchiveCdnUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
+private suspend fun resolveDirectArchiveCdnUrlAndSize(rawUrl: String): Pair<String, Long> = withContext(Dispatchers.IO) {
     val httpsUrl = if (rawUrl.startsWith("http://archive.org/")) {
         "https://" + rawUrl.removePrefix("http://")
     } else {
         rawUrl
     }
-    if (!httpsUrl.contains("archive.org/download/")) return@withContext httpsUrl
+    if (!httpsUrl.contains("archive.org/download/")) return@withContext (httpsUrl to 0L)
 
     var current = httpsUrl
+    var contentLen = 0L
     try {
         repeat(4) {
             val conn = URL(current).openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = false
             conn.requestMethod = "HEAD"
             conn.setRequestProperty("User-Agent", STREAM_USER_AGENT)
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
+            conn.connectTimeout = 4000
+            conn.readTimeout = 4000
             val code = conn.responseCode
             val loc = conn.getHeaderField("Location")
+            val cl = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: 0L
+            if (cl > 0L) contentLen = cl
             conn.disconnect()
             if (code in 300..399 && !loc.isNullOrBlank()) {
                 current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
             } else {
-                return@withContext current
+                return@withContext (current to contentLen)
             }
         }
     } catch (_: Exception) {
     }
-    current
+    current to contentLen
 }
 
 data class SrtCue(
@@ -326,23 +329,23 @@ fun PlayerScreen(
 
     val exoPlayer = remember {
         val loadControl = DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, 128 * 1024))
+            .setAllocator(DefaultAllocator(true, 256 * 1024))
             .setBufferDurationsMs(
-                45_000,  // minBufferMs: drži barem 45s unaprijed
-                120_000, // maxBufferMs: puni do 2 minute unaprijed u pozadini
-                1_500,   // bufferForPlaybackMs: kreni odmah čim skupi 1.5s videa (brz start!)
-                4_000    // bufferForPlaybackAfterRebufferMs: nakon zastoja napuni 4s prije nastavka
+                60_000,  // minBufferMs: drži punu minutu unaprijed
+                180_000, // maxBufferMs: puni do 3 minute unaprijed u pozadini
+                2_800,   // bufferForPlaybackMs: skupi stabilnih 2.8s prije starta da ne stane odmah na 00:02
+                6_500    // bufferForPlaybackAfterRebufferMs: nakon zastoja napuni 6.5s prije nastavka
             )
-            .setTargetBufferBytes(96 * 1024 * 1024) // 96 MB RAM ring-buffer za 2-6 GB fajlove
-            .setBackBuffer(15_000, true)
+            .setTargetBufferBytes(140 * 1024 * 1024) // 140 MB RAM buffer za visoki 1080p bitrate
+            .setBackBuffer(10_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(STREAM_USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(35_000)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(25_000)
             .setDefaultRequestProperties(
                 mapOf(
                     "Accept-Encoding" to "identity",
@@ -353,6 +356,7 @@ fun PlayerScreen(
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(StreamDiskCacheHolder.get(context))
             .setUpstreamDataSourceFactory(httpDataSourceFactory)
+            .setCacheWriteDataSinkFactory(null)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val renderersFactory = DefaultRenderersFactory(context)
@@ -385,7 +389,10 @@ fun PlayerScreen(
     fun startStreamDirect(remoteUrl: String, startPositionMs: Long) {
         coroutineScope.launch {
             try {
-                val resolvedCdnUrl = resolveDirectArchiveCdnUrl(remoteUrl)
+                val (resolvedCdnUrl, headSizeBytes) = resolveDirectArchiveCdnUrlAndSize(remoteUrl)
+                if (headSizeBytes > 0L && detectedSizeBytes <= 0L) {
+                    detectedSizeBytes = headSizeBytes
+                }
                 exoPlayer.setMediaItem(MediaItem.fromUri(resolvedCdnUrl), startPositionMs)
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
@@ -522,19 +529,21 @@ fun PlayerScreen(
 
     LaunchedEffect(isBuffering, isPlaying, activeStreamUrl, streamAttemptToken) {
         if (isBuffering && isPlaying && duration > 0L && activeStreamUrl.isNotBlank() && !exhaustedAllFallbacks) {
-            delay(8_500L)
+            val isLargeFile = detectedSizeBytes > 1_800_000_000L || detectedHeight >= 1000
+            delay(if (isLargeFile) 5_500L else 8_000L)
             if (isBuffering && isPlaying && !exhaustedAllFallbacks) {
                 stallCountForCurrentStream++
                 val hasLighterOption = availableVersions.any { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) &&
                         opt.url !in triedAlternativeUrls &&
                         !isAv1StreamOrName("${opt.label} ${opt.url}") &&
-                        (opt.sizeBytes in 1L..1_600_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
+                        (opt.sizeBytes in 1L..1_650_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
                 }
-                if (hasLighterOption && stallCountForCurrentStream >= 2) {
-                    switchToFallbackStream("Zastoj Full HD toka")
+                if (hasLighterOption && (stallCountForCurrentStream >= 2 || isLargeFile)) {
+                    switchToFallbackStream("Zastoj 1080p toka")
                 } else if (stallCountForCurrentStream == 1) {
-                    quickHudMessage = "⏳ Punjenje video spremnika..."
+                    val szNote = if (detectedSizeBytes > 0L) " (${formatFileSizeHuman(detectedSizeBytes)})" else ""
+                    quickHudMessage = "⏳ Punjenje spremnika$szNote..."
                     quickHudTick++
                 }
             }
@@ -711,7 +720,8 @@ fun PlayerScreen(
                 val bestOption = discoveredVersions.first()
                 val currentRank = currentMatched?.languageRank ?: classifyVersionLanguageRank("$cleanArchiveId $activeStreamUrl")
                 val currentIsAv1 = isAv1StreamOrName(activeStreamUrl) && !isAv1StreamOrName(bestOption.url)
-                val currentIsHeavy = (currentMatched?.sizeBytes ?: 0L) > 1_850_000_000L &&
+                val effectiveCurrentSize = (currentMatched?.sizeBytes ?: 0L).takeIf { it > 0L } ?: detectedSizeBytes
+                val currentIsHeavy = effectiveCurrentSize > 1_650_000_000L &&
                     bestOption.sizeBytes in 250_000_000L..1_550_000_000L &&
                     bestOption.height >= 720
 
