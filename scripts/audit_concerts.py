@@ -359,7 +359,7 @@ STRICT_NON_CONCERT_JUNK_RE = re.compile(
     r"razmik\s+amyan|yerevan|erevan|armenian|daler\s+mehndi|sufi\s+festival|"
     r"anoushka\s+shankar|jenny\s+tseng|lisa\s+ono|\bkodo\b|vic\s+mignogna|maliq)\b|"
     # Japanski / VTuber / Kohaku / vijetnamski / srpski TV Pink & narodnjaci / glazbeni spotovi i kratki isječci
-    r"|\b(?:k[oō]haku|uta\s+gassen|mika\s+nakashima|seishiro\s+kato|hololive|nijisanji|vtuber|"
+    r"\b(?:k[oō]haku|uta\s+gassen|mika\s+nakashima|seishiro\s+kato|hololive|nijisanji|vtuber|"
     r"tsunomaki|watame|mori\s+calliope|tam\s+ca|bolsa|paris\s+by\s+night|thuy\s+nga|"
     r"serbian\s+90'?s\s+pop|tv\s+pink|grand\s+parada|zvezde\s+granda|turbo[\s-]*folk|"
     r"tenacious\s+d\s+fuck\s+her\s+gently|mother\s+superior\s+jaded|cherokee\s+ooh\s+wee|"
@@ -373,10 +373,7 @@ STRICT_NON_CONCERT_JUNK_RE = re.compile(
 
 
 def resolve_concert_runtime_mins(row):
-    dur = resolve_concert_runtime_mins(row)
-    if dur > 0 and int(row.get("archive_runtime") or 0) == 0:
-        row["archive_runtime"] = dur
-        supabase_patch_row("catalog_items", row["id"], {"archive_runtime": dur})
+    dur = int(row.get("archive_runtime") or 0)
     if dur > 0:
         return dur
     ident = str(row.get("archive_id") or "").split(",")[0].strip()
@@ -645,6 +642,17 @@ def recover_mistakenly_moved_or_disabled_concerts():
         for item in batch:
             t_str = str(item.get("title") or "").strip()
             s_url = str(item.get("stream_url") or "").strip()
+            if s_url and item.get("media_type") == "concert" and not item.get("is_valid", True):
+                ok_rec, _ = is_clean_full_concert(item)
+                if ok_rec:
+                    c_genre = classify_concert_genre(t_str, "", "", None)
+                    supabase_patch_row(
+                        "catalog_items",
+                        item["id"],
+                        {"is_valid": True, "genres": [c_genre]},
+                    )
+                    recovered += 1
+                    continue
             if s_url and RECOVER_CONCERT_TITLE_RE.search(t_str):
                 if item.get("media_type") != "concert" or not item.get("is_valid", True):
                     c_genre = classify_concert_genre(t_str, "", "", None)
