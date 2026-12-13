@@ -596,6 +596,7 @@ fun SeriesScreen(
                     .throttleSeriesVerticalDpad()
             ) {
                 item(key = "series_header") {
+                    val hasWideSeriesBackdrop = backdropUrl.isNotBlank()
                     val heroImage = backdropUrl.ifBlank { posterUrl }
                     val firstPlayableEp = visibleEpisodes.firstOrNull()
                     val playHeroInteraction = remember { MutableInteractionSource() }
@@ -616,22 +617,36 @@ fun SeriesScreen(
                                 .background(Color(0xFF111318))
                         ) {
                             if (heroImage.isNotBlank()) {
-                                val heroRequest = remember(heroImage) {
+                                val heroRequest = remember(heroImage, hasWideSeriesBackdrop) {
                                     ImageRequest.Builder(context)
                                         .data(heroImage)
-                                        .size(960, 540)
-                                        .scale(Scale.FILL)
+                                        .size(if (hasWideSeriesBackdrop) 960 else 480, if (hasWideSeriesBackdrop) 540 else 720)
+                                        .scale(if (hasWideSeriesBackdrop) Scale.FILL else Scale.FIT)
                                         .bitmapConfig(Bitmap.Config.RGB_565)
                                         .allowHardware(false)
                                         .build()
                                 }
-                                Image(
-                                    painter = rememberAsyncImagePainter(heroRequest),
-                                    contentDescription = series.title,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop,
-                                    alignment = Alignment.Center
-                                )
+                                if (hasWideSeriesBackdrop) {
+                                    Image(
+                                        painter = rememberAsyncImagePainter(heroRequest),
+                                        contentDescription = series.title,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Crop,
+                                        alignment = androidx.compose.ui.BiasAlignment(0.35f, -0.82f)
+                                    )
+                                } else {
+                                    Image(
+                                        painter = rememberAsyncImagePainter(heroRequest),
+                                        contentDescription = series.title,
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .fillMaxHeight()
+                                            .padding(end = 22.dp, top = 8.dp, bottom = 8.dp)
+                                            .clip(RoundedCornerShape(8.dp)),
+                                        contentScale = ContentScale.Fit,
+                                        alignment = Alignment.TopCenter
+                                    )
+                                }
                             }
                             Box(
                                 modifier = Modifier

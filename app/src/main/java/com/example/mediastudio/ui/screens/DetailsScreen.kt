@@ -813,6 +813,7 @@ fun DetailsScreen(
                             }
                         }
                     } else if (currentInfo != null || isDirectLinkMode) {
+                        val hasWideBackdrop = backdropUrl.isNotBlank()
                         val heroBackdrop = backdropUrl.ifBlank { imageUrl }
                         val infoBtnInteraction = remember { MutableInteractionSource() }
                         val isInfoBtnFocused by infoBtnInteraction.collectIsFocusedAsState()
@@ -825,22 +826,37 @@ fun DetailsScreen(
                                 .background(Color(0xFF0E1117))
                         ) {
                             if (heroBackdrop.isNotBlank()) {
-                                val backdropReq = remember(heroBackdrop) {
+                                val backdropReq = remember(heroBackdrop, hasWideBackdrop) {
                                     ImageRequest.Builder(context)
                                         .data(heroBackdrop)
-                                        .size(1100, 620)
-                                        .scale(Scale.FILL)
+                                        .size(if (hasWideBackdrop) 1100 else 600, if (hasWideBackdrop) 620 else 900)
+                                        .scale(if (hasWideBackdrop) Scale.FILL else Scale.FIT)
                                         .bitmapConfig(Bitmap.Config.RGB_565)
                                         .allowHardware(false)
                                         .build()
                                 }
-                                Image(
-                                    painter = rememberAsyncImagePainter(backdropReq),
-                                    contentDescription = baseHeaderTitle,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop,
-                                    alignment = Alignment.Center
-                                )
+                                if (hasWideBackdrop) {
+                                    Image(
+                                        painter = rememberAsyncImagePainter(backdropReq),
+                                        contentDescription = baseHeaderTitle,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Crop,
+                                        alignment = androidx.compose.ui.BiasAlignment(0.35f, -0.82f)
+                                    )
+                                } else {
+                                    // Kad film nema 16:9 backdrop nego samo okomiti poster, prikaži cijeli poster desno bez rezanja glava!
+                                    Image(
+                                        painter = rememberAsyncImagePainter(backdropReq),
+                                        contentDescription = baseHeaderTitle,
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .fillMaxHeight()
+                                            .padding(end = 24.dp, top = 8.dp, bottom = 8.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                        contentScale = ContentScale.Fit,
+                                        alignment = Alignment.TopCenter
+                                    )
+                                }
                             }
 
                             Box(
