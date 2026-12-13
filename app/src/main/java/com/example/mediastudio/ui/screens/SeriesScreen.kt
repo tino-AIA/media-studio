@@ -435,51 +435,56 @@ fun SeriesScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            Row(
                 modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .background(Color.Black)
+                    .padding(horizontal = 16.dp)
                     .onPreviewKeyEvent { event ->
                         event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp
                     },
-                title = {
-                    Column {
-                        Text(
-                            text = series.title,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!isLoading) {
-                            val yearPrefix = if (resolvedYear.isNotBlank()) "$resolvedYear • " else ""
-                            val totalEps = seasons.sumOf { it.episodes.size }
-                            val seasonInfo = if (seasons.size > 1) "${seasons.size} sezona • " else ""
-                            Text(
-                                text = "${yearPrefix}${seasonInfo}Ukupno $totalEps epizoda",
-                                color = Color.Gray,
-                                fontSize = 12.sp
-                            )
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvHighlightIconButton(
+                    onClick = {
+                        if (showFullInfoOverlay) {
+                            showFullInfoOverlay = false
+                        } else {
+                            onBackClick()
                         }
-                    }
-                },
-                navigationIcon = {
-                    TvHighlightIconButton(
-                        onClick = {
-                            if (showFullInfoOverlay) {
-                                showFullInfoOverlay = false
-                            } else {
-                                onBackClick()
-                            }
-                        },
+                    },
+                    contentDescription = "Povratak",
+                    modifier = Modifier.focusRequester(backButtonFocusRequester)
+                ) {
+                    Icon(
+                        Icons.Default.ArrowBack,
                         contentDescription = "Povratak",
-                        modifier = Modifier
-                            .focusRequester(backButtonFocusRequester)
-                    ) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Povratak", tint = Color.White)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
-            )
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = series.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!isLoading) {
+                    val yearPrefix = if (resolvedYear.isNotBlank()) "  •  $resolvedYear" else ""
+                    val totalEps = seasons.sumOf { it.episodes.size }
+                    val seasonInfo = if (seasons.size > 1) "  •  ${seasons.size} sez." else ""
+                    Text(
+                        text = "$yearPrefix$seasonInfo  •  $totalEps ep.",
+                        color = Color.Gray,
+                        fontSize = 12.sp,
+                        maxLines = 1
+                    )
+                }
+            }
         },
         containerColor = Color.Black
     ) { paddingValues ->
@@ -583,7 +588,7 @@ fun SeriesScreen(
         } else {
             LazyColumn(
                 contentPadding = PaddingValues(start = 24.dp, top = 4.dp, end = 24.dp, bottom = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
@@ -606,7 +611,7 @@ fun SeriesScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(290.dp)
+                                .height(228.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Color(0xFF111318))
                         ) {
@@ -658,14 +663,14 @@ fun SeriesScreen(
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
-                                    .fillMaxWidth(0.68f)
-                                    .padding(horizontal = 22.dp, vertical = 18.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    .fillMaxWidth(0.70f)
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = series.title,
                                     color = Color.White,
-                                    fontSize = 26.sp,
+                                    fontSize = 22.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -688,7 +693,7 @@ fun SeriesScreen(
                                         color = Color(0xFFE5E7EB),
                                         fontSize = 13.sp,
                                         lineHeight = 18.sp,
-                                        maxLines = 3,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -720,7 +725,7 @@ fun SeriesScreen(
                                     if (firstPlayableEp != null) {
                                         Box(
                                             modifier = Modifier
-                                                .height(42.dp)
+                                                .height(38.dp)
                                                 .background(
                                                     color = if (isPlayHeroFocused) Color.White else Color(0xFFE6E8EC),
                                                     shape = RoundedCornerShape(10.dp)
@@ -756,7 +761,7 @@ fun SeriesScreen(
 
                                     Box(
                                         modifier = Modifier
-                                            .size(42.dp)
+                                            .size(38.dp)
                                             .focusRequester(favButtonFocusRequester)
                                             .background(
                                                 color = if (isFavFocused) Color(0xFF3A3F4B) else Color(0x88222630),
@@ -782,7 +787,7 @@ fun SeriesScreen(
 
                                     Box(
                                         modifier = Modifier
-                                            .size(42.dp)
+                                            .size(38.dp)
                                             .focusRequester(infoCardFocusRequester)
                                             .background(
                                                 color = if (isInfoBtnFocused) Color(0xFF3A3F4B) else Color(0x88222630),
@@ -810,7 +815,7 @@ fun SeriesScreen(
                         }
 
                         if (seasons.size > 1) {
-                            Spacer(modifier = Modifier.height(14.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxWidth()

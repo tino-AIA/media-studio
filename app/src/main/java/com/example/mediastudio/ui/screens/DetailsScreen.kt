@@ -439,46 +439,47 @@ fun DetailsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            Row(
                 modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .background(Color(0xFF0A0A0A))
+                    .padding(horizontal = 14.dp)
                     .onPreviewKeyEvent { event ->
                         event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp
                     },
-                title = {
-                    Text(
-                        text = when {
-                            isFranchiseMode -> "Filmska franšiza"
-                            isAuthorMode || showCollectionList -> "Kolekcija autora"
-                            else -> "Detalji"
-                        },
-                        color = Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                navigationIcon = {
-                    TvHighlightIconButton(
-                        onClick = {
-                            if (showFullInfoOverlay) {
-                                showFullInfoOverlay = false
-                            } else {
-                                onBackClick()
-                            }
-                        },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvHighlightIconButton(
+                    onClick = {
+                        if (showFullInfoOverlay) {
+                            showFullInfoOverlay = false
+                        } else {
+                            onBackClick()
+                        }
+                    },
+                    contentDescription = "Povratak",
+                    modifier = Modifier.focusRequester(backButtonFocusRequester)
+                ) {
+                    Icon(
+                        Icons.Default.ArrowBack,
                         contentDescription = "Povratak",
-                        modifier = Modifier
-                            .focusRequester(backButtonFocusRequester)
-                    ) {
-                        Icon(
-                            Icons.Default.ArrowBack,
-                            contentDescription = "Povratak",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0A0A0A).copy(alpha = 0.96f))
-            )
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        isFranchiseMode -> "Filmska franšiza"
+                        isAuthorMode || showCollectionList -> "Kolekcija autora"
+                        else -> "Detalji"
+                    },
+                    color = Color(0xFFD0D4DC),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         },
         containerColor = Color.Black
     ) { paddingValues ->
@@ -592,13 +593,22 @@ fun DetailsScreen(
                 }
             }
         } else {
-            Column(
-                modifier = Modifier
+            val rootColModifier = if (isCollectionMode || showCollectionList) {
+                Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
                     .clipToBounds()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+                    .clipToBounds()
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+            }
+            Column(
+                modifier = rootColModifier,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (isCollectionMode || showCollectionList) {
@@ -810,8 +820,8 @@ fun DetailsScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(410.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(Color(0xFF0E1117))
                         ) {
                             if (heroBackdrop.isNotBlank()) {
@@ -1040,7 +1050,9 @@ fun DetailsScreen(
                             modifier = Modifier.padding(top = 16.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(48.dp))
+                    if (isCollectionMode || showCollectionList) {
+                        Spacer(modifier = Modifier.height(48.dp))
+                    }
                 }
             }
         }
@@ -1748,7 +1760,7 @@ private fun TvHighlightIconButton(
 
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(28.dp)
             .background(
                 color = if (isFocused) Color.Red else Color.Transparent,
                 shape = RoundedCornerShape(8.dp)
