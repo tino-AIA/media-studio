@@ -245,6 +245,9 @@ fun PlayerScreen(
     movieTitle: String,
     movieYear: String = "",
     directVideoUrl: String = "",
+    seriesEpisodes: List<com.example.mediastudio.data.api.SeriesEpisode> = emptyList(),
+    currentEpisodeIndex: Int = -1,
+    onSelectEpisodeIndex: ((Int) -> Unit)? = null,
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -303,6 +306,20 @@ fun PlayerScreen(
     var showAudioDialog by remember { mutableStateOf(false) }
     var hasMultipleAudioTracks by remember { mutableStateOf(false) }
     var hasNotifiedMultiAudio by remember { mutableStateOf(false) }
+
+    val nextEpisode = if (currentEpisodeIndex >= 0 && currentEpisodeIndex + 1 < seriesEpisodes.size) {
+        seriesEpisodes[currentEpisodeIndex + 1]
+    } else {
+        null
+    }
+    var nextEpisodeDismissed by remember(identifier, directVideoUrl, currentEpisodeIndex) { mutableStateOf(false) }
+    var nextEpisodeAutoLaunched by remember(identifier, directVideoUrl, currentEpisodeIndex) { mutableStateOf(false) }
+    var nextEpisodeCountdownSec by remember(identifier, directVideoUrl, currentEpisodeIndex) { mutableIntStateOf(12) }
+    val isInOutroWindow = nextEpisode != null &&
+        !nextEpisodeDismissed &&
+        onSelectEpisodeIndex != null &&
+        duration > 180_000L &&
+        (duration - currentPosition) in 1L..40_000L
 
     val rootFocusRequester = remember { FocusRequester() }
     val centerPauseFocusRequester = remember { FocusRequester() }
@@ -929,6 +946,20 @@ fun PlayerScreen(
         }
     }
 
+    LaunchedEffect(isInOutroWindow, nextEpisode, isPlaying) {
+        if (isInOutroWindow && isPlaying && !nextEpisodeAutoLaunched) {
+            nextEpisodeCountdownSec = 12
+            while (nextEpisodeCountdownSec > 0 && isInOutroWindow && isPlaying && !nextEpisodeAutoLaunched) {
+                delay(1000L)
+                nextEpisodeCountdownSec -= 1
+            }
+            if (isInOutroWindow && isPlaying && !nextEpisodeAutoLaunched && onSelectEpisodeIndex != null) {
+                nextEpisodeAutoLaunched = true
+                onSelectEpisodeIndex(currentEpisodeIndex + 1)
+            }
+        }
+    }
+
     LaunchedEffect(showControls, controlsInteractionTick, isPlaying, showQualityDialog, showSubtitleDialog, showAudioDialog, showFpsDialog) {
         if (showControls && isPlaying && !showQualityDialog && !showSubtitleDialog && !showAudioDialog && !showFpsDialog) {
             delay(5000L)
@@ -957,6 +988,11 @@ fun PlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_ENDED && nextEpisode != null && !nextEpisodeDismissed && !nextEpisodeAutoLaunched && onSelectEpisodeIndex != null) {
+                    nextEpisodeAutoLaunched = true
+                    onSelectEpisodeIndex(currentEpisodeIndex + 1)
+                    return
+                }
                 if (playbackState == Player.STATE_READY) {
                     playbackErrorMessage = ""
                     duration = exoPlayer.duration.coerceAtLeast(0L)
@@ -1230,6 +1266,100 @@ fun PlayerScreen(
             }
         }
 
+        if (isInOutroWindow && nextEpisode != null && onSelectEpisodeIndex != null) {
+            val nextNowFocus = remember { FocusRequester() }
+            val nextNowInteraction = remember { MutableInteractionSource() }
+            val isNextNowFocused by nextNowInteraction.collectIsFocusedAsState()
+            val cancelNextInteraction = remember { MutableInteractionSource() }
+            val isCancelNextFocused by cancelNextInteraction.collectIsFocusedAsState()
+
+            LaunchedEffect(nextEpisode.fileUrl) {
+                if (!showControls) {
+                    try { nextNowFocus.requestFocus() } catch (_: Exception) {}
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 28.dp, bottom = if (showControls) 105.dp else 44.dp)
+                    .widthIn(max = 390.dp)
+                    .background(Color(0xEE141821), RoundedCornerShape(14.dp))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .padding(16.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "SLJEDEĆA EPIZODA ZA ${nextEpisodeCountdownSec}s",
+                        color = Color(0xFFFF5252),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "S${nextEpisode.seasonNumber.toString().padStart(2, '0')}E${nextEpisode.episodeNumber.toString().padStart(2, '0')} • ${nextEpisode.title}",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .focusRequester(nextNowFocus)
+                                .background(
+                                    color = if (isNextNowFocused) Color.White else Color(0xFFE50914),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .border(
+                                    width = if (isNextNowFocused) 2.dp else 0.dp,
+                                    color = Color.White,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable(interactionSource = nextNowInteraction, indication = null) {
+                                    nextEpisodeAutoLaunched = true
+                                    onSelectEpisodeIndex(currentEpisodeIndex + 1)
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "▶ Pokreni odmah",
+                                color = if (isNextNowFocused) Color.Black else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .background(
+                                    color = if (isCancelNextFocused) Color(0xFF3A3F4B) else Color(0xFF222630),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .border(
+                                    width = if (isCancelNextFocused) 2.dp else 1.dp,
+                                    color = if (isCancelNextFocused) Color.White else Color.Gray,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable(interactionSource = cancelNextInteraction, indication = null) {
+                                    nextEpisodeDismissed = true
+                                }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Odustani",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (currentSubtitleText.isNotEmpty()) {
             Box(
                 modifier = Modifier
@@ -1350,6 +1480,18 @@ fun PlayerScreen(
                                 controlsInteractionTick++
                             }
                         )
+
+                        if (nextEpisode != null && onSelectEpisodeIndex != null) {
+                            PlayerChipButton(
+                                label = "⏭ Sljedeća ep.",
+                                isHighlighted = true,
+                                onClick = {
+                                    controlsInteractionTick++
+                                    nextEpisodeAutoLaunched = true
+                                    onSelectEpisodeIndex(currentEpisodeIndex + 1)
+                                }
+                            )
+                        }
 
                         if (hasMultipleAudioTracks) {
                             PlayerChipButton(
@@ -1815,19 +1957,35 @@ fun PlayerScreen(
                                         label = "[${sub.language}$fpsBadge] ${sub.fileName}",
                                         isSelected = activeSubtitleName == sub.fileName,
                                         onClick = {
+                                            val hadOffset = subtitleOffsetMs != 0L || manualFpsLabel.isNotEmpty()
                                             activeSubtitleName = sub.fileName
                                             activeSubtitleFps = sub.fps
                                             manualFpsRatio = 1.0f
                                             manualFpsLabel = ""
                                             subtitleOffsetMs = 0L
+                                            appliedFpsConversionLabel = ""
                                             lastNotifiedFpsKey = ""
+                                            currentSubtitleText = ""
                                             showSubtitleDialog = false
                                             if (sub.downloadUrl.startsWith("cached://") && cachedAutoTranslatedCues.isNotEmpty()) {
+                                                subtitleOffsetMs = 0L
                                                 rawActiveCues = cachedAutoTranslatedCues
+                                                quickHudMessage = if (hadOffset) "💬 Novi titl učitan (pomak resetiran na 0.0s)" else "💬 Učitan HR titl"
+                                                quickHudTick++
                                             } else {
                                                 coroutineScope.launch {
                                                     val srtContent = downloadSubtitleText(sub)
-                                                    rawActiveCues = parseSrtContent(srtContent)
+                                                    val parsed = parseSrtContent(srtContent)
+                                                    subtitleOffsetMs = 0L
+                                                    manualFpsRatio = 1.0f
+                                                    manualFpsLabel = ""
+                                                    rawActiveCues = parsed
+                                                    quickHudMessage = if (hadOffset) {
+                                                        "💬 [${sub.language}] učitan (pomak resetiran na 0.0s)"
+                                                    } else {
+                                                        "💬 Titlovi: [${sub.language}] ${sub.fileName}"
+                                                    }
+                                                    quickHudTick++
                                                 }
                                             }
                                         }
@@ -3588,6 +3746,41 @@ private suspend fun searchAllSubtitles(
         results.addAll(parallelOsHits)
     }
 
+    // Dodatni izvor: službeni OpenSubtitles.com REST API v1 (iz OpenSubtitlesService.kt) za filmove i serije
+    if (results.none { it.language in setOf("HRV", "SRP", "BOS") }) {
+        try {
+            val osQueries = listOf(englishTitleForTextSearch, cleanLocalizedTitle)
+                .filter { it.length >= 2 }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+            for (qItem in osQueries) {
+                val queryWithEp = if (episodeCtx.isSeries && episodeCtx.season > 0 && episodeCtx.episode > 0) {
+                    String.format(Locale.US, "%s S%02dE%02d", qItem, episodeCtx.season, episodeCtx.episode)
+                } else {
+                    qItem
+                }
+                val v1Hits = com.example.mediastudio.data.api.OpenSubtitlesModule.searchAvailableSubtitles(
+                    rawTitle = queryWithEp,
+                    movieYear = if (episodeCtx.isSeries) "" else parsedYear.takeIf { it > 0 }?.toString().orEmpty()
+                )
+                for (hit in v1Hits) {
+                    val langCode = Regex("^\[([A-Z]{2,3})\]").find(hit.title)?.groupValues?.get(1) ?: "HRV"
+                    results.add(
+                        PlayerSubtitleOption(
+                            fileName = hit.title,
+                            language = langCode,
+                            downloadUrl = "osv1://${hit.fileId}",
+                            isGzipped = false,
+                            fps = hit.fps,
+                            downloads = 450
+                        )
+                    )
+                }
+                if (v1Hits.isNotEmpty()) break
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     if (results.none { it.language in setOf("HRV", "SRP", "BOS", "ENG") } && englishTitleForTextSearch.length >= 2) {
         val strictWords = normalizeTitleWordsForMatch(englishTitleForTextSearch)
         val cleanBaseTitle = englishTitleForTextSearch
@@ -3629,8 +3822,13 @@ private suspend fun searchAllSubtitles(
                                 val subFile = obj.optString("SubFileName")
                                 val dlLink = obj.optString("SubDownloadLink")
                                 if (subFile.isBlank() || dlLink.isBlank()) continue
-                                if (episodeCtx.isSeries && !fileMatchesEpisode(subFile, episodeCtx.season, episodeCtx.episode)) {
-                                    continue
+                                if (episodeCtx.isSeries && episodeCtx.season > 0 && episodeCtx.episode > 0) {
+                                    val subObjSeason = obj.optString("SeriesSeason").toIntOrNull() ?: 0
+                                    val subObjEp = obj.optString("SeriesEpisode").toIntOrNull() ?: 0
+                                    val metaMatches = (subObjSeason == episodeCtx.season && subObjEp == episodeCtx.episode)
+                                    if (!metaMatches && !fileMatchesEpisode(subFile, episodeCtx.season, episodeCtx.episode)) {
+                                        continue
+                                    }
                                 }
                                 if (!titlesMatchStrictly(strictWords, cleanMovieTitleForSubtitleSearch(subFile))) continue
 
@@ -3661,6 +3859,17 @@ private suspend fun searchAllSubtitles(
 
 private suspend fun downloadSubtitleText(sub: PlayerSubtitleOption): String = withContext(Dispatchers.IO) {
     try {
+        if (sub.downloadUrl.startsWith("osv1://")) {
+            val fid = sub.downloadUrl.removePrefix("osv1://").toIntOrNull() ?: return@withContext ""
+            val dlRes = com.example.mediastudio.data.api.OpenSubtitlesModule.api.getDownloadLink(
+                com.example.mediastudio.data.api.DownloadRequest(fid)
+            )
+            val realLink = dlRes.link ?: return@withContext ""
+            val bytes = URL(realLink).readBytes()
+            var txt = String(bytes, Charsets.UTF_8)
+            if (txt.contains('�')) txt = String(bytes, Charset.forName("Windows-1250"))
+            return@withContext txt
+        }
         val conn = URL(sub.downloadUrl).openConnection() as HttpURLConnection
         conn.instanceFollowRedirects = true
         conn.setRequestProperty("User-Agent", "Mozilla/5.0")

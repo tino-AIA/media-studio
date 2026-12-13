@@ -297,7 +297,7 @@ private suspend fun fetchSeriesWikiHr(titlesToTry: List<String>): String = withC
 fun SeriesScreen(
     series: ArchiveMovie,
     viewModel: HomeViewModel,
-    onEpisodeClick: (SeriesEpisode) -> Unit,
+    onEpisodeClick: (SeriesEpisode, List<SeriesEpisode>, Int) -> Unit,
     onBackClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -308,6 +308,8 @@ fun SeriesScreen(
     var seriesDirectorHr by remember { mutableStateOf("") }
     var seriesCastHr by remember { mutableStateOf("") }
     var seriesAwardsHr by remember { mutableStateOf("") }
+    var seriesCountryHr by remember { mutableStateOf("") }
+    var showFullInfoOverlay by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
 
     val backButtonFocusRequester = remember { FocusRequester() }
@@ -320,6 +322,9 @@ fun SeriesScreen(
     }
     var posterUrl by remember(series.identifier) {
         mutableStateOf(sbItem?.posterUrl.orEmpty().ifBlank { "https://archive.org/services/img/$firstArchiveId" })
+    }
+    var backdropUrl by remember(series.identifier) {
+        mutableStateOf(sbItem?.backdropUrl.orEmpty())
     }
 
     val resolvedYear = remember(series.identifier, series.year, series.title) {
@@ -348,7 +353,11 @@ fun SeriesScreen(
     val isFavorite = viewModel.favoriteMovies.collectAsState().value.any { it.identifier == series.identifier }
 
     BackHandler {
-        onBackClick()
+        if (showFullInfoOverlay) {
+            showFullInfoOverlay = false
+        } else {
+            onBackClick()
+        }
     }
 
     LaunchedEffect(series.identifier) {
@@ -358,16 +367,22 @@ fun SeriesScreen(
             PosterFetcher.fetchPoster(series.title, isSeries = true, series.identifier)
                 .ifBlank { "https://archive.org/services/img/$firstArchiveId" }
         }
+        if (!item?.backdropUrl.isNullOrBlank()) {
+            backdropUrl = item!!.backdropUrl
+        }
         seriesGenreHr = formatSeriesGenresHr(item?.genres.orEmpty())
-        val (dbDesc, fullInfo, tmdbSeries) = coroutineScope {
-            val descDef = async { SupabaseRepository.loadItemDescription(series.identifier) }
+        seriesCountryHr = item?.productionCountries?.joinToString(", ").orEmpty()
+        val (dbDesc, fullInfo) = coroutineScope {
+            val descDef = async {
+                item?.descriptionHr?.takeIf { it.isNotBlank() } ?: SupabaseRepository.loadItemDescription(series.identifier)
+            }
             val infoDef = async {
                 SupabaseRepository.loadSeriesEpisodes(series.identifier)
                 ArchiveMetadataModule.fetchSeriesFullInfo(series.identifier, series.title)
             }
-            val tmdbDef = async { fetchTmdbSeriesDetailsHr(item?.tmdbId ?: 0, series.title) }
-            Triple(descDef.await(), infoDef.await(), tmdbDef.await())
+            Pair(descDef.await(), infoDef.await())
         }
+        val tmdbSeries = fetchTmdbSeriesDetailsHr(item?.tmdbId ?: 0, series.title)
         val archiveDesc = fullInfo.description.takeIf {
             it.isNotBlank() && !it.startsWith("Opis za ovaj naslov")
         }.orEmpty()
@@ -480,165 +495,229 @@ fun SeriesScreen(
                     .throttleSeriesVerticalDpad()
             ) {
                 item(key = "series_header") {
+                    val heroImage = backdropUrl.ifBlank { posterUrl }
+                    val firstPlayableEp = visibleEpisodes.firstOrNull()
+                    val playHeroInteraction = remember { MutableInteractionSource() }
+                    val isPlayHeroFocused by playHeroInteraction.collectIsFocusedAsState()
+                    val infoBtnInteraction = remember { MutableInteractionSource() }
+                    val isInfoBtnFocused by infoBtnInteraction.collectIsFocusedAsState()
+
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
                     ) {
-                        Text(
-                            text = headerTitleWithYear,
-                            color = Color.White,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                .height(290.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF111318))
                         ) {
-                            val posterRequest = remember(posterUrl) {
-                                ImageRequest.Builder(context)
-                                    .data(posterUrl)
-                                    .size(240, 350)
-                                    .scale(Scale.FILL)
-                                    .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .allowHardware(false)
-                                    .build()
+                            if (heroImage.isNotBlank()) {
+                                val heroRequest = remember(heroImage) {
+                                    ImageRequest.Builder(context)
+                                        .data(heroImage)
+                                        .size(960, 540)
+                                        .scale(Scale.FILL)
+                                        .bitmapConfig(Bitmap.Config.RGB_565)
+                                        .allowHardware(false)
+                                        .build()
+                                }
+                                Image(
+                                    painter = rememberAsyncImagePainter(heroRequest),
+                                    contentDescription = series.title,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                    alignment = Alignment.Center
+                                )
                             }
-                            Image(
-                                painter = rememberAsyncImagePainter(posterRequest),
-                                contentDescription = series.title,
+                            // Tamni lijevi i donji gradijent kao na referentnoj slici 3
+                            Box(
                                 modifier = Modifier
-                                    .width(146.dp)
-                                    .height(214.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .border(1.5.dp, Color.Gray, RoundedCornerShape(11.dp)),
-                                contentScale = ContentScale.Crop
+                                    .fillMaxSize()
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color(0xF20B0D12),
+                                                Color(0xCC0B0D12),
+                                                Color(0x440B0D12),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color(0xAA0B0D12)
+                                            )
+                                        )
+                                    )
                             )
 
                             Column(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(214.dp)
-                                    .focusRequester(infoCardFocusRequester)
-                                    .background(
-                                        color = if (isInfoFocused) Color(0xFF1B1B1B) else Color(0xFF141414),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .border(
-                                        width = if (isInfoFocused) 2.5.dp else 1.dp,
-                                        color = if (isInfoFocused) Color.White else Color(0xFF2B2B2B),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .onPreviewKeyEvent { event ->
-                                        if (event.type == KeyEventType.KeyDown) {
-                                            when (event.key) {
-                                                Key.DirectionDown -> {
-                                                    if (infoScrollState.value < infoScrollState.maxValue) {
-                                                        coroutineScope.launch {
-                                                            infoScrollState.animateScrollTo(
-                                                                (infoScrollState.value + 120).coerceAtMost(infoScrollState.maxValue)
-                                                            )
-                                                        }
-                                                        true
-                                                    } else {
-                                                        false
-                                                    }
-                                                }
-                                                Key.DirectionUp -> {
-                                                    if (infoScrollState.value > 0) {
-                                                        coroutineScope.launch {
-                                                            infoScrollState.animateScrollTo(
-                                                                (infoScrollState.value - 120).coerceAtLeast(0)
-                                                            )
-                                                        }
-                                                        true
-                                                    } else {
-                                                        false
-                                                    }
-                                                }
-                                                else -> false
-                                            }
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    .focusable(interactionSource = infoInteractionSource)
-                                    .verticalScroll(infoScrollState)
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth(0.68f)
+                                    .padding(horizontal = 22.dp, vertical = 18.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                SeriesDetailLine("Žanr", seriesGenreHr)
-                                SeriesDetailLine("Godina proizvodnje", resolvedYear)
-                                SeriesDetailLine("Glavni glumci", seriesCastHr)
-                                SeriesDetailLine("Autori", seriesDirectorHr)
-                                SeriesDetailLine("Nagrade", seriesAwardsHr)
-
-                                if (seriesDescription.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Divider(color = Color(0xFF262626))
-                                    Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = series.title,
+                                    color = Color.White,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val seasonCountTxt = if (seasons.size == 1) "1 sezona" else "${seasons.size} sezone"
+                                val metaLine = listOf(seriesGenreHr, seasonCountTxt, resolvedYear)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • ")
+                                if (metaLine.isNotBlank()) {
                                     Text(
-                                        text = "Kratki sadržaj",
-                                        color = Color(0xFFFF5252),
+                                        text = metaLine,
+                                        color = Color(0xFFD0D4DC),
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.SemiBold
                                     )
+                                }
+                                if (seriesDescription.isNotBlank()) {
                                     Text(
                                         text = seriesDescription,
-                                        color = Color(0xFFDDDDDD),
+                                        color = Color(0xFFE5E7EB),
                                         fontSize = 13.sp,
-                                        lineHeight = 18.sp
+                                        lineHeight = 18.sp,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.8f)
-                                .height(42.dp)
-                                .focusRequester(favButtonFocusRequester)
-                                .background(
-                                    color = if (isFavFocused) Color(0xFF333333) else Color(0xFF1A1A1A),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .border(
-                                    width = if (isFavFocused) 3.5.dp else 1.dp,
-                                    color = if (isFavFocused) Color.White else Color.DarkGray,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable(interactionSource = favInteractionSource, indication = null) {
-                                    viewModel.toggleFavorite(series)
+                                if (seriesDirectorHr.isNotBlank()) {
+                                    Text(
+                                        text = "Autori: $seriesDirectorHr",
+                                        color = Color(0xFFB8BDC7),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                .padding(horizontal = 16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = null,
-                                    tint = if (isFavorite) Color.Red else Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (isFavorite) "U FAVORITIMA" else "DODAJ U FAVORITE",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
+                                if (seriesCastHr.isNotBlank()) {
+                                    Text(
+                                        text = "Uloge: $seriesCastHr",
+                                        color = Color(0xFFB8BDC7),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (firstPlayableEp != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(42.dp)
+                                                .background(
+                                                    color = if (isPlayHeroFocused) Color.White else Color(0xFFE6E8EC),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .border(
+                                                    width = if (isPlayHeroFocused) 2.5.dp else 0.dp,
+                                                    color = Color.White,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable(interactionSource = playHeroInteraction, indication = null) {
+                                                    onEpisodeClick(firstPlayableEp, visibleEpisodes, 0)
+                                                }
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF0E1015),
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Gledaj",
+                                                    color = Color(0xFF0E1015),
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Favoriti / Watchlist ikona
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .focusRequester(favButtonFocusRequester)
+                                            .background(
+                                                color = if (isFavFocused) Color(0xFF3A3F4B) else Color(0x88222630),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .border(
+                                                width = if (isFavFocused) 2.dp else 1.dp,
+                                                color = if (isFavFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable(interactionSource = favInteractionSource, indication = null) {
+                                                viewModel.toggleFavorite(series)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                            contentDescription = "Favoriti",
+                                            tint = if (isFavorite) Color.Red else Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+
+                                    // Info (i) ikona -> otvara puni pregled detalja (Slika 2)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .focusRequester(infoCardFocusRequester)
+                                            .background(
+                                                color = if (isInfoBtnFocused) Color(0xFF3A3F4B) else Color(0x88222630),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .border(
+                                                width = if (isInfoBtnFocused) 2.dp else 1.dp,
+                                                color = if (isInfoBtnFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable(interactionSource = infoBtnInteraction, indication = null) {
+                                                showFullInfoOverlay = true
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "ⓘ",
+                                            color = Color.White,
+                                            fontSize = 19.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
 
                         if (seasons.size > 1) {
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -648,11 +727,6 @@ fun SeriesScreen(
                                     SeasonChipButton(
                                         title = "${season.seasonTitle} (${season.episodes.size})",
                                         isSelected = index == selectedSeasonIndex,
-                                        modifier = if (index == 0) {
-                                            Modifier
-                                        } else {
-                                            Modifier
-                                        },
                                         onClick = { selectedSeasonIndex = index }
                                     )
                                 }
@@ -662,10 +736,93 @@ fun SeriesScreen(
                 }
 
                 items(
-                    items = visibleEpisodes,
-                    key = { ep -> "${selectedSeasonIndex}_${ep.episodeNumber}_${ep.fileUrl}" }
-                ) { episode ->
-                    EpisodeRowItem(episode = episode, onClick = { onEpisodeClick(episode) })
+                    count = visibleEpisodes.size,
+                    key = { idx -> "${selectedSeasonIndex}_${visibleEpisodes[idx].episodeNumber}_${visibleEpisodes[idx].fileUrl}" }
+                ) { idx ->
+                    val episode = visibleEpisodes[idx]
+                    EpisodeRowItem(episode = episode, onClick = { onEpisodeClick(episode, visibleEpisodes, idx) })
+                }
+            }
+
+            if (showFullInfoOverlay) {
+                val closeInfoFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    try { closeInfoFocus.requestFocus() } catch (_: Exception) {}
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xF512151C))
+                        .padding(horizontal = 48.dp, vertical = 36.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = series.title,
+                                color = Color.White,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(
+                                onClick = { showFullInfoOverlay = false },
+                                modifier = Modifier.focusRequester(closeInfoFocus)
+                            ) {
+                                Text("✕ Zatvori", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(22.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(42.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = seriesDescription.ifBlank { "Opis trenutno nije dostupan." },
+                                    color = Color(0xFFE5E7EB),
+                                    fontSize = 15.sp,
+                                    lineHeight = 23.sp
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(0.9f),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                if (seriesCountryHr.isNotBlank() || resolvedYear.isNotBlank()) {
+                                    Text("Produkcija", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        listOf(seriesCountryHr, resolvedYear).filter { it.isNotBlank() }.joinToString(", "),
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (seriesGenreHr.isNotBlank()) {
+                                    Text("Žanr", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(seriesGenreHr, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (seriesDirectorHr.isNotBlank()) {
+                                    Text("Autori", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(seriesDirectorHr, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (seriesCastHr.isNotBlank()) {
+                                    Text("Uloge", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(seriesCastHr, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (seriesAwardsHr.isNotBlank()) {
+                                    Text("Nagrade", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(seriesAwardsHr, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

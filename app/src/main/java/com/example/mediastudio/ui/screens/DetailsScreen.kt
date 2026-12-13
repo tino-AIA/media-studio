@@ -114,6 +114,10 @@ fun DetailsScreen(
     var movieInfo by remember { mutableStateOf<MovieFullInfo?>(null) }
     var detailSheet by remember { mutableStateOf<StructuredDetailSheet?>(null) }
     var imageUrl by remember { mutableStateOf("") }
+    var backdropUrl by remember { mutableStateOf("") }
+    var runtimeText by remember { mutableStateOf("") }
+    var productionCountryText by remember { mutableStateOf("") }
+    var showFullInfoOverlay by remember { mutableStateOf(false) }
     var resolvedStreamUrl by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
     var isSupabasePreformattedList by remember { mutableStateOf(false) }
@@ -139,7 +143,11 @@ fun DetailsScreen(
     val isDirectLinkMode = movie.identifier.startsWith("http")
 
     BackHandler {
-        onBackClick()
+        if (showFullInfoOverlay) {
+            showFullInfoOverlay = false
+        } else {
+            onBackClick()
+        }
     }
 
     LaunchedEffect(movie.identifier) {
@@ -295,6 +303,14 @@ fun DetailsScreen(
             val sbItem = SupabaseRepository.getCatalogItem(movie.identifier)
             if (sbItem != null) {
                 resolvedStreamUrl = sbItem.streamUrl.takeIf { it.startsWith("http") } ?: ""
+                backdropUrl = sbItem.backdropUrl.trim()
+                val mins = sbItem.tmdbRuntime.takeIf { it > 0 } ?: sbItem.archiveRuntime
+                runtimeText = if (mins > 0) {
+                    val h = mins / 60
+                    val m = mins % 60
+                    if (h > 0) "${h} h ${m} min" else "${m} min"
+                } else ""
+                productionCountryText = sbItem.productionCountries.joinToString(", ")
                 val rawSbPoster = sbItem.posterUrl.trim()
                 val isGenericArchivePoster = rawSbPoster.isBlank() || rawSbPoster.contains("archive.org/services/img/")
                 imageUrl = if (!isGenericArchivePoster) {
@@ -469,16 +485,18 @@ fun DetailsScreen(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = headerTitleWithYear,
-                color = Color.White,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp)
-            )
+            if (isCollectionMode || showCollectionList) {
+                Text(
+                    text = headerTitleWithYear,
+                    color = Color.White,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                )
+            }
 
             if (isLoading) {
                 Spacer(modifier = Modifier.height(20.dp))
@@ -487,242 +505,53 @@ fun DetailsScreen(
                 val sheet = detailSheet
                 val currentInfo = movieInfo
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    if (imageUrl.isNotEmpty()) {
-                        val detailImageRequest = remember(imageUrl) {
-                            ImageRequest.Builder(context)
-                                .data(imageUrl)
-                                .size(240, 350)
-                                .scale(Scale.FILL)
-                                .bitmapConfig(Bitmap.Config.RGB_565)
-                                .allowHardware(false)
-                                .build()
-                        }
-                        Image(
-                            painter = rememberAsyncImagePainter(detailImageRequest),
-                            contentDescription = movie.title,
-                            modifier = Modifier
-                                .width(146.dp)
-                                .height(214.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(11.dp)),
-                            contentScale = ContentScale.Crop,
-                            alignment = if (isAuthorMode) Alignment.TopCenter else Alignment.Center
-                        )
-                    }
-
-                    if (sheet != null) {
-                        StructuredInfoCard(
-                            sheet = sheet,
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(infoCardFocusRequester)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                if (currentInfo != null && showCollectionList) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.8f)
-                            .height(42.dp)
-                            .padding(bottom = 14.dp)
-                            .focusRequester(favButtonFocusRequester)
-                            .background(
-                                color = if (isFavFocused) Color(0xFF333333) else Color(0xFF1A1A1A),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .border(
-                                width = if (isFavFocused) 1.8.dp else 0.8.dp,
-                                color = if (isFavFocused) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.25f),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .clickable(interactionSource = favInteractionSource, indication = null) {
-                                viewModel.toggleFavorite(movie)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = null,
-                                tint = if (isFavorite) Color.Red else Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isFavorite) "U FAVORITIMA" else "DODAJ U FAVORITE",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
-                    }
-
-                    val formattedQualities = if (isSupabasePreformattedList) {
-                        currentInfo.qualities.map { quality ->
-                            Triple(quality, quality.label, 0)
-                        }
-                    } else {
-                        currentInfo.qualities.map { quality ->
-                            val decodedUrl = try {
-                                URLDecoder.decode(quality.url.substringAfterLast("/"), "UTF-8")
-                            } catch (_: Exception) {
-                                quality.label
-                            }
-
-                            val originalName = decodedUrl.substringBeforeLast(".")
-                            val yearMatch = Regex("\\b(19\\d{2}|20\\d{2})\\b").find(originalName)
-                            val extractedYear = yearMatch?.value ?: ""
-
-                            var cleanTitle = originalName.replace(Regex("(?i)(_|-|\\.)"), " ")
-                            cleanTitle = cleanTitle.replace(Regex("(?i)\\b(1080p|720p|480p|360p|240p|hevc|h264|x264|mp4|mkv|aac|webrip|bluray|dvdrip|xvid|divx|brrip|web|dl|hd|sd)\\b"), "")
-
-                            if (extractedYear.isNotEmpty()) {
-                                cleanTitle = cleanTitle.replace(Regex("\\b$extractedYear\\b"), "")
-                            }
-
-                            cleanTitle = cleanTitle.replace(Regex("\\(\\s*\\)|\\[\\s*\\]"), "")
-                            cleanTitle = cleanTitle.replace(Regex("^\\s*[0-9]+[\\.\\-]?\\s*"), "")
-                            cleanTitle = cleanTitle.replace(Regex("\\s+"), " ").trim()
-
-                            val finalFormattedTitle = if (extractedYear.isNotEmpty() && cleanTitle.isNotEmpty()) {
-                                "$cleanTitle ($extractedYear)"
-                            } else if (cleanTitle.isNotEmpty()) {
-                                cleanTitle
-                            } else {
-                                quality.label
-                            }
-
-                            Triple(quality, finalFormattedTitle, extractedYear.toIntOrNull() ?: 0)
-                        }.sortedByDescending { it.third }
-                    }
-
-                    formattedQualities.forEachIndexed { index, (quality, finalFormattedTitle, _) ->
-                        val epInteractionSource = remember { MutableInteractionSource() }
-                        val isEpFocused by epInteractionSource.collectIsFocusedAsState()
-                        val directDownloadUrl = quality.url.replace("/details/", "/download/")
-                        val isPreviouslySelected = lastSelectedAuthorItemUrl == directDownloadUrl
-                        val focusMod = when {
-                            isPreviouslySelected -> Modifier.focusRequester(selectedAuthorItemFocusRequester)
-                            index == 0 -> Modifier.focusRequester(firstEpisodeFocusRequester)
-                            else -> Modifier
-                        }
-
-                        Box(
-                            modifier = focusMod
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .background(
-                                    color = if (isEpFocused) Color(0xFF2E2E2E) else Color(0xFF1A1A1A),
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    width = if (isEpFocused) 1.8.dp else 0.8.dp,
-                                    color = if (isEpFocused) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.22f),
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .clickable(interactionSource = epInteractionSource, indication = null) {
-                                    lastSelectedAuthorItemUrl = directDownloadUrl
-                                    if (onMovieSelectFromList != null) {
-                                        onMovieSelectFromList(
-                                            ArchiveMovie(
-                                                identifier = directDownloadUrl,
-                                                title = finalFormattedTitle
-                                            )
-                                        )
-                                    }
-                                }
-                                .padding(12.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "${index + 1}.",
-                                    color = Color.Red,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.width(30.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(
-                                        text = finalFormattedTitle,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp
-                                    )
-                                }
-                                Icon(
-                                    Icons.Default.KeyboardArrowRight,
-                                    contentDescription = "Otvori detalje",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                } else if (currentInfo != null || isDirectLinkMode) {
+                if (showCollectionList) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(0.95f),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .focusRequester(playButtonFocusRequester)
-                                .background(
-                                    color = if (isPlayFocused) Color(0xFFFF1E27) else Color(0xFFE50914),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .border(
-                                    width = if (isPlayFocused) 1.8.dp else 0.dp,
-                                    color = if (isPlayFocused) Color.White.copy(alpha = 0.90f) else Color.Transparent,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable(interactionSource = playInteractionSource, indication = null) {
-                                    if (resolvedStreamUrl.isNotEmpty()) {
-                                        onPlayClick(resolvedStreamUrl)
-                                    } else if (isDirectLinkMode) {
-                                        onPlayClick(movie.identifier)
-                                    } else {
-                                        onPlayClick(currentInfo?.year ?: "")
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = run {
-                                        val sbCat = SupabaseRepository.getCatalogItem(movie.identifier)
-                                        val progressKey = if ((sbCat?.tmdbId ?: 0) > 0) "tmdb-${sbCat!!.tmdbId}" else movie.identifier
-                                        val savedMs = PlaybackProgressStore.getSavedPositionMs(context, progressKey)
-                                        if (savedMs >= 45_000L) "NASTAVI (${PlaybackProgressStore.formatShort(savedMs)})" else "POKRENI"
-                                    },
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
+                        if (imageUrl.isNotEmpty()) {
+                            val detailImageRequest = remember(imageUrl) {
+                                ImageRequest.Builder(context)
+                                    .data(imageUrl)
+                                    .size(240, 350)
+                                    .scale(Scale.FILL)
+                                    .bitmapConfig(Bitmap.Config.RGB_565)
+                                    .allowHardware(false)
+                                    .build()
                             }
+                            Image(
+                                painter = rememberAsyncImagePainter(detailImageRequest),
+                                contentDescription = movie.title,
+                                modifier = Modifier
+                                    .width(146.dp)
+                                    .height(214.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(11.dp)),
+                                contentScale = ContentScale.Crop,
+                                alignment = if (isAuthorMode) Alignment.TopCenter else Alignment.Center
+                            )
                         }
 
+                        if (sheet != null) {
+                            StructuredInfoCard(
+                                sheet = sheet,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(infoCardFocusRequester)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    if (currentInfo != null) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
+                                .fillMaxWidth(0.8f)
+                                .height(42.dp)
+                                .padding(bottom = 14.dp)
                                 .focusRequester(favButtonFocusRequester)
                                 .background(
                                     color = if (isFavFocused) Color(0xFF333333) else Color(0xFF1A1A1A),
@@ -754,6 +583,341 @@ fun DetailsScreen(
                                 )
                             }
                         }
+
+                        val formattedQualities = if (isSupabasePreformattedList) {
+                            currentInfo.qualities.map { quality ->
+                                Triple(quality, quality.label, 0)
+                            }
+                        } else {
+                            currentInfo.qualities.map { quality ->
+                                val decodedUrl = try {
+                                    URLDecoder.decode(quality.url.substringAfterLast("/"), "UTF-8")
+                                } catch (_: Exception) {
+                                    quality.label
+                                }
+
+                                val originalName = decodedUrl.substringBeforeLast(".")
+                                val yearMatch = Regex("\b(19\d{2}|20\d{2})\b").find(originalName)
+                                val extractedYear = yearMatch?.value ?: ""
+
+                                var cleanTitle = originalName.replace(Regex("(?i)(_|-|\.)"), " ")
+                                cleanTitle = cleanTitle.replace(Regex("(?i)\b(1080p|720p|480p|360p|240p|hevc|h264|x264|mp4|mkv|aac|webrip|bluray|dvdrip|xvid|divx|brrip|web|dl|hd|sd)\b"), "")
+
+                                if (extractedYear.isNotEmpty()) {
+                                    cleanTitle = cleanTitle.replace(Regex("\b$extractedYear\b"), "")
+                                }
+
+                                cleanTitle = cleanTitle.replace(Regex("\(\s*\)|\[\s*\]"), "")
+                                cleanTitle = cleanTitle.replace(Regex("^\s*[0-9]+[\.\-]?\s*"), "")
+                                cleanTitle = cleanTitle.replace(Regex("\s+"), " ").trim()
+
+                                val finalFormattedTitle = if (extractedYear.isNotEmpty() && cleanTitle.isNotEmpty()) {
+                                    "$cleanTitle ($extractedYear)"
+                                } else if (cleanTitle.isNotEmpty()) {
+                                    cleanTitle
+                                } else {
+                                    quality.label
+                                }
+
+                                Triple(quality, finalFormattedTitle, extractedYear.toIntOrNull() ?: 0)
+                            }.sortedByDescending { it.third }
+                        }
+
+                        formattedQualities.forEachIndexed { index, (quality, finalFormattedTitle, _) ->
+                            val epInteractionSource = remember { MutableInteractionSource() }
+                            val isEpFocused by epInteractionSource.collectIsFocusedAsState()
+                            val directDownloadUrl = quality.url.replace("/details/", "/download/")
+                            val isPreviouslySelected = lastSelectedAuthorItemUrl == directDownloadUrl
+                            val focusMod = when {
+                                isPreviouslySelected -> Modifier.focusRequester(selectedAuthorItemFocusRequester)
+                                index == 0 -> Modifier.focusRequester(firstEpisodeFocusRequester)
+                                else -> Modifier
+                            }
+
+                            Box(
+                                modifier = focusMod
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .background(
+                                        color = if (isEpFocused) Color(0xFF2E2E2E) else Color(0xFF1A1A1A),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .border(
+                                        width = if (isEpFocused) 1.8.dp else 0.8.dp,
+                                        color = if (isEpFocused) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.22f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable(interactionSource = epInteractionSource, indication = null) {
+                                        lastSelectedAuthorItemUrl = directDownloadUrl
+                                        if (onMovieSelectFromList != null) {
+                                            onMovieSelectFromList(
+                                                ArchiveMovie(
+                                                    identifier = directDownloadUrl,
+                                                    title = finalFormattedTitle
+                                                )
+                                            )
+                                        }
+                                    }
+                                    .padding(12.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${index + 1}.",
+                                        color = Color.Red,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.width(30.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                        Text(
+                                            text = finalFormattedTitle,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Default.KeyboardArrowRight,
+                                        contentDescription = "Otvori detalje",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (currentInfo != null || isDirectLinkMode) {
+                    // NOVI WIDESCREEN CINEMA IZGLED (Slika 3):
+                    // Pozadinski backdrop/poster s tamnim gradijentom lijevo + Naslov, Žanr • Trajanje • Godina,
+                    // kratki opis, Režija, Uloge i 3 gumba: [▶ Gledaj] [🔖 Favorit] [ⓘ Info]
+                    val heroBackdrop = backdropUrl.ifBlank { imageUrl }
+                    val infoBtnInteraction = remember { MutableInteractionSource() }
+                    val isInfoBtnFocused by infoBtnInteraction.collectIsFocusedAsState()
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(410.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF0E1117))
+                    ) {
+                        if (heroBackdrop.isNotBlank()) {
+                            val backdropReq = remember(heroBackdrop) {
+                                ImageRequest.Builder(context)
+                                    .data(heroBackdrop)
+                                    .size(1100, 620)
+                                    .scale(Scale.FILL)
+                                    .bitmapConfig(Bitmap.Config.RGB_565)
+                                    .allowHardware(false)
+                                    .build()
+                            }
+                            Image(
+                                painter = rememberAsyncImagePainter(backdropReq),
+                                contentDescription = baseHeaderTitle,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.Center
+                            )
+                        }
+
+                        // Tamni gradijent s lijeve i donje strane za maksimalnu čitljivost
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color(0xF50B0D12),
+                                            Color(0xD80B0D12),
+                                            Color(0x550B0D12),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            Color(0xB80B0D12)
+                                        )
+                                    )
+                                )
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth(0.64f)
+                                .padding(horizontal = 28.dp, vertical = 26.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = baseHeaderTitle,
+                                color = Color.White,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2
+                            )
+
+                            val metaSubline = listOfNotNull(
+                                sheet?.genre?.takeIf { it.isNotBlank() },
+                                runtimeText.takeIf { it.isNotBlank() },
+                                headerYear.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+
+                            if (metaSubline.isNotBlank()) {
+                                Text(
+                                    text = metaSubline,
+                                    color = Color(0xFFD5D9E2),
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            val shortSynopsis = sheet?.synopsis?.trim().orEmpty()
+                            if (shortSynopsis.isNotBlank()) {
+                                Text(
+                                    text = shortSynopsis,
+                                    color = Color(0xFFE5E7EB),
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 19.sp,
+                                    maxLines = 3
+                                )
+                            }
+
+                            val dirLine = sheet?.director?.takeIf { it.isNotBlank() }
+                            if (dirLine != null) {
+                                Text(
+                                    text = "Režija: $dirLine",
+                                    color = Color(0xFFB8BDC7),
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+
+                            val castLine = sheet?.cast?.takeIf { it.isNotBlank() }
+                            if (castLine != null) {
+                                Text(
+                                    text = "Uloge: $castLine",
+                                    color = Color(0xFFB8BDC7),
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Gumb 1: [▶ Gledaj]
+                                Box(
+                                    modifier = Modifier
+                                        .height(44.dp)
+                                        .focusRequester(playButtonFocusRequester)
+                                        .background(
+                                            color = if (isPlayFocused) Color.White else Color(0xFFE6E8EC),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = if (isPlayFocused) 2.5.dp else 0.dp,
+                                            color = Color.White,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable(interactionSource = playInteractionSource, indication = null) {
+                                            if (resolvedStreamUrl.isNotEmpty()) {
+                                                onPlayClick(resolvedStreamUrl)
+                                            } else if (isDirectLinkMode) {
+                                                onPlayClick(movie.identifier)
+                                            } else {
+                                                onPlayClick(currentInfo?.year ?: "")
+                                            }
+                                        }
+                                        .padding(horizontal = 22.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color(0xFF0E1015),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = run {
+                                                val sbCat = SupabaseRepository.getCatalogItem(movie.identifier)
+                                                val progressKey = if ((sbCat?.tmdbId ?: 0) > 0) "tmdb-${sbCat!!.tmdbId}" else movie.identifier
+                                                val savedMs = PlaybackProgressStore.getSavedPositionMs(context, progressKey)
+                                                if (savedMs >= 45_000L) "Nastavi (${PlaybackProgressStore.formatShort(savedMs)})" else "Gledaj"
+                                            },
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF0E1015)
+                                        )
+                                    }
+                                }
+
+                                // Gumb 2: [🔖 Favoriti]
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .focusRequester(favButtonFocusRequester)
+                                        .background(
+                                            color = if (isFavFocused) Color(0xFF3A3F4B) else Color(0x88222630),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = if (isFavFocused) 2.dp else 1.dp,
+                                            color = if (isFavFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable(interactionSource = favInteractionSource, indication = null) {
+                                            viewModel.toggleFavorite(movie)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                        contentDescription = "Favoriti",
+                                        tint = if (isFavorite) Color.Red else Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                // Gumb 3: [ⓘ Dodatne informacije - Slika 2]
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .focusRequester(infoCardFocusRequester)
+                                        .background(
+                                            color = if (isInfoBtnFocused) Color(0xFF3A3F4B) else Color(0x88222630),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = if (isInfoBtnFocused) 2.dp else 1.dp,
+                                            color = if (isInfoBtnFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable(interactionSource = infoBtnInteraction, indication = null) {
+                                            showFullInfoOverlay = true
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "ⓘ",
+                                        color = Color.White,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else if (isCollectionMode) {
                     Text(
@@ -768,6 +932,112 @@ fun DetailsScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(48.dp))
+            }
+        }
+
+        if (showFullInfoOverlay) {
+            val sheet = detailSheet
+            val closeInfoFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                try { closeInfoFocus.requestFocus() } catch (_: Exception) {}
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xF712151C))
+                    .padding(horizontal = 52.dp, vertical = 40.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = baseHeaderTitle,
+                            color = Color.White,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(
+                            onClick = { showFullInfoOverlay = false },
+                            modifier = Modifier.focusRequester(closeInfoFocus)
+                        ) {
+                            Text("✕ Zatvori", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(26.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(48.dp)
+                    ) {
+                        // Lijevi stupac: Puni sinopsis / opis (Slika 2)
+                        Column(
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = sheet?.synopsis?.ifBlank { "Opis trenutno nije dostupan." } ?: "Opis trenutno nije dostupan.",
+                                color = Color(0xFFE5E7EB),
+                                fontSize = 15.5.sp,
+                                lineHeight = 24.sp
+                            )
+                        }
+
+                        // Desni stupac: Produkcija, Trajanje, Žanr, Režija, Uloge, Nagrade (Slika 2)
+                        Column(
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            val prodLine = listOf(productionCountryText, headerYear)
+                                .filter { it.isNotBlank() }
+                                .joinToString(", ")
+                            if (prodLine.isNotBlank()) {
+                                Column {
+                                    Text("Produkcija", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(prodLine, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (runtimeText.isNotBlank()) {
+                                Column {
+                                    Text("Trajanje", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(runtimeText, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (!sheet?.genre.isNullOrBlank()) {
+                                Column {
+                                    Text("Žanr", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(sheet!!.genre, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (!sheet?.director.isNullOrBlank()) {
+                                Column {
+                                    Text("Režija", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(sheet!!.director, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (!sheet?.cast.isNullOrBlank()) {
+                                Column {
+                                    Text("Uloge", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(sheet!!.cast, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (!sheet?.awards.isNullOrBlank()) {
+                                Column {
+                                    Text("Nagrade", color = Color(0xFF9CA3AF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(sheet!!.awards, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

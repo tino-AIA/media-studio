@@ -154,6 +154,8 @@ class MainActivity : ComponentActivity() {
                 var selectedMovieYear by remember { mutableStateOf("") }
                 var selectedEpisodeTitle by remember { mutableStateOf("") }
                 var selectedEpisodeUrl by remember { mutableStateOf("") }
+                var activeSeriesEpisodes by remember { mutableStateOf<List<com.example.mediastudio.data.api.SeriesEpisode>>(emptyList()) }
+                var activeSeriesEpisodeIndex by remember { mutableIntStateOf(-1) }
 
                 var pendingUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
                 var isDownloadingUpdate by remember { mutableStateOf(false) }
@@ -263,6 +265,16 @@ class MainActivity : ComponentActivity() {
                                 movieTitle = if (selectedEpisodeUrl.isNotEmpty()) selectedEpisodeTitle else movie.title,
                                 movieYear = selectedMovieYear,
                                 directVideoUrl = selectedEpisodeUrl,
+                                seriesEpisodes = activeSeriesEpisodes,
+                                currentEpisodeIndex = activeSeriesEpisodeIndex,
+                                onSelectEpisodeIndex = { nextIdx ->
+                                    val nextEp = activeSeriesEpisodes.getOrNull(nextIdx)
+                                    if (nextEp != null) {
+                                        activeSeriesEpisodeIndex = nextIdx
+                                        selectedEpisodeTitle = nextEp.subtitleSearchQuery.ifBlank { "${movie.title} - ${nextEp.title}" }
+                                        selectedEpisodeUrl = nextEp.fileUrl
+                                    }
+                                },
                                 onNavigateBack = {
                                     currentScreen = playerReturnScreen
                                 }
@@ -287,9 +299,11 @@ class MainActivity : ComponentActivity() {
                             SeriesScreen(
                                 series = series,
                                 viewModel = homeViewModel,
-                                onEpisodeClick = { episode ->
+                                onEpisodeClick = { episode, seasonEpisodes, epIdx ->
                                     selectedEpisodeTitle = episode.subtitleSearchQuery.ifBlank { "${series.title} - ${episode.title}" }
                                     selectedEpisodeUrl = episode.fileUrl
+                                    activeSeriesEpisodes = seasonEpisodes
+                                    activeSeriesEpisodeIndex = epIdx
                                     playerReturnScreen = 4
                                     currentScreen = 2
                                 },
