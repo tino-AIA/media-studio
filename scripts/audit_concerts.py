@@ -134,13 +134,17 @@ STRICT_NON_CONCERT_JUNK_RE = re.compile(
     r"razmik\s+amyan|yerevan|erevan|armenian|daler\s+mehndi|sufi\s+festival|"
     r"anoushka\s+shankar|jenny\s+tseng|lisa\s+ono|\bkodo\b|vic\s+mignogna|maliq|"
     r"yoko\s+oginome|yamato\s*-\s*tamashy)\b|"
-    # Japanski / VTuber / Kohaku / vijetnamski / srpski TV Pink & narodnjaci / glazbeni spotovi
+    # Japanski / VTuber / Kohaku / vijetnamski / srpski TV Pink & narodnjaci / ASMR / Twitch / WWE / šetnje / glazbeni spotovi
     r"\b(?:k[oō]haku|uta\s+gassen|mika\s+nakashima|seishiro\s+kato|hololive|nijisanji|vtuber|"
     r"tsunomaki|watame|mori\s+calliope|tam\s+ca|bolsa|paris\s+by\s+night|thuy\s+nga|"
+    r"liveshow\s+lam|lam\s+tr[uư][oờ]ng|h[aả]i\s+ngo[aạ]i|l[oờ]i\s+tr[aá]i\s+tim|"
     r"serbian\s+90'?s\s+pop|tv\s+pink|grand\s+parada|zvezde\s+granda|turbo[\s-]*folk|"
     r"tenacious\s+d\s+fuck\s+her\s+gently|mother\s+superior\s+jaded|cherokee\s+ooh\s+wee|"
     r"buckcherry\s+ridin|wildhearts\s+suckerpunch|buck\s+owens\s+&\s+ringo\s+starr|"
+    r"wwe\s*2k\d*|road\s+to\s+glory|tlc\s+qualifications|walking\s+in\s+ancient|"
+    r"mykonos\s+island|mommy\s+(?:licks|kisses)\s+away|syndicated\s+broadcast|"
     r"official\s+(?:music\s+)?video|music\s+video|promo\s+video|lyric\s+video)\b|"
+    r"!(?:asmr|discord|throne|tip|stab|stalk|battle)|"
     # Kinesko, japansko, korejsko pismo i ćirilica
     r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]"
     r")"
