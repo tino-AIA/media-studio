@@ -75,7 +75,8 @@ private data class TmdbSeriesDetailsHr(
     val origName: String = "",
     val overviewHr: String = "",
     val cast: String = "",
-    val creators: String = ""
+    val creators: String = "",
+    val backdropUrl: String = ""
 )
 
 private fun Modifier.throttleSeriesVerticalDpad(minIntervalMs: Long = 105L): Modifier = composed {
@@ -218,6 +219,12 @@ private suspend fun fetchTmdbSeriesDetailsHr(tmdbId: Int, title: String): TmdbSe
         val hrName = hrObj.optString("name", "").trim()
         val origName = hrObj.optString("original_name", "").trim()
         var overviewHr = hrObj.optString("overview", "").trim()
+        val backdropPath = hrObj.optString("backdrop_path", "").trim()
+        val resolvedBackdrop = if (backdropPath.startsWith("/")) {
+            "https://image.tmdb.org/t/p/w1280$backdropPath"
+        } else {
+            ""
+        }
 
         if (overviewHr.isBlank()) {
             val enUrl = "https://api.themoviedb.org/3/tv/$resolvedId?api_key=$SERIES_TMDB_API_KEY&language=en-US"
@@ -256,7 +263,8 @@ private suspend fun fetchTmdbSeriesDetailsHr(tmdbId: Int, title: String): TmdbSe
             origName = origName,
             overviewHr = overviewHr,
             cast = castNames.joinToString(", "),
-            creators = creatorNames.joinToString(", ")
+            creators = creatorNames.joinToString(", "),
+            backdropUrl = resolvedBackdrop
         )
     } catch (_: Exception) {
         TmdbSeriesDetailsHr()
@@ -382,6 +390,9 @@ fun SeriesScreen(
             }
             val tmdbDef = async { fetchTmdbSeriesDetailsHr(item?.tmdbId ?: 0, series.title) }
             Triple(descDef.await(), infoDef.await(), tmdbDef.await())
+        }
+        if (backdropUrl.isBlank() && tmdbSeries.backdropUrl.isNotBlank()) {
+            backdropUrl = tmdbSeries.backdropUrl
         }
         val archiveDesc = fullInfo.description.takeIf {
             it.isNotBlank() && !it.startsWith("Opis za ovaj naslov")
@@ -596,7 +607,6 @@ fun SeriesScreen(
                     .throttleSeriesVerticalDpad()
             ) {
                 item(key = "series_header") {
-                    val hasWideSeriesBackdrop = backdropUrl.isNotBlank()
                     val heroImage = backdropUrl.ifBlank { posterUrl }
                     val firstPlayableEp = visibleEpisodes.firstOrNull()
                     val playHeroInteraction = remember { MutableInteractionSource() }
@@ -617,36 +627,22 @@ fun SeriesScreen(
                                 .background(Color(0xFF111318))
                         ) {
                             if (heroImage.isNotBlank()) {
-                                val heroRequest = remember(heroImage, hasWideSeriesBackdrop) {
+                                val heroRequest = remember(heroImage) {
                                     ImageRequest.Builder(context)
                                         .data(heroImage)
-                                        .size(if (hasWideSeriesBackdrop) 960 else 480, if (hasWideSeriesBackdrop) 540 else 720)
-                                        .scale(if (hasWideSeriesBackdrop) Scale.FILL else Scale.FIT)
+                                        .size(1280, 720)
+                                        .scale(Scale.FILL)
                                         .bitmapConfig(Bitmap.Config.RGB_565)
                                         .allowHardware(false)
                                         .build()
                                 }
-                                if (hasWideSeriesBackdrop) {
-                                    Image(
-                                        painter = rememberAsyncImagePainter(heroRequest),
-                                        contentDescription = series.title,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop,
-                                        alignment = androidx.compose.ui.BiasAlignment(0.35f, -0.82f)
-                                    )
-                                } else {
-                                    Image(
-                                        painter = rememberAsyncImagePainter(heroRequest),
-                                        contentDescription = series.title,
-                                        modifier = Modifier
-                                            .align(Alignment.CenterEnd)
-                                            .fillMaxHeight()
-                                            .padding(end = 22.dp, top = 8.dp, bottom = 8.dp)
-                                            .clip(RoundedCornerShape(8.dp)),
-                                        contentScale = ContentScale.Fit,
-                                        alignment = Alignment.TopCenter
-                                    )
-                                }
+                                Image(
+                                    painter = rememberAsyncImagePainter(heroRequest),
+                                    contentDescription = series.title,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                    alignment = androidx.compose.ui.BiasAlignment(0.35f, -0.82f)
+                                )
                             }
                             Box(
                                 modifier = Modifier

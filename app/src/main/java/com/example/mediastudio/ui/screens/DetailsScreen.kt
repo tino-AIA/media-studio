@@ -88,7 +88,8 @@ private data class StructuredDetailSheet(
     val bandMembers: String = "",
     val franchiseTitle: String = "",
     val franchiseCountText: String = "",
-    val synopsis: String = ""
+    val synopsis: String = "",
+    val resolvedBackdropUrl: String = ""
 )
 
 private data class TmdbMovieFullDetailsHr(
@@ -98,7 +99,8 @@ private data class TmdbMovieFullDetailsHr(
     val overviewHr: String = "",
     val releaseYear: String = "",
     val cast: String = "",
-    val director: String = ""
+    val director: String = "",
+    val backdropUrl: String = ""
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
@@ -391,6 +393,9 @@ fun DetailsScreen(
                     dbDescription = "",
                     archiveFallbackDesc = cleanArchiveDesc
                 )
+                if (backdropUrl.isBlank() && built.resolvedBackdropUrl.isNotBlank()) {
+                    backdropUrl = built.resolvedBackdropUrl
+                }
                 movieInfo = info.copy(description = built.synopsis)
                 detailSheet = built
             }
@@ -813,7 +818,6 @@ fun DetailsScreen(
                             }
                         }
                     } else if (currentInfo != null || isDirectLinkMode) {
-                        val hasWideBackdrop = backdropUrl.isNotBlank()
                         val heroBackdrop = backdropUrl.ifBlank { imageUrl }
                         val infoBtnInteraction = remember { MutableInteractionSource() }
                         val isInfoBtnFocused by infoBtnInteraction.collectIsFocusedAsState()
@@ -826,37 +830,22 @@ fun DetailsScreen(
                                 .background(Color(0xFF0E1117))
                         ) {
                             if (heroBackdrop.isNotBlank()) {
-                                val backdropReq = remember(heroBackdrop, hasWideBackdrop) {
+                                val backdropReq = remember(heroBackdrop) {
                                     ImageRequest.Builder(context)
                                         .data(heroBackdrop)
-                                        .size(if (hasWideBackdrop) 1100 else 600, if (hasWideBackdrop) 620 else 900)
-                                        .scale(if (hasWideBackdrop) Scale.FILL else Scale.FIT)
+                                        .size(1280, 720)
+                                        .scale(Scale.FILL)
                                         .bitmapConfig(Bitmap.Config.RGB_565)
                                         .allowHardware(false)
                                         .build()
                                 }
-                                if (hasWideBackdrop) {
-                                    Image(
-                                        painter = rememberAsyncImagePainter(backdropReq),
-                                        contentDescription = baseHeaderTitle,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop,
-                                        alignment = androidx.compose.ui.BiasAlignment(0.35f, -0.82f)
-                                    )
-                                } else {
-                                    // Kad film nema 16:9 backdrop nego samo okomiti poster, prikaži cijeli poster desno bez rezanja glava!
-                                    Image(
-                                        painter = rememberAsyncImagePainter(backdropReq),
-                                        contentDescription = baseHeaderTitle,
-                                        modifier = Modifier
-                                            .align(Alignment.CenterEnd)
-                                            .fillMaxHeight()
-                                            .padding(end = 24.dp, top = 8.dp, bottom = 8.dp)
-                                            .clip(RoundedCornerShape(10.dp)),
-                                        contentScale = ContentScale.Fit,
-                                        alignment = Alignment.TopCenter
-                                    )
-                                }
+                                Image(
+                                    painter = rememberAsyncImagePainter(backdropReq),
+                                    contentDescription = baseHeaderTitle,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                    alignment = androidx.compose.ui.BiasAlignment(0.35f, -0.82f)
+                                )
                             }
 
                             Box(
@@ -1397,6 +1386,12 @@ private suspend fun fetchTmdbMovieFullDetailsHr(tmdbId: Int, title: String, year
         var overviewHr = hrObj.optString("overview", "").trim()
         val relDate = hrObj.optString("release_date", "").trim()
         val relYear = if (relDate.length >= 4) relDate.substring(0, 4) else ""
+        val backdropPath = hrObj.optString("backdrop_path", "").trim()
+        val resolvedBackdrop = if (backdropPath.startsWith("/")) {
+            "https://image.tmdb.org/t/p/w1280$backdropPath"
+        } else {
+            ""
+        }
 
         if (overviewHr.isBlank()) {
             val enUrl = "https://api.themoviedb.org/3/movie/$resolvedId?api_key=$DETAILS_TMDB_API_KEY&language=en-US"
@@ -1445,7 +1440,8 @@ private suspend fun fetchTmdbMovieFullDetailsHr(tmdbId: Int, title: String, year
             overviewHr = overviewHr,
             releaseYear = relYear,
             cast = castNames.joinToString(", "),
-            director = directorNames.joinToString(", ")
+            director = directorNames.joinToString(", "),
+            backdropUrl = resolvedBackdrop
         )
     } catch (_: Exception) {
         TmdbMovieFullDetailsHr()
@@ -1572,7 +1568,8 @@ private suspend fun buildStructuredSheet(
         tourName = tourHr,
         bandActiveYears = activeHr,
         bandMembers = membersHr,
-        synopsis = synopsisHr
+        synopsis = synopsisHr,
+        resolvedBackdropUrl = tmdbDetails.backdropUrl
     )
 }
 
