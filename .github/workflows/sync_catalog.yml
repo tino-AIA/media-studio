@@ -383,7 +383,31 @@ jobs:
     if: >-
       always() && (
         (github.event_name == 'schedule' && (github.event.schedule == '0 3 */4 * *' || github.event.schedule == '0 5 */10 * *')) ||
-        (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'cycle_10d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'export_mirror' || github.event.inputs.target == 'audit_concerts'))
+        (github.event_name == 'workflow_dispatch' && (
+          github.event.inputs.target == 'cycle_4d' ||
+          github.event.inputs.target == 'cycle_10d' ||
+          github.event.inputs.target == 'all' ||
+          github.event.inputs.target == 'export_mirror' ||
+          github.event.inputs.target == 'audit_catalog' ||
+          github.event.inputs.target == 'audit_concerts' ||
+          github.event.inputs.target == 'franchises' ||
+          github.event.inputs.target == 'authors' ||
+          github.event.inputs.target == 'series_cartoons' ||
+          github.event.inputs.target == 'concerts' ||
+          github.event.inputs.target == 'movies' ||
+          github.event.inputs.target == 'hidden_hd_movies' ||
+          github.event.inputs.target == 'trusted_uploaders' ||
+          github.event.inputs.target == 'radar_sniffer' ||
+          github.event.inputs.target == 'unpack_packages' ||
+          github.event.inputs.target == 'unpack_multi_film_bundles' ||
+          github.event.inputs.target == 'adult_movies' ||
+          github.event.inputs.target == 'categorize_adult' ||
+          github.event.inputs.target == 'mine_tmdb' ||
+          github.event.inputs.target == 'mine_franchises' ||
+          github.event.inputs.target == 'disguised_videos' ||
+          github.event.inputs.target == 'community_media_search' ||
+          github.event.inputs.target == 'rescue_disabled'
+        ))
       )
     runs-on: ubuntu-latest
     timeout-minutes: 15
