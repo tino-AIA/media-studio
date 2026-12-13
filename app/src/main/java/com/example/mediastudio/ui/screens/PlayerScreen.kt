@@ -1266,6 +1266,24 @@ fun PlayerScreen(
             }
         }
 
+        if (currentSubtitleText.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (showControls) 95.dp else 36.dp, start = 32.dp, end = 32.dp)
+                    .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = currentSubtitleText,
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
         if (isInOutroWindow && nextEpisode != null && onSelectEpisodeIndex != null) {
             val nextNowFocus = remember { FocusRequester() }
             val nextNowInteraction = remember { MutableInteractionSource() }
@@ -1357,246 +1375,6 @@ fun PlayerScreen(
                         }
                     }
                 }
-            }
-        }
-
-        if (showControls) {
-                        controlsInteractionTick++
-                    }
-                    return@onPreviewKeyEvent false
-                }
-
-                if (!showControls && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-                    val isForward = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-                    if (native.action == KeyEvent.ACTION_DOWN) {
-                        val stepMs = if (native.repeatCount == 0) 15_000L else 12_000L
-                        isContinuousSeeking = native.repeatCount > 0
-                        val targetPos = if (isForward) {
-                            (exoPlayer.currentPosition + stepMs).coerceAtMost(duration.coerceAtLeast(0L))
-                        } else {
-                            (exoPlayer.currentPosition - stepMs).coerceAtLeast(0L)
-                        }
-                        exoPlayer.seekTo(targetPos)
-                        currentPosition = targetPos
-                        quickHudMessage = if (isContinuousSeeking) {
-                            "${if (isForward) "⏩" else "⏪"} ${formatTime(targetPos)} / ${formatTime(duration)}"
-                        } else {
-                            "${if (isForward) "+15s ↻" else "↺ -15s"}  (${formatTime(targetPos)})"
-                        }
-                        quickHudTick++
-                        return@onPreviewKeyEvent true
-                    } else if (native.action == KeyEvent.ACTION_UP) {
-                        isContinuousSeeking = false
-                        quickHudTick++
-                        return@onPreviewKeyEvent true
-                    }
-                }
-
-                if (!showControls && (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN)) {
-                    if (native.action == KeyEvent.ACTION_DOWN) {
-                        showControls = true
-                        controlsInteractionTick++
-                        return@onPreviewKeyEvent true
-                    }
-                }
-
-                if (showControls && native.action == KeyEvent.ACTION_DOWN) {
-                    controlsInteractionTick++
-                }
-                false
-            }
-            .clickable {
-                if (!showControls) {
-                    showControls = true
-                    controlsInteractionTick++
-                } else {
-                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                    controlsInteractionTick++
-                }
-            }
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = videoResizeMode
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-            },
-            update = { playerView ->
-                playerView.resizeMode = videoResizeMode
-                val contentFrame = playerView.findViewById<AspectRatioFrameLayout>(
-                    androidx.media3.ui.R.id.exo_content_frame
-                )
-                contentFrame?.let { frame ->
-                    frame.resizeMode = videoResizeMode
-                    if (detectedWidth > 0 && detectedHeight > 0) {
-                        frame.setAspectRatio(detectedWidth.toFloat() / detectedHeight.toFloat())
-                    }
-                    frame.requestLayout()
-                }
-                playerView.requestLayout()
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        if (isBuffering) {
-            CircularProgressIndicator(
-                color = Color.Red,
-                modifier = Modifier.align(Alignment.Center).size(52.dp)
-            )
-        }
-
-        if (playbackErrorMessage.isNotEmpty() && !isBuffering) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 84.dp, start = 36.dp, end = 36.dp)
-                    .background(Color(0xFF1A1A1A), RoundedCornerShape(12.dp))
-                    .border(1.5.dp, Color.Red, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
-            ) {
-                Text(
-                    text = playbackErrorMessage,
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-
-        if (quickHudMessage.isNotEmpty() && !showControls) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = if (currentSubtitleText.isNotEmpty()) 84.dp else 26.dp)
-                    .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(10.dp))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = quickHudMessage,
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        if (isInOutroWindow && nextEpisode != null && onSelectEpisodeIndex != null) {
-            val nextNowFocus = remember { FocusRequester() }
-            val nextNowInteraction = remember { MutableInteractionSource() }
-            val isNextNowFocused by nextNowInteraction.collectIsFocusedAsState()
-            val cancelNextInteraction = remember { MutableInteractionSource() }
-            val isCancelNextFocused by cancelNextInteraction.collectIsFocusedAsState()
-
-            LaunchedEffect(nextEpisode.fileUrl) {
-                if (!showControls) {
-                    try { nextNowFocus.requestFocus() } catch (_: Exception) {}
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 28.dp, bottom = if (showControls) 105.dp else 44.dp)
-                    .widthIn(max = 390.dp)
-                    .background(Color(0xEE141821), RoundedCornerShape(14.dp))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                    .padding(16.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "SLJEDEĆA EPIZODA ZA ${nextEpisodeCountdownSec}s",
-                        color = Color(0xFFFF5252),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "S${nextEpisode.seasonNumber.toString().padStart(2, '0')}E${nextEpisode.episodeNumber.toString().padStart(2, '0')} • ${nextEpisode.title}",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .focusRequester(nextNowFocus)
-                                .background(
-                                    color = if (isNextNowFocused) Color.White else Color(0xFFE50914),
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    width = if (isNextNowFocused) 2.dp else 0.dp,
-                                    color = Color.White,
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .clickable(interactionSource = nextNowInteraction, indication = null) {
-                                    nextEpisodeAutoLaunched = true
-                                    onSelectEpisodeIndex(currentEpisodeIndex + 1)
-                                }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "▶ Pokreni odmah",
-                                color = if (isNextNowFocused) Color.Black else Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .background(
-                                    color = if (isCancelNextFocused) Color(0xFF3A3F4B) else Color(0xFF222630),
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    width = if (isCancelNextFocused) 2.dp else 1.dp,
-                                    color = if (isCancelNextFocused) Color.White else Color.Gray,
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .clickable(interactionSource = cancelNextInteraction, indication = null) {
-                                    nextEpisodeDismissed = true
-                                }
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Odustani",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (currentSubtitleText.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = if (showControls) 95.dp else 36.dp, start = 32.dp, end = 32.dp)
-                    .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = currentSubtitleText,
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center
-                )
             }
         }
 
@@ -3968,7 +3746,6 @@ private suspend fun searchAllSubtitles(
         results.addAll(parallelOsHits)
     }
 
-    // Dodatni izvor: službeni OpenSubtitles.com REST API v1 (iz OpenSubtitlesService.kt) za filmove i serije
     if (results.none { it.language in setOf("HRV", "SRP", "BOS") }) {
         try {
             val osQueries = listOf(englishTitleForTextSearch, cleanLocalizedTitle)
