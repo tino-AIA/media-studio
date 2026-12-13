@@ -3763,7 +3763,7 @@ private suspend fun searchAllSubtitles(
                     movieYear = if (episodeCtx.isSeries) "" else parsedYear.takeIf { it > 0 }?.toString().orEmpty()
                 )
                 for (hit in v1Hits) {
-                    val langCode = Regex("^\[([A-Z]{2,3})\]").find(hit.title)?.groupValues?.get(1) ?: "HRV"
+                    val langCode = Regex("^\\[([A-Z]{2,3})\\]").find(hit.title)?.groupValues?.get(1) ?: "HRV"
                     results.add(
                         PlayerSubtitleOption(
                             fileName = hit.title,

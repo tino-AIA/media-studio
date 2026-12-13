@@ -597,19 +597,19 @@ fun DetailsScreen(
                                 }
 
                                 val originalName = decodedUrl.substringBeforeLast(".")
-                                val yearMatch = Regex("\b(19\d{2}|20\d{2})\b").find(originalName)
+                                val yearMatch = Regex("\\b(19\\d{2}|20\\d{2})\\b").find(originalName)
                                 val extractedYear = yearMatch?.value ?: ""
 
-                                var cleanTitle = originalName.replace(Regex("(?i)(_|-|\.)"), " ")
-                                cleanTitle = cleanTitle.replace(Regex("(?i)\b(1080p|720p|480p|360p|240p|hevc|h264|x264|mp4|mkv|aac|webrip|bluray|dvdrip|xvid|divx|brrip|web|dl|hd|sd)\b"), "")
+                                var cleanTitle = originalName.replace(Regex("(?i)(_|-|\\.)"), " ")
+                                cleanTitle = cleanTitle.replace(Regex("(?i)\\b(1080p|720p|480p|360p|240p|hevc|h264|x265|x264|mp4|mkv|aac|webrip|bluray|dvdrip|xvid|divx|brrip|web|dl|hd|sd)\\b"), "")
 
                                 if (extractedYear.isNotEmpty()) {
-                                    cleanTitle = cleanTitle.replace(Regex("\b$extractedYear\b"), "")
+                                    cleanTitle = cleanTitle.replace(Regex("\\b$extractedYear\\b"), "")
                                 }
 
-                                cleanTitle = cleanTitle.replace(Regex("\(\s*\)|\[\s*\]"), "")
-                                cleanTitle = cleanTitle.replace(Regex("^\s*[0-9]+[\.\-]?\s*"), "")
-                                cleanTitle = cleanTitle.replace(Regex("\s+"), " ").trim()
+                                cleanTitle = cleanTitle.replace(Regex("\\(\\s*\\)|\\[\\s*\\]"), "")
+                                cleanTitle = cleanTitle.replace(Regex("^\\s*[0-9]+[\\.\\-]?\\s*"), "")
+                                cleanTitle = cleanTitle.replace(Regex("\\s+"), " ").trim()
 
                                 val finalFormattedTitle = if (extractedYear.isNotEmpty() && cleanTitle.isNotEmpty()) {
                                     "$cleanTitle ($extractedYear)"
