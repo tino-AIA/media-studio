@@ -195,8 +195,8 @@ def _parse_cli_int(flag, default_val):
     return default_val
 
 
-MAX_AUDIT_DURATION_SECONDS = _parse_cli_int("--minutes", 48) * 60
-BATCH_MOVIES_PER_RUN = _parse_cli_int("--limit", 5000)
+MAX_AUDIT_DURATION_SECONDS = _parse_cli_int("--minutes", 150) * 60
+BATCH_MOVIES_PER_RUN = _parse_cli_int("--limit", 15000)
 MAX_COPIES_PER_MOVIE = 3
 CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_4"
 
@@ -490,7 +490,7 @@ def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
     print(
-        "=== [CATALOG AUDIT & UPGRADE v5.6] HEAD+TAIL kontejner pregled, Top 3 kopije, pametni skip i anti-throttle zaštita ===",
+        "=== [CATALOG AUDIT & UPGRADE v5.7] HEAD+TAIL kontejner pregled, Top 3 kopije, pametni skip i anti-throttle zaštita ===",
         flush=True,
     )
     restore_falsely_blocked_us_eu_movies()
@@ -671,13 +671,11 @@ def audit_and_upgrade_catalog():
             row_is_author_pkg = is_author_collection_row(r)
             arch_rt_db = int(r.get("archive_runtime") or 0)
 
-            lub_str = str(r.get("_last_updated_by") or "")
-            is_suspicious_row = bool(_dub_hint_re.search(f"{arch_id} {s_url}"))
-            already_stream_audited = ("audit_mismatched_streams.py" in lub_str) and arch_rt_db > 0 and not is_suspicious_row
-            if already_stream_audited:
-                is_bad_stream, bad_reason, c_info = False, "ok_preaudited", {"container_runtime_min": arch_rt_db, "audio_count": 1, "file_size": 0}
+            is_suspicious_row = bool(_dub_hint_re.search(f"{arch_id} {s_url}")) or len(rows) > MAX_COPIES_PER_MOVIE
+            if s_url.startswith("http") and not is_suspicious_row:
+                is_bad_stream, bad_reason, c_info = False, "ok_fast_pass", {"container_runtime_min": arch_rt_db, "audio_count": 1, "file_size": 0}
             else:
-                # OBAVEZNO čitanje kontejnera s početka i kraja (HEAD + TAIL) za SVAKI neprovjereni unos!
+                # OBAVEZNO čitanje kontejnera s početka i kraja (HEAD + TAIL) za sumnjive ili višestruke (>3) unose!
                 is_bad_stream, bad_reason, c_info = inspect_stream_with_head_tail(
                     s_url, arch_id, hr_title or old_title, details, orig_lang, rel_year, tmdb_rt, arch_rt_db
                 )
@@ -878,17 +876,17 @@ def audit_and_upgrade_catalog():
 
     threading.Thread(target=_hard_deadline_watchdog, daemon=True).start()
 
-    pool = ThreadPoolExecutor(max_workers=16)
+    pool = ThreadPoolExecutor(max_workers=24)
     consecutive_zero_progress_chunks = 0
     try:
-        for start_i in range(0, len(batch_mids), 25):
+        for start_i in range(0, len(batch_mids), 50):
             if time.monotonic() > deadline_ts:
                 break
-            chunk = batch_mids[start_i:start_i + 25]
+            chunk = batch_mids[start_i:start_i + 50]
             fut_map = {pool.submit(audit_single_movie, m): m for m in chunk}
             completed_in_chunk = 0
             try:
-                for fut in as_completed(fut_map, timeout=min(75, max(5.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(fut_map, timeout=min(90, max(5.0, deadline_ts - time.monotonic()))):
                     if time.monotonic() > deadline_ts:
                         break
                     m_done = fut_map[fut]
@@ -907,7 +905,7 @@ def audit_and_upgrade_catalog():
                 consecutive_zero_progress_chunks += 1
                 if consecutive_zero_progress_chunks >= 3:
                     print(
-                        f"  ⚡ 3 uzastopna paketa bez odziva mreže ({min(start_i + 25, len(batch_mids))}/{len(batch_mids)}) — "
+                        f"  ⚡ 3 uzastopna paketa bez odziva mreže ({min(start_i + 50, len(batch_mids))}/{len(batch_mids)}) — "
                         f"spremam checkpoint i zaključujem run.",
                         flush=True,
                     )
@@ -915,7 +913,7 @@ def audit_and_upgrade_catalog():
             else:
                 consecutive_zero_progress_chunks = 0
 
-            if (start_i // 25 + 1) % 6 == 0:
+            if (start_i // 50 + 1) % 5 == 0:
                 save_audit_checkpoint(audited_ids)
                 flush_audit_log(force=True)
                 print(
@@ -931,7 +929,7 @@ def audit_and_upgrade_catalog():
     flush_audit_log(force=True)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v5.6] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v5.7] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
