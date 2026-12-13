@@ -358,10 +358,53 @@ STRICT_NON_CONCERT_JUNK_RE = re.compile(
     r"naka\s+market|phuket|patong|thailand|jakarta|armenchik|harout\s+balyan|"
     r"razmik\s+amyan|yerevan|erevan|armenian|daler\s+mehndi|sufi\s+festival|"
     r"anoushka\s+shankar|jenny\s+tseng|lisa\s+ono|\bkodo\b|vic\s+mignogna|maliq)\b|"
+    # Japanski / VTuber / Kohaku / vijetnamski / srpski TV Pink & narodnjaci / glazbeni spotovi i kratki isječci
+    r"|\b(?:k[oō]haku|uta\s+gassen|mika\s+nakashima|seishiro\s+kato|hololive|nijisanji|vtuber|"
+    r"tsunomaki|watame|mori\s+calliope|tam\s+ca|bolsa|paris\s+by\s+night|thuy\s+nga|"
+    r"serbian\s+90'?s\s+pop|tv\s+pink|grand\s+parada|zvezde\s+granda|turbo[\s-]*folk|"
+    r"tenacious\s+d\s+fuck\s+her\s+gently|mother\s+superior\s+jaded|cherokee\s+ooh\s+wee|"
+    r"buckcherry\s+ridin|wildhearts\s+suckerpunch|buck\s+owens\s+&\s+ringo\s+starr|"
+    r"official\s+(?:music\s+)?video|music\s+video|promo\s+video|lyric\s+video)\b|"
     # Kinesko, japansko, korejsko pismo i ćirilica
     r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]"
     r")"
 )
+
+
+
+def resolve_concert_runtime_mins(row):
+    dur = resolve_concert_runtime_mins(row)
+    if dur > 0 and int(row.get("archive_runtime") or 0) == 0:
+        row["archive_runtime"] = dur
+        supabase_patch_row("catalog_items", row["id"], {"archive_runtime": dur})
+    if dur > 0:
+        return dur
+    ident = str(row.get("archive_id") or "").split(",")[0].strip()
+    stream_url = str(row.get("stream_url") or "").strip()
+    if not ident or ident.startswith("http"):
+        return 0
+    try:
+        meta = safe_get(f"https://archive.org/metadata/{ident}")
+        files = (meta or {}).get("files") or []
+        target_name = urllib.parse.unquote(stream_url.rsplit("/", 1)[-1]).lower() if "/" in stream_url else ""
+        best_secs = 0
+        for f in files:
+            fname = str(f.get("name") or "")
+            if not fname.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".m4v")):
+                continue
+            try:
+                secs = int(float(f.get("length") or 0))
+            except Exception:
+                secs = 0
+            if target_name and fname.rsplit("/", 1)[-1].lower() == target_name and secs > 0:
+                return max(1, secs // 60)
+            if secs > best_secs:
+                best_secs = secs
+        if best_secs > 0:
+            return max(1, best_secs // 60)
+    except Exception:
+        pass
+    return 0
 
 
 def is_clean_full_concert(row):
@@ -386,17 +429,16 @@ def is_clean_full_concert(row):
     is_live_event = bool(re.search(r"(?i)\b(live|concert|koncert|tour|unplugged|festival|wembley|budokan|montreux|ritz|scala|divas)\b", f"{ident} {title}"))
 
     # Poznati svjetski/Ex-Yu izvođači na koncertima (npr. Queen Live in Tokyo) ostaju ako nisu izbrisani gornjim filterom
-    if matched_artist and is_live_event:
-        if 0 < dur < 10:
-            return False, f"prekratko ({dur} min < 10 min)"
-        return True, ""
-
     if CONCERT_JUNK_RE.search(f"{ident} {title}"):
         return False, "junk/intervju/trailer"
     if NON_MAINSTREAM_CONCERT_RE.search(f"{ident} {title}"):
         return False, "ne-mainstream jezik/regija"
-    if 0 < dur < 18:
-        return False, f"prekratko ({dur} min < 18 min)"
+    if 0 < dur < 22:
+        return False, f"prekratko / glazbeni spot ({dur} min < 22 min)"
+    if matched_artist and is_live_event:
+        return True, ""
+    if not is_live_event and not matched_artist:
+        return False, "nema oznake koncerta ni poznatog izvođača"
     return True, ""
 
 
@@ -713,8 +755,7 @@ def run_concerts_audit():
 
         rel_year = int(row.get("release_year") or 0) or parsed_y
         cur_genres = row.get("genres") or []
-        hint_g = cur_genres[0] if cur_genres else None
-        new_genre = classify_concert_genre(fixed_title, "", "", hint_g)
+        new_genre = classify_concert_genre(fixed_title, "", "", None)
 
         bonus = compute_concert_mainstream_bonus(row.get("archive_id") or "", fixed_title)
         tier = estimate_concert_quality_tier(row.get("archive_id") or "", row.get("stream_url") or "", fixed_title)

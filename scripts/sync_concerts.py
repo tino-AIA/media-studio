@@ -258,9 +258,13 @@ CLASSICAL_JAZZ_LOOKUP = {a.lower() for a in CONCERT_CLASSICAL_JAZZ_ARTISTS} | {
 }
 
 NON_MAINSTREAM_CONCERT_RE = re.compile(
-    r"(?i)(?:\b(?:japanese|jap|jpn|korean|kor|chinese|chi|mandarin|cantonese|"
-    r"greek|gre|ell|turkish|tur|thai|tha|vietnamese|vie|russian|rus|polish|pol|"
-    r"hungarian|hun|czech|ces|romanian|ron)\b|[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0370-\u03FF\u0400-\u04FF])"
+    r"(?i)(?:\b(?:japanese|jap|jpn|j-?pop|korean|kor|k-?pop|chinese|chi|mandarin|cantonese|"
+    r"greek|gre|ell|turkish|tur|thai|tha|vietnamese|vie|v-?pop|russian|rus|polish|pol|"
+    r"hungarian|hun|czech|ces|romanian|ron|"
+    r"k[oō]haku|uta\s+gassen|mika\s+nakashima|seishiro\s+kato|hololive|nijisanji|vtuber|"
+    r"tsunomaki|watame|mori\s+calliope|tam\s+ca|paris\s+by\s+night|thuy\s+nga|"
+    r"serbian\s+90'?s\s+pop|tv\s+pink|grand\s+parada|zvezde\s+granda|turbo[\s-]*folk)\b|"
+    r"[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0370-\u03FF\u0400-\u04FF])"
 )
 
 
@@ -309,19 +313,53 @@ def translate_concert_description(raw_desc):
 
 def classify_concert_genre(title, description="", subject="", hint_genre=None):
     blob = f"{title} {subject} {description}".lower()
-    if "classic albums" in blob:
+    title_low = str(title or "").lower()
+
+    if "classic albums" in blob or "gimme danger" in title_low:
         return "Rock i Metal"
-    for kw in CLASSICAL_JAZZ_LOOKUP:
-        if len(kw) >= 4 and re.search(rf"\b{re.escape(kw)}\b", blob):
+
+    # 1. Prvo provjeri eksplicitne Rock/Metal izvođače (ispred riječi poput "symphony", "opera", "orchestra", "montreux jazz")
+    rock_artists_sorted = sorted(CONCERT_ROCK_METAL_ARTISTS, key=len, reverse=True)
+    for artist in rock_artists_sorted:
+        a_low = artist.lower()
+        if len(a_low) >= 4 and re.search(rf"\b{re.escape(a_low)}\b", title_low):
+            return "Rock i Metal"
+
+    # 2. Zatim eksplicitne Pop izvođače (npr. Robbie Williams, Coldplay, Laura Pausini, Jean-Michel Jarre, Cher, Sarah Brightman)
+    pop_artists_sorted = sorted(
+        list(CONCERT_POP_ARTISTS) + ["Jean-Michel Jarre", "Jean Michel Jarre", "Sarah Brightman", "Jesus Christ Superstar"],
+        key=len,
+        reverse=True,
+    )
+    for artist in pop_artists_sorted:
+        a_low = artist.lower()
+        if len(a_low) >= 4 and re.search(rf"\b{re.escape(a_low)}\b", title_low):
+            return "Pop glazba"
+
+    # 3. Zatim prave Klasika i Jazz izvođače (Miles Davis, Nina Simone, Karajan, Pavarotti, Three Tenors, George Benson, Thelonious Monk...)
+    cj_artists_sorted = sorted(
+        list(CONCERT_CLASSICAL_JAZZ_ARTISTS) + ["Wiener Philharmoniker", "Berliner Philharmoniker", "London Symphony Orchestra"],
+        key=len,
+        reverse=True,
+    )
+    for artist in cj_artists_sorted:
+        a_low = artist.lower()
+        if len(a_low) >= 4 and re.search(rf"\b{re.escape(a_low)}\b", title_low):
             return "Klasika i Jazz"
-    if hint_genre:
-        return hint_genre
+
+    # 4. Opće ključne riječi po žanrovima (tek ako izvođač nije prepoznat)
     for kw in ROCK_METAL_LOOKUP:
         if len(kw) >= 4 and re.search(rf"\b{re.escape(kw)}\b", blob):
             return "Rock i Metal"
     for kw in POP_LOOKUP:
         if len(kw) >= 4 and re.search(rf"\b{re.escape(kw)}\b", blob):
             return "Pop glazba"
+    for kw in CLASSICAL_JAZZ_LOOKUP:
+        if len(kw) >= 4 and re.search(rf"\b{re.escape(kw)}\b", blob):
+            return "Klasika i Jazz"
+
+    if hint_genre in ("Rock i Metal", "Pop glazba", "Klasika i Jazz"):
+        return hint_genre
     if any(w in blob for w in ["festival", "band", "live at", "live in", "arena", "stadium"]):
         return "Rock i Metal"
     return "Pop glazba"
