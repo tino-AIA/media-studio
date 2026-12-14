@@ -223,21 +223,19 @@ def search_archive_candidates_for_movie(details, imdb_id, franchise_name=""):
             if len(sub_t) >= 6 and sub_t.lower() not in {x.lower() for x in title_variants}:
                 title_variants.append(sub_t)
 
-    or_clauses = []
+    title_clauses = []
     if imdb_id:
-        or_clauses.append(f'"{imdb_id}"')
-    for tv in title_variants[:3]:
-        slug_part = re.sub(r"[^a-z0-9]+", "*", tv.lower()).strip("*")
-        or_clauses.append(f'title:"{tv}"')
-        if len(slug_part) >= 4:
-            or_clauses.append(f'identifier:*{slug_part}*')
+        title_clauses.append(f'"{imdb_id}"')
+    for tv in title_variants[:2]:
         if rel_year > 0:
-            or_clauses.append(f'("{tv}" AND "{rel_year}")')
+            title_clauses.append(f'(title:"{tv}" AND "{rel_year}")')
+        else:
+            title_clauses.append(f'title:"{tv}"')
 
     queries = []
-    if or_clauses:
+    if title_clauses:
         queries.append(
-            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND ({" OR ".join(or_clauses)}) '
+            f'mediatype:(movies OR data) AND ({" OR ".join(title_clauses)}) '
             f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
@@ -248,52 +246,45 @@ def search_archive_candidates_for_movie(details, imdb_id, franchise_name=""):
     elif franchise_name:
         m_en = re.search(r"\(([^)]+)\)", franchise_name)
         base_franchise = (m_en.group(1) if m_en else franchise_name).strip()
-    if len(base_franchise) >= 4:
+    if len(base_franchise) >= 4 and len(title_variants) >= 1:
         queries.append(
-            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{base_franchise}" '
-            f'AND (trilogy OR collection OR saga OR boxset OR complete OR extended OR 1080p) '
+            f'mediatype:(movies OR data) AND title:"{title_variants[0]}" '
             f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND -subject:trailer AND -subject:news AND -subject:"video games"'
         )
 
-    def _run_q(q_str):
+    docs_by_ident = {}
+    for q_str in queries[:2]:
+        if is_archive_outage_active():
+            break
         data = safe_get(
             "https://archive.org/advancedsearch.php",
             params={
                 "q": q_str,
                 "fl[]": ["identifier", "title", "year", "downloads", "subject"],
                 "sort[]": "downloads desc",
-                "rows": 20,
+                "rows": 15,
                 "output": "json",
             },
         )
-        return (data or {}).get("response", {}).get("docs", [])
-
-    docs_by_ident = {}
-    if len(queries) == 1:
-        for doc in _run_q(queries[0]):
+        for doc in (data or {}).get("response", {}).get("docs", []):
             ident = (doc.get("identifier") or "").strip()
             if ident and ident not in docs_by_ident:
                 docs_by_ident[ident] = doc
-    elif queries:
-        with ThreadPoolExecutor(max_workers=2) as qpool:
-            for doc_list in qpool.map(_run_q, queries[:2]):
-                for doc in doc_list:
-                    ident = (doc.get("identifier") or "").strip()
-                    if ident and ident not in docs_by_ident:
-                        docs_by_ident[ident] = doc
+        if len(docs_by_ident) >= 6:
+            break
 
     return sorted(
         docs_by_ident.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:14]
+    )[:12]
 
 
 def mine_franchises():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [FRANCHISE MINER v4.1] Ciljano rudarenje nedostajućih dijelova + trilogija/paketa ===", flush=True)
+    print("=== [FRANCHISE MINER v4.2] Ciljano rudarenje nedostajućih dijelova + trilogija/paketa ===", flush=True)
     if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
         return
 
@@ -327,7 +318,7 @@ def mine_franchises():
 
     def mine_single_sequel(idx_target):
         idx, (franchise_name, mid) = idx_target
-        if time.monotonic() > deadline_ts:
+        if time.monotonic() > deadline_ts or is_archive_outage_active():
             return
 
         # Prvo provjeri postoji li film već u bazi kao ugašen (is_valid=False) s ispravnim streamom
@@ -620,7 +611,7 @@ def mine_franchises():
             flush=True,
         )
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [pool.submit(mine_single_sequel, item) for item in enumerate(missing_targets, start=1)]
         for fut in as_completed(futures):
             try:
@@ -630,7 +621,7 @@ def mine_franchises():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [FRANCHISE MINER v4.1] Završeno rudarenje za {elapsed:.1f} min! "
+        f"=== [FRANCHISE MINER v4.2] Završeno rudarenje za {elapsed:.1f} min! "
         f"Pronađeno {added_count[0]} novih + reaktivirano {reactivated_count[0]} postojećih dijelova franšiza. ===",
         flush=True,
     )
@@ -644,10 +635,20 @@ def mine_franchises():
         )
         return
 
+    if is_archive_outage_active():
+        print("  ⚠ Preskačem raspakiravanje i audit streamova jer je Archive.org trenutno nedostupan — idem izravno na sync_franchises.", flush=True)
+        run_franchises_sync()
+        return
+
     try:
         unpack_existing_packages()
     except Exception as e:
         print(f"  ⚠ Upozorenje kod raspakiravanja paketa nakon rudarenja franšiza: {e}", flush=True)
+
+    if is_archive_outage_active():
+        print("  ⚠ Preskačem audit streamova jer je Archive.org trenutno nedostupan — idem izravno na sync_franchises.", flush=True)
+        run_franchises_sync()
+        return
 
     try:
         print("  -> Pokrećem audit_mismatched_streams (--apply) prije povezivanja franšiza...", flush=True)
