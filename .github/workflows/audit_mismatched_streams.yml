@@ -17,7 +17,7 @@ on:
         default: ''
         type: string
       start_id:
-        description: 'Opcionalni početni ID u bazi (0 = od početka)'
+        description: 'Početni ID u bazi (0 = automatski nastavi od zadnjeg checkpointa, -1 = resetiraj na početak)'
         required: false
         default: '0'
         type: string
@@ -51,7 +51,9 @@ jobs:
           if [ -n "${{ github.event.inputs.filter }}" ]; then
             ARGS="$ARGS --filter=${{ github.event.inputs.filter }}"
           fi
-          if [ -n "${{ github.event.inputs.start_id }}" ] && [ "${{ github.event.inputs.start_id }}" != "0" ]; then
+          if [ "${{ github.event.inputs.start_id }}" = "-1" ]; then
+            ARGS="$ARGS --reset-checkpoint"
+          elif [ -n "${{ github.event.inputs.start_id }}" ] && [ "${{ github.event.inputs.start_id }}" != "0" ]; then
             ARGS="$ARGS --start-id=${{ github.event.inputs.start_id }}"
           fi
           python scripts/audit_mismatched_streams.py $ARGS
