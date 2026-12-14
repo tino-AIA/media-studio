@@ -613,10 +613,31 @@ def mine_franchises():
         flush=True,
     )
 
+    is_pipeline_managed = os.environ.get("PIPELINE_MANAGED", "").strip() == "1"
+    if is_pipeline_managed:
+        print(
+            "  ℹ [PIPELINE_MANAGED=1] Preskačem duplikat raspakiravanja i franšiza — "
+            "slijedi centralni audit kataloga, sync_franchises i export_catalog_mirror.",
+            flush=True,
+        )
+        return
+
     try:
         unpack_existing_packages()
     except Exception as e:
         print(f"  ⚠ Upozorenje kod raspakiravanja paketa nakon rudarenja franšiza: {e}", flush=True)
+
+    try:
+        print("  -> Pokrećem audit_mismatched_streams (--apply) prije povezivanja franšiza...", flush=True)
+        from audit_mismatched_streams import run_audit_mismatched_streams
+        orig_argv = list(sys.argv)
+        sys.argv = [orig_argv[0], "--apply"]
+        try:
+            run_audit_mismatched_streams()
+        finally:
+            sys.argv = orig_argv
+    except Exception as e:
+        print(f"  ⚠ Upozorenje kod provjere streamova nakon rudarenja franšiza: {e}", flush=True)
 
     run_franchises_sync()
 

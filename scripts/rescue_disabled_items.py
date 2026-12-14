@@ -396,8 +396,11 @@ def rescue_disabled_items(dry_run=False, max_minutes=30):
     )
 
     if not dry_run and rescued_missing[0] > 0:
-        print("  -> Pokrećem sinkronizaciju franšiza za vraćene filmove...", flush=True)
-        run_franchises_sync()
+        if os.environ.get("PIPELINE_MANAGED", "").strip() == "1":
+            print("  ℹ [PIPELINE_MANAGED=1] Vraćeni filmovi će ući u franšize u koraku sync-franchises.", flush=True)
+        else:
+            print("  -> Pokrećem sinkronizaciju franšiza za vraćene filmove...", flush=True)
+            run_franchises_sync()
 
 
 if __name__ == "__main__":

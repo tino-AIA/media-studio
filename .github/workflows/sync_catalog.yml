@@ -114,11 +114,12 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: pip install requests
-      - name: Unpack Multi-Film Bundles & Sync Franchises
+      - name: Unpack Multi-Film Bundles
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          PIPELINE_MANAGED: ${{ (github.event_name == 'schedule' || github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all') && '1' || '0' }}
         run: python -u scripts/unpack_multi_film_bundles.py
 
   unpack-existing-packages:
@@ -276,7 +277,7 @@ jobs:
   # =========================================================================
 
   audit-and-upgrade-catalog:
-    needs: [mine-trusted-uploaders, unpack-multi-film-bundles, sync-series-cartoons, sync-authors]
+    needs: [mine-trusted-uploaders, unpack-multi-film-bundles, mine-franchises, sync-series-cartoons, sync-authors]
     if: >-
       always() && (
         (github.event_name == 'schedule' && (github.event.schedule == '0 3 */4 * *' || github.event.schedule == '0 5 */10 * *')) ||
@@ -379,7 +380,7 @@ jobs:
           fi
 
   export-catalog-mirror:
-    needs: [audit-and-upgrade-catalog, audit-concerts, sync-franchises]
+    needs: [audit-and-upgrade-catalog, audit-concerts, sync-franchises, mine-franchises, sync-movies, mine-tmdb-first, mine-disguised-videos, sync-community-media, rescue-disabled-items, categorize-adult-subcategories]
     if: >-
       always() && (
         (github.event_name == 'schedule' && (github.event.schedule == '0 3 */4 * *' || github.event.schedule == '0 5 */10 * *')) ||
@@ -452,7 +453,17 @@ jobs:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          PIPELINE_MANAGED: ${{ github.event.inputs.target == 'all' && '1' || '0' }}
         run: python scripts/sync_movies.py
+      - name: Post-Run Stream Audit & Franchise Sync (Standalone)
+        if: github.event.inputs.target != 'all'
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          python -u scripts/audit_mismatched_streams.py --apply
+          python -u scripts/sync_franchises.py
 
   mine-tmdb-first:
     if: github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_tmdb')
@@ -472,12 +483,24 @@ jobs:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          PIPELINE_MANAGED: ${{ github.event.inputs.target == 'all' && '1' || '0' }}
         run: python -u scripts/mine_top_tmdb.py
+      - name: Post-Run Stream Audit & Franchise Sync (Standalone)
+        if: github.event.inputs.target != 'all'
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          python -u scripts/audit_mismatched_streams.py --apply
+          python -u scripts/sync_franchises.py
 
   mine-franchises:
-    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_franchises')
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 3 */4 * *') ||
+      (github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all' || github.event.inputs.target == 'mine_franchises'))
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -487,11 +510,12 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: pip install requests
-      - name: Mine Missing Franchise Sequels & Sync Franchises
+      - name: Mine Missing Franchise Sequels (Standalone Post-Audit & Sync when not in Cron)
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          PIPELINE_MANAGED: ${{ (github.event_name == 'schedule' || github.event.inputs.target == 'cycle_4d' || github.event.inputs.target == 'all') && '1' || '0' }}
         run: python -u scripts/mine_franchises.py
 
   categorize-adult-subcategories:
@@ -533,7 +557,10 @@ jobs:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python -u scripts/mine_disguised_videos.py
+        run: |
+          python -u scripts/mine_disguised_videos.py
+          python -u scripts/audit_mismatched_streams.py --apply
+          python -u scripts/sync_franchises.py
 
   sync-community-media:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'community_media_search'
@@ -553,7 +580,10 @@ jobs:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python scripts/mine_community_media.py
+        run: |
+          python scripts/mine_community_media.py
+          python -u scripts/audit_mismatched_streams.py --apply
+          python -u scripts/sync_franchises.py
 
   rescue-disabled-items:
     if: github.event_name == 'workflow_dispatch' && (github.event.inputs.target == 'rescue_disabled' || github.event.inputs.target == 'rescue_disabled_dry_run')
@@ -578,6 +608,8 @@ jobs:
             python -u scripts/rescue_disabled_items.py --dry-run
           else
             python -u scripts/rescue_disabled_items.py
+            python -u scripts/audit_mismatched_streams.py --apply
+            python -u scripts/sync_franchises.py
           fi
 
   keep-repo-alive:

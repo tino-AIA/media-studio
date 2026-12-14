@@ -673,8 +673,11 @@ def unpack_multi_film_bundles(max_items=600, max_minutes=35):
     )
 
     if new_movies_added[0] > 0:
-        print("  -> Pokrećem sinkronizaciju franšiza kako bi svi novootkriveni nastavci ušli u franšize...", flush=True)
-        run_franchises_sync()
+        if os.environ.get("PIPELINE_MANAGED", "").strip() == "1":
+            print("  ℹ [PIPELINE_MANAGED=1] Novi nastavci će ući u franšize u koraku sync-franchises nakon audita.", flush=True)
+        else:
+            print("  -> Pokrećem sinkronizaciju franšiza kako bi svi novootkriveni nastavci ušli u franšize...", flush=True)
+            run_franchises_sync()
 
 
 if __name__ == "__main__":
