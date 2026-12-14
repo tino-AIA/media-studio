@@ -1,4 +1,61 @@
 import gzip
+import hashlib
+
+R2_EXPORT_CHECKPOINT_ID = "checkpoint:r2_mirror_export_v1"
+
+
+def load_last_r2_export_hash():
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            headers=SB_HEADERS,
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{R2_EXPORT_CHECKPOINT_ID}",
+                "limit": 1,
+            },
+            timeout=(5, 15),
+        )
+        if r.status_code == 200:
+            rows = r.json() or []
+            if rows and rows[0].get("description_hr"):
+                data = json.loads(rows[0]["description_hr"])
+                return str(data.get("payload_sha256") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def save_last_r2_export_hash(payload_sha256, total_items):
+    try:
+        requests.post(
+            f"{SUPABASE_URL}/rest/v1/catalog_items?on_conflict=archive_id",
+            headers={**SB_HEADERS, "Prefer": "resolution=merge-duplicates,return=minimal"},
+            json=[{
+                "archive_id": R2_EXPORT_CHECKPOINT_ID,
+                "tmdb_id": 0,
+                "title": "R2 Mirror Export Fingerprint v1",
+                "media_type": "movie",
+                "genres": [],
+                "release_year": 0,
+                "rating": 0.0,
+                "popularity_score": -9999.0,
+                "description_hr": json.dumps({
+                    "payload_sha256": payload_sha256,
+                    "total_items": total_items,
+                    "exported_at": int(time.time()),
+                }),
+                "poster_url": "",
+                "backdrop_url": "",
+                "stream_url": "",
+                "is_featured": False,
+                "is_valid": False,
+            }],
+            timeout=(5, 15),
+        )
+    except Exception:
+        pass
+
 import json
 import os
 import time
@@ -200,6 +257,27 @@ def main():
     franchises = fetch_paginated_small("franchises?select=*&order=sort_order.asc", page_size=500)
     franchise_movies = fetch_paginated_small("franchise_movies?select=*&order=chronological_order.asc", page_size=500)
 
+    # Provjera je li se katalog u Supabaseu promijenio od zadnjeg R2 izvoza (bez volatile timestampa)
+    fingerprint_obj = {
+        "catalog_items": catalog_items,
+        "authors": authors,
+        "author_movies": author_movies,
+        "franchises": franchises,
+        "franchise_movies": franchise_movies,
+    }
+    fingerprint_bytes = json.dumps(fingerprint_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    current_sha256 = hashlib.sha256(fingerprint_bytes).hexdigest()
+    force_export = "--force" in os.sys.argv if hasattr(os, "sys") else False
+    if not force_export:
+        last_sha256 = load_last_r2_export_hash()
+        if last_sha256 and last_sha256 == current_sha256:
+            print(
+                f"=== [R2 MIRROR] Katalog u Supabaseu je nepromijenjen ({len(catalog_items)} stavki, sha256={current_sha256[:12]}) — "
+                f"preskačem nepotreban upload na Cloudflare R2! ===",
+                flush=True,
+            )
+            return
+
     gen_ts = int(time.time())
 
     # Puni paket
@@ -264,6 +342,7 @@ def main():
         ContentEncoding="gzip",
         CacheControl="public, max-age=120",
     )
+    save_last_r2_export_hash(current_sha256, len(catalog_items))
     print("=== [R2 MIRROR] Uspješno objavljeno (catalog.json.gz + catalog_home.json.gz) na Cloudflare R2! ===", flush=True)
 
 
