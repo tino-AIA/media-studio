@@ -263,7 +263,13 @@ fun PlayerScreen(
     var hasMultipleAudioTracks by remember { mutableStateOf(false) }
     var hasNotifiedMultiAudio by remember { mutableStateOf(false) }
 
-    val nextEpisode = if (currentEpisodeIndex >= 0 && currentEpisodeIndex + 1 < seriesEpisodes.size) {
+    val isActualSeriesPlayback = resolvedMediaType == "series" ||
+        identifier.startsWith("tmdb-tv-") ||
+        (currentEpisodeIndex in seriesEpisodes.indices &&
+            seriesEpisodes[currentEpisodeIndex].fileUrl.isNotBlank() &&
+            seriesEpisodes[currentEpisodeIndex].fileUrl == directVideoUrl)
+
+    val nextEpisode = if (isActualSeriesPlayback && currentEpisodeIndex >= 0 && currentEpisodeIndex + 1 < seriesEpisodes.size) {
         seriesEpisodes[currentEpisodeIndex + 1]
     } else {
         null
