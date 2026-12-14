@@ -232,6 +232,7 @@ fun PlayerScreen(
     var midStreamRetryCount by remember { mutableIntStateOf(0) }
     var playbackErrorMessage by remember { mutableStateOf("") }
     var stallCountForCurrentStream by remember { mutableIntStateOf(0) }
+    var userLockedVersion by remember { mutableStateOf(false) }
 
     var quickHudMessage by remember { mutableStateOf("") }
     var quickHudTick by remember { mutableIntStateOf(0) }
@@ -414,9 +415,9 @@ fun PlayerScreen(
                 emptyList()
             }
 
-            if (reasonLabel.contains("Zastoj", ignoreCase = true) && lighterCandidates.isEmpty()) {
+            if (reasonLabel.contains("Zastoj", ignoreCase = true) && (userLockedVersion || lighterCandidates.isEmpty())) {
                 fallbackAttemptsUsed--
-                quickHudMessage = "⏳ Puni se međuspremnik (velika datoteka)..."
+                quickHudMessage = "⏳ Puni se međuspremnik (4K / velika datoteka)..."
                 quickHudTick++
                 return@launch
             }
@@ -485,6 +486,12 @@ fun PlayerScreen(
             delay(if (inFirst45Sec || isLargeFile) 4_200L else 7_000L)
             if (isBuffering && isPlaying && !exhaustedAllFallbacks) {
                 stallCountForCurrentStream++
+                if (userLockedVersion) {
+                    val szNote = if (detectedSizeBytes > 0L) " (${formatFileSizeHuman(detectedSizeBytes)})" else ""
+                    quickHudMessage = "⏳ Punjenje 4K/HD spremnika$szNote..."
+                    quickHudTick++
+                    return@LaunchedEffect
+                }
                 val hasLighterOption = availableVersions.any { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) &&
                         opt.url !in triedAlternativeUrls &&
@@ -555,6 +562,7 @@ fun PlayerScreen(
         exhaustedAllFallbacks = false
         midStreamRetryCount = 0
         stallCountForCurrentStream = 0
+        userLockedVersion = false
         playbackErrorMessage = ""
         isBuffering = true
 
@@ -677,7 +685,7 @@ fun PlayerScreen(
                     bestOption.sizeBytes in 250_000_000L..1_550_000_000L &&
                     bestOption.height >= 720
 
-                if (!urlsMatchArchiveFile(bestOption.url, activeStreamUrl) &&
+                if (!userLockedVersion && !urlsMatchArchiveFile(bestOption.url, activeStreamUrl) &&
                     (currentIsAv1 || (currentRank >= 2 && bestOption.languageRank < currentRank) || currentIsHeavy)
                 ) {
                     val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -1017,6 +1025,38 @@ fun PlayerScreen(
                 val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
                 val totalAudioTracks = audioGroups.sumOf { it.length }
                 hasMultipleAudioTracks = totalAudioTracks > 1
+
+                if (totalAudioTracks > 1) {
+                    var selectedIsForeign = false
+                    var preferredGroup: androidx.media3.common.Tracks.Group? = null
+                    var preferredIdx = -1
+                    for (ag in audioGroups) {
+                        for (ti in 0 until ag.length) {
+                            if (!ag.isTrackSupported(ti)) continue
+                            val fmt = ag.getTrackFormat(ti)
+                            val langLow = (fmt.language ?: "").trim().lowercase()
+                            val lblLow = (fmt.label ?: "").trim().lowercase()
+                            val isPreferredLang = langLow in setOf("hr", "hrv", "en", "eng") ||
+                                lblLow.contains("english") || lblLow.contains("eng") || lblLow.contains("hrv")
+                            val isDubLang = langLow in setOf("pl", "pol", "ru", "rus", "es", "spa", "pt", "por", "fr", "fre", "fra", "de", "ger", "deu", "it", "ita") ||
+                                lblLow.contains("polish") || lblLow.contains("polski") || lblLow.contains("lektor") ||
+                                lblLow.contains("russian") || lblLow.contains("spanish") || lblLow.contains("latino")
+                            if (ag.isTrackSelected(ti) && isDubLang) {
+                                selectedIsForeign = true
+                            }
+                            if (preferredGroup == null && isPreferredLang) {
+                                preferredGroup = ag
+                                preferredIdx = ti
+                            }
+                        }
+                    }
+                    if (selectedIsForeign && preferredGroup != null && preferredIdx >= 0) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setOverrideForType(TrackSelectionOverride(preferredGroup.mediaTrackGroup, preferredIdx))
+                            .build()
+                    }
+                }
 
                 val hasPlayableAudioTrack = audioGroups.any { group ->
                     (0 until group.length).any { idx ->
@@ -1695,6 +1735,7 @@ fun PlayerScreen(
                                 isSelected = isSelected,
                                 onClick = {
                                     val savedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                    userLockedVersion = true
                                     selectedVersion = version
                                     activeStreamUrl = version.url
                                     detectedSizeBytes = version.sizeBytes
