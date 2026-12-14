@@ -231,6 +231,8 @@ class MainActivity : ComponentActivity() {
                                 movie = movie,
                                 viewModel = homeViewModel,
                                 onPlayClick = { playTarget ->
+                                    activeSeriesEpisodes = emptyList()
+                                    activeSeriesEpisodeIndex = -1
                                     if (playTarget.startsWith("http")) {
                                         selectedEpisodeUrl = playTarget
                                         selectedEpisodeTitle = movie.title
