@@ -68,6 +68,15 @@ MAX_UNPACK_SECONDS = 50 * 60
 MAX_ITEMS_TO_SCAN = 2500
 CHECKPOINT_ARCHIVE_ID = "checkpoint:package_unpacker_v3"
 
+DOUBLE_FEATURE_MASHUP_RE = re.compile(
+    r"(?i)(?:\b[a-z0-9][a-z0-9'\s:.-]{2,45}\s+(?:and|&|\+)\s+[a-z0-9][a-z0-9'\s:.-]{2,45}\s+full[\s._-]*(?:movie|film)\b)"
+)
+
+NOISY_PACKAGE_IDENT_RE = re.compile(
+    r"(?i)(?:^(?:rumble_-_|odysee_-_|bitchute_-_|oakleytapes_|media-way2allah|cs50-|youtube|yt_|twitch|expedition[_-]|dn20\d{2}-|screen-recording|xrecorder|saveclips|captura-de-pantalla)|"
+    r"(?:youtubechannelarchive|twitch-archive|cozy\.tv-archive|asmr|livestream|playoffs|stand-up-comedy))"
+)
+
 # Uski regex koji hvata ISKLJUČIVO prave zbirne pakete / trilogije / filmografije (bez generičkih riječi 'movies'/'collection' koje ima 140k odbijenih stavki)
 TRUE_MEGA_PACKAGE_RE = re.compile(
     r"(?i)(?:,tmdb-|\[MULTI-PKG|trilog\w*|tetralog\w*|pentalog\w*|quadrilog\w*|antholog\w*|"
@@ -138,6 +147,7 @@ def group_all_package_movies(videos, max_groups=120):
         v for v in videos
         if MIN_HD_FILE_SIZE_MB <= float(v.get("size_mb") or 0) <= MAX_HD_FILE_SIZE_MB
         and not JUNK_NOISE_RE.search(v.get("filename") or "")
+        and not DOUBLE_FEATURE_MASHUP_RE.search(v.get("filename") or "")
         and not PART2_ONLY_RE.search(v.get("filename") or "")
     ]
     groups = {}
@@ -204,7 +214,7 @@ def unpack_existing_packages():
             })
 
         base_ident = arch_id.split(",")[0].strip()
-        if not base_ident:
+        if not base_ident or NOISY_PACKAGE_IDENT_RE.search(base_ident):
             continue
 
         is_rejected_mega_pkg = (not is_row_valid) and is_true_pkg
@@ -265,7 +275,7 @@ def unpack_existing_packages():
             return False
         if best["stream_url"] in existing_stream_urls:
             return False
-        if JUNK_NOISE_RE.search(best["filename"]):
+        if JUNK_NOISE_RE.search(best["filename"]) or DOUBLE_FEATURE_MASHUP_RE.search(best["filename"]):
             return False
         if BLOCKED_LGBT_RE.search(f"{base_ident} {best['filename']} {sample_title}"):
             return False

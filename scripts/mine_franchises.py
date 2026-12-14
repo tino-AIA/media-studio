@@ -63,6 +63,7 @@ from sync_common import (
     pick_best_mp4_alternative,
     pick_best_video_file,
     probe_video_container_title,
+    read_stream_head_and_tail,
     safe_get,
     supabase_patch_row,
     supabase_upsert,
@@ -100,8 +101,13 @@ EPISODE_MARKER_RE = re.compile(
 JUNK_NOISE_RE = re.compile(
     r"(?i)(?:\b(?:trailer|sample|teaser|cam|hdcam|camrip|ts|hdts|tc|telesync|telecine|featurette|parody|rifftrax|"
     r"commentary|walkthrough|longplay|gameplay|playthrough|speedrun|podcast|vlog|karaoke|review|reaction|recap|"
-    r"appendices|book[\s._-]*edit|fan[\s._-]*edit|clipchamp|smeg[\s._-]*outs|smeg[\s._-]*ups|outtakes|gag[\s._-]*reel)\b|"
+    r"appendices|book[\s._-]*edit|fan[\s._-]*edit|clipchamp|smeg[\s._-]*outs|smeg[\s._-]*ups|outtakes|gag[\s._-]*reel|"
+    r"movie[\s._-]*length|svengoolie)\b|"
     r"making[\s._-]+of|making[\s._-]+off|behind[\s._-]+the[\s._-]+scenes)"
+)
+
+DOUBLE_FEATURE_MASHUP_RE = re.compile(
+    r"(?i)(?:\b[a-z0-9][a-z0-9'\s:.-]{2,45}\s+(?:and|&|\+)\s+[a-z0-9][a-z0-9'\s:.-]{2,45}\s+full[\s._-]*(?:movie|film)\b)"
 )
 EXPLICIT_DUB_RE = re.compile(
     r"(?i)(?:^|[\s._(\[-])(?:lat|latino|castellano|doblado|espanol|español|audio[\s._-]*esp|"
@@ -197,17 +203,10 @@ def fetch_missing_franchise_targets(seen_tmdb_ids, deadline_ts):
 
 
 def search_archive_candidates_for_movie(details, imdb_id, franchise_name=""):
-    """Proširena pretraga na Archive.org-u po IMDb ID-u, punom naslovu, podnaslovu i paketima/trilogijama franšize."""
+    """Brza kombinirana pretraga na Archive.org-u (spojeni OR upiti + paralelni dohvat)."""
     rel_year = extract_year_from_text(details.get("release_date") or "")
     orig_t = (details.get("orig_title") or "").strip()
     en_t = (details.get("en_title") or "").strip()
-
-    queries = []
-    if imdb_id:
-        queries.append(
-            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{imdb_id}" '
-            f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] AND -subject:trailer'
-        )
 
     title_variants = []
     for t in (orig_t, en_t):
@@ -219,27 +218,30 @@ def search_archive_candidates_for_movie(details, imdb_id, franchise_name=""):
         no_colon = re.sub(r"\s+", " ", no_colon).strip()
         if len(no_colon) >= 2 and no_colon.lower() not in {x.lower() for x in title_variants}:
             title_variants.append(no_colon)
-        # Podnaslov iza dvotočke (npr. "The Desolation of Smaug")
         if ":" in cleaned:
             sub_t = cleaned.split(":", 1)[1].strip()
             if len(sub_t) >= 6 and sub_t.lower() not in {x.lower() for x in title_variants}:
                 title_variants.append(sub_t)
 
+    or_clauses = []
+    if imdb_id:
+        or_clauses.append(f'"{imdb_id}"')
     for tv in title_variants[:3]:
         slug_part = re.sub(r"[^a-z0-9]+", "*", tv.lower()).strip("*")
+        or_clauses.append(f'title:"{tv}"')
+        if len(slug_part) >= 4:
+            or_clauses.append(f'identifier:*{slug_part}*')
+        if rel_year > 0:
+            or_clauses.append(f'("{tv}" AND "{rel_year}")')
+
+    queries = []
+    if or_clauses:
         queries.append(
-            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND (title:"{tv}" OR identifier:*{slug_part}*) '
+            f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND ({" OR ".join(or_clauses)}) '
             f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
             f'AND -subject:trailer AND -subject:news AND -subject:"video games" AND -subject:television'
         )
-        if rel_year > 0:
-            queries.append(
-                f'mediatype:(movies OR data OR texts OR software OR opensource OR web) AND "{tv}" AND "{rel_year}" '
-                f'AND item_size:[{MIN_ITEM_SIZE_BYTES} TO *] '
-                f'AND -subject:trailer AND -subject:news'
-            )
 
-    # Pretraga trilogija / kolekcija / boxset paketa po korijenu franšize (npr. "The Hobbit Trilogy", "Lord of the Rings")
     base_franchise = ""
     if ":" in (en_t or orig_t):
         base_franchise = (en_t or orig_t).split(":", 1)[0].strip()
@@ -254,34 +256,44 @@ def search_archive_candidates_for_movie(details, imdb_id, franchise_name=""):
             f'AND -subject:trailer AND -subject:news AND -subject:"video games"'
         )
 
-    docs_by_ident = {}
-    for q in queries[:6]:
+    def _run_q(q_str):
         data = safe_get(
             "https://archive.org/advancedsearch.php",
             params={
-                "q": q,
+                "q": q_str,
                 "fl[]": ["identifier", "title", "year", "downloads", "subject"],
                 "sort[]": "downloads desc",
                 "rows": 20,
                 "output": "json",
             },
         )
-        for doc in (data or {}).get("response", {}).get("docs", []):
+        return (data or {}).get("response", {}).get("docs", [])
+
+    docs_by_ident = {}
+    if len(queries) == 1:
+        for doc in _run_q(queries[0]):
             ident = (doc.get("identifier") or "").strip()
             if ident and ident not in docs_by_ident:
                 docs_by_ident[ident] = doc
+    elif queries:
+        with ThreadPoolExecutor(max_workers=2) as qpool:
+            for doc_list in qpool.map(_run_q, queries[:2]):
+                for doc in doc_list:
+                    ident = (doc.get("identifier") or "").strip()
+                    if ident and ident not in docs_by_ident:
+                        docs_by_ident[ident] = doc
 
     return sorted(
         docs_by_ident.values(),
         key=lambda d: float(d.get("downloads") or 0),
         reverse=True,
-    )[:25]
+    )[:14]
 
 
 def mine_franchises():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_MINE_DURATION_SECONDS
-    print("=== [FRANCHISE MINER v4] Ciljano rudarenje nedostajućih dijelova + trilogija/paketa ===", flush=True)
+    print("=== [FRANCHISE MINER v4.1] Ciljano rudarenje nedostajućih dijelova + trilogija/paketa ===", flush=True)
     if not verify_archive_org_available(max_rounds=3, pause_between_rounds=12.0):
         return
 
@@ -384,7 +396,12 @@ def mine_franchises():
             clean_raw_title = SITE_PREFIX_RE.sub("", str(raw_title)).strip()
 
             blob = f"{ident} {clean_raw_title} {doc.get('subject') or ''}"
-            if EPISODE_MARKER_RE.search(blob) or JUNK_NOISE_RE.search(blob) or EXPLICIT_DUB_RE.search(blob):
+            if (
+                EPISODE_MARKER_RE.search(blob)
+                or JUNK_NOISE_RE.search(blob)
+                or EXPLICIT_DUB_RE.search(blob)
+                or DOUBLE_FEATURE_MASHUP_RE.search(blob)
+            ):
                 continue
 
             videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_HD_FILE_SIZE_MB, allow_mkv=True)
@@ -443,13 +460,18 @@ def mine_franchises():
 
             if not best or float(best.get("size_mb") or 0) > max_size_for_movie:
                 continue
-            if JUNK_NOISE_RE.search(best["filename"]):
+            if JUNK_NOISE_RE.search(best["filename"]) or DOUBLE_FEATURE_MASHUP_RE.search(best["filename"]):
                 continue
 
             arch_rt = int(best.get("duration_mins") or 0)
+            if arch_rt <= 0 and tmdb_rt >= 65:
+                ht_info = read_stream_head_and_tail(best["stream_url"])
+                if ht_info.get("confirmed_dead"):
+                    continue
+                arch_rt = int(ht_info.get("container_runtime_min") or 0)
             if tmdb_rt >= 65 and arch_rt > 0:
                 min_ratio = 0.44 if is_part1 else 0.78
-                max_ratio = 1.45
+                max_ratio = 1.38
                 if not (int(tmdb_rt * min_ratio) <= arch_rt <= int(tmdb_rt * max_ratio)):
                     continue
 
@@ -598,7 +620,7 @@ def mine_franchises():
             flush=True,
         )
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=10) as pool:
         futures = [pool.submit(mine_single_sequel, item) for item in enumerate(missing_targets, start=1)]
         for fut in as_completed(futures):
             try:
@@ -608,7 +630,7 @@ def mine_franchises():
 
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [FRANCHISE MINER v4] Završeno rudarenje za {elapsed:.1f} min! "
+        f"=== [FRANCHISE MINER v4.1] Završeno rudarenje za {elapsed:.1f} min! "
         f"Pronađeno {added_count[0]} novih + reaktivirano {reactivated_count[0]} postojećih dijelova franšiza. ===",
         flush=True,
     )
