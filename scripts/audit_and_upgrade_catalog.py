@@ -665,7 +665,10 @@ def audit_and_upgrade_catalog():
             rel_year=rel_year,
             vote_average=vote_avg,
             has_backdrop=bool(details.get("backdrop_path")),
+            tmdb_id=mid,
         )[:3]
+        if any(str(g).lower() == "povijesni" for g in (rows[0].get("genres") or [])) and "Povijesni" not in clean_genres:
+            clean_genres = (["Povijesni"] + clean_genres)[:3]
 
         valid_scored = []
         needs_upgrade = False

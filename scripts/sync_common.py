@@ -224,7 +224,13 @@ CURATED_PROTECTED_GENRES = {
     "18+ soft", "18+ hard", "18+",
     "ex-yu filmovi", "ex-yu klasici", "ex-yu crtići", "ex-yu animirani",
     "disney i pixar klasici", "disney kratki crtići",
-    "božićni",
+    "božićni", "povijesni",
+}
+
+CURATED_POVIJESNI_TMDB_IDS = {
+    270000, 665, 6844, 967, 30973, 615, 24192, 31510, 11051, 8095,
+    1495, 81268, 68355, 2447, 29912, 17277, 181605, 271969, 127770,
+    22750, 118517,
 }
 
 
@@ -2306,6 +2312,7 @@ def determine_primary_genres(
     rel_year=0,
     vote_average=0.0,
     has_backdrop=True,
+    tmdb_id=0,
 ):
     company_blob = " ".join(str(c).lower() for c in companies)
     ex_yu_flag = (
@@ -2388,6 +2395,9 @@ def determine_primary_genres(
     )
     if is_family_christmas and "Božićni" not in mapped_ordered:
         mapped_ordered.insert(0, "Božićni")
+
+    if int(tmdb_id or 0) in CURATED_POVIJESNI_TMDB_IDS and "Povijesni" not in mapped_ordered:
+        mapped_ordered.insert(0, "Povijesni")
 
     yr = int(rel_year or 0)
     if 0 < yr <= 1969:
