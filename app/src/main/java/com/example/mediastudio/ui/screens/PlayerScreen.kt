@@ -1397,38 +1397,166 @@ fun PlayerScreen(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        PlayerFocusableIconButton(
-                            onClick = {
-                                exoPlayer.stop()
-                                onNavigateBack()
-                            },
-                            contentDescription = "Natrag"
-                        ) {
-                            Icon(Icons.Default.ArrowBack, contentDescription = "Natrag", tint = Color.White)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            PlayerFocusableIconButton(
+                                onClick = {
+                                    exoPlayer.stop()
+                                    onNavigateBack()
+                                },
+                                contentDescription = "Natrag",
+                                sizeDp = 38
+                            ) {
+                                Icon(
+                                    Icons.Default.ArrowBack,
+                                    contentDescription = "Natrag",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = movieTitle,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = movieTitle,
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            PlayerChipButton(
+                                label = "↺ Početak",
+                                onClick = {
+                                    val resetKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
+                                    PlaybackProgressStore.clearProgress(context, resetKey)
+                                    exoPlayer.seekTo(0L)
+                                    exoPlayer.play()
+                                    controlsInteractionTick++
+                                }
+                            )
+
+                            PlayerChipButton(
+                                label = "■ Stop",
+                                onClick = {
+                                    exoPlayer.pause()
+                                    exoPlayer.seekTo(0L)
+                                    controlsInteractionTick++
+                                }
+                            )
+
+                            val formatLabel = when (videoResizeMode) {
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "📐 Zoom"
+                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> "📐 16:9"
+                                else -> "📐 Original"
+                            }
+                            PlayerChipButton(
+                                label = formatLabel,
+                                isHighlighted = videoResizeMode != AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                                onClick = {
+                                    videoResizeMode = when (videoResizeMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }
+                                    quickHudMessage = when (videoResizeMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "📐 Format slike: Zoom (puni ekran bez izobličenja)"
+                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "📐 Format slike: 16:9 (puni ekran bez rezanja)"
+                                        else -> "📐 Format slike: Original"
+                                    }
+                                    quickHudTick++
+                                    controlsInteractionTick++
+                                }
+                            )
+
+                            if (nextEpisode != null && onSelectEpisodeIndex != null) {
+                                PlayerChipButton(
+                                    label = "⏭ Sljedeća ep.",
+                                    isHighlighted = true,
+                                    onClick = {
+                                        controlsInteractionTick++
+                                        nextEpisodeAutoLaunched = true
+                                        onSelectEpisodeIndex(currentEpisodeIndex + 1)
+                                    }
+                                )
+                            }
+
+                            if (hasMultipleAudioTracks) {
+                                PlayerChipButton(
+                                    label = "🔊 Audio",
+                                    isHighlighted = true,
+                                    onClick = {
+                                        controlsInteractionTick++
+                                        showAudioDialog = true
+                                    }
+                                )
+                            }
+
+                            if (availableVersions.size > 1) {
+                                PlayerChipButton(
+                                    label = "⚙ Verzije (${availableVersions.size})",
+                                    isHighlighted = true,
+                                    onClick = {
+                                        controlsInteractionTick++
+                                        showQualityDialog = true
+                                    }
+                                )
+                            }
+
+                            PlayerChipButton(
+                                label = when {
+                                    isTranslatingSubtitles -> "CC 🌐..."
+                                    activeSubtitleName != null -> "CC ✓"
+                                    else -> "CC Titlovi"
+                                },
+                                isHighlighted = activeSubtitleName != null,
+                                onClick = {
+                                    controlsInteractionTick++
+                                    showSubtitleDialog = true
+                                    if (subtitleList.isEmpty() && !isLoadingSubtitles) {
+                                        isLoadingSubtitles = true
+                                        coroutineScope.launch {
+                                            val cleanId = extractArchiveItemId(identifier, directVideoUrl)
+                                            val sbItem = resolveSupabaseItemForPlayback(identifier, directVideoUrl)
+                                            val archiveOnly = isConcertTitleOrId(identifier, movieTitle)
+                                            subtitleList = searchAllSubtitles(
+                                                rawIdentifier = identifier,
+                                                archiveItemId = cleanId,
+                                                movieTitle = movieTitle,
+                                                movieYear = resolvedMovieYear,
+                                                directVideoUrl = directVideoUrl,
+                                                mediaTypeHint = resolvedMediaType ?: sbItem?.mediaType,
+                                                tmdbIdHint = sbItem?.tmdbId ?: 0,
+                                                archiveOnly = archiveOnly
+                                            )
+                                            isLoadingSubtitles = false
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (parsedCues.isNotEmpty()) {
+                    if (parsedCues.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.align(Alignment.End),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
                             PlayerChipButton(
                                 label = "-0.5s",
+                                modifier = Modifier.width(64.dp),
                                 onClick = {
                                     subtitleOffsetMs -= 500L
                                     controlsInteractionTick++
@@ -1436,122 +1564,13 @@ fun PlayerScreen(
                             )
                             PlayerChipButton(
                                 label = "+0.5s",
+                                modifier = Modifier.width(64.dp),
                                 onClick = {
                                     subtitleOffsetMs += 500L
                                     controlsInteractionTick++
                                 }
                             )
                         }
-
-                        PlayerChipButton(
-                            label = "↺ Početak",
-                            onClick = {
-                                val resetKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
-                                PlaybackProgressStore.clearProgress(context, resetKey)
-                                exoPlayer.seekTo(0L)
-                                exoPlayer.play()
-                                controlsInteractionTick++
-                            }
-                        )
-
-                        PlayerChipButton(
-                            label = "■ Stop",
-                            onClick = {
-                                exoPlayer.pause()
-                                exoPlayer.seekTo(0L)
-                                controlsInteractionTick++
-                            }
-                        )
-
-                        val formatLabel = when (videoResizeMode) {
-                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "📐 Zoom"
-                            AspectRatioFrameLayout.RESIZE_MODE_FILL -> "📐 16:9"
-                            else -> "📐 Original"
-                        }
-                        PlayerChipButton(
-                            label = formatLabel,
-                            isHighlighted = videoResizeMode != AspectRatioFrameLayout.RESIZE_MODE_FIT,
-                            onClick = {
-                                videoResizeMode = when (videoResizeMode) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                }
-                                quickHudMessage = when (videoResizeMode) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "📐 Format slike: Zoom (puni ekran bez izobličenja)"
-                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> "📐 Format slike: 16:9 (puni ekran bez rezanja)"
-                                    else -> "📐 Format slike: Original"
-                                }
-                                quickHudTick++
-                                controlsInteractionTick++
-                            }
-                        )
-
-                        if (nextEpisode != null && onSelectEpisodeIndex != null) {
-                            PlayerChipButton(
-                                label = "⏭ Sljedeća ep.",
-                                isHighlighted = true,
-                                onClick = {
-                                    controlsInteractionTick++
-                                    nextEpisodeAutoLaunched = true
-                                    onSelectEpisodeIndex(currentEpisodeIndex + 1)
-                                }
-                            )
-                        }
-
-                        if (hasMultipleAudioTracks) {
-                            PlayerChipButton(
-                                label = "🔊 Audio",
-                                isHighlighted = true,
-                                onClick = {
-                                    controlsInteractionTick++
-                                    showAudioDialog = true
-                                }
-                            )
-                        }
-
-                        if (availableVersions.size > 1) {
-                            PlayerChipButton(
-                                label = "⚙ Verzije (${availableVersions.size})",
-                                isHighlighted = true,
-                                onClick = {
-                                    controlsInteractionTick++
-                                    showQualityDialog = true
-                                }
-                            )
-                        }
-
-                        PlayerChipButton(
-                            label = when {
-                                isTranslatingSubtitles -> "CC 🌐..."
-                                activeSubtitleName != null -> "CC ✓"
-                                else -> "CC Titlovi"
-                            },
-                            isHighlighted = activeSubtitleName != null,
-                            onClick = {
-                                controlsInteractionTick++
-                                showSubtitleDialog = true
-                                if (subtitleList.isEmpty() && !isLoadingSubtitles) {
-                                    isLoadingSubtitles = true
-                                    coroutineScope.launch {
-                                        val cleanId = extractArchiveItemId(identifier, directVideoUrl)
-                                        val sbItem = resolveSupabaseItemForPlayback(identifier, directVideoUrl)
-                                        val archiveOnly = isConcertTitleOrId(identifier, movieTitle)
-                                        subtitleList = searchAllSubtitles(
-                                            rawIdentifier = identifier,
-                                            archiveItemId = cleanId,
-                                            movieTitle = movieTitle,
-                                            movieYear = resolvedMovieYear,
-                                            directVideoUrl = directVideoUrl,
-                                            mediaTypeHint = resolvedMediaType ?: sbItem?.mediaType,
-                                            tmdbIdHint = sbItem?.tmdbId ?: 0,
-                                            archiveOnly = archiveOnly
-                                        )
-                                        isLoadingSubtitles = false
-                                    }
-                                }
-                            }
-                        )
                     }
                 }
 
@@ -3242,35 +3261,37 @@ private fun formatAudioTrackLabel(languageCode: String?, rawLabel: String?, trac
 private fun PlayerChipButton(
     label: String,
     isHighlighted: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .background(
                 color = when {
                     isFocused -> Color.Red
                     isHighlighted -> Color(0xFFB71C1C)
                     else -> Color.Black.copy(alpha = 0.7f)
                 },
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(7.dp)
             )
             .border(
-                width = if (isFocused) 3.dp else 1.5.dp,
+                width = if (isFocused) 2.5.dp else 1.2.dp,
                 color = if (isFocused) Color.White else Color.Gray,
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(7.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null) { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 9.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
         )
     }
 }
