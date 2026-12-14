@@ -554,8 +554,20 @@ def audit_and_upgrade_catalog():
         has_untranslated = any(is_text_untranslated_to_croatian(r.get("description_hr") or "") for r in rows)
         return (suspicious, len(rows), 1 if has_untranslated else 0)
 
-    pending_mids = [mid for mid in by_tmdb if mid not in audited_ids]
-    pending_mids.sort(key=priority_key, reverse=True)
+    current_script_name, current_run_id = sc.get_active_script_context()
+    freshly_touched_mids = {
+        mid for mid, rows in by_tmdb.items()
+        if any(
+            current_run_id in str(r.get("_last_updated_by") or "")
+            or any(
+                k in str(r.get("_last_updated_by") or "")
+                for k in ("mine_", "unpack_", "sync_movies", "rescue_disabled", "archive_radar")
+            )
+            for r in rows
+        )
+    }
+    pending_mids = [mid for mid in by_tmdb if mid not in audited_ids or mid in freshly_touched_mids]
+    pending_mids.sort(key=lambda m: (1 if m in freshly_touched_mids else 0, priority_key(m)), reverse=True)
 
     if not pending_mids:
         print("  Svi filmovi u katalogu su već prošli reviziju — resetiranje ciklusa!", flush=True)
