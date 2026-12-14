@@ -162,6 +162,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     sanitize_tmdb_rating,
     supabase_patch_row,
+    supabase_upsert,
     titles_match_flexibly,
 )
 
@@ -1375,16 +1376,91 @@ def inspect_row_for_mismatch(row, check_containers=True, rematch_store=None):
     return False, "OK", ""
 
 
+AUDIT_CHECKPOINT_ARCHIVE_ID = "checkpoint:audit_mismatched_streams_v1"
+
+
+def load_audit_checkpoint():
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return 0
+    try:
+        r = _HTTP_SESSION.get(
+            f"{SUPABASE_URL}/rest/v1/catalog_items",
+            headers=SB_HEADERS,
+            params={
+                "select": "description_hr",
+                "archive_id": f"eq.{AUDIT_CHECKPOINT_ARCHIVE_ID}",
+                "limit": 1,
+            },
+            timeout=(5, 15),
+        )
+        rows = r.json() if r.status_code == 200 else []
+        if rows and rows[0].get("description_hr"):
+            data = json.loads(rows[0]["description_hr"])
+            if isinstance(data, dict):
+                return int(data.get("next_start_id") or 0)
+    except Exception:
+        pass
+    return 0
+
+
+def save_audit_checkpoint(next_start_id, checked_total=0, completed=False):
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        return
+    try:
+        supabase_upsert(
+            "catalog_items",
+            [{
+                "archive_id": AUDIT_CHECKPOINT_ARCHIVE_ID,
+                "tmdb_id": 0,
+                "title": "Audit Mismatched Streams Checkpoint v1",
+                "media_type": "movie",
+                "genres": [],
+                "release_year": 0,
+                "rating": 0.0,
+                "popularity_score": -9999.0,
+                "description_hr": json.dumps({
+                    "next_start_id": int(next_start_id or 0),
+                    "checked_total": int(checked_total or 0),
+                    "completed": bool(completed),
+                }),
+                "poster_url": "",
+                "backdrop_url": "",
+                "stream_url": "",
+                "is_featured": False,
+                "is_valid": False,
+            }],
+            "archive_id",
+        )
+    except Exception:
+        pass
+
+
 def run_audit_mismatched_streams():
     start_ts = time.monotonic()
     apply_changes = "--apply" in sys.argv
     no_container = "--fast" in sys.argv
     limit_rows = _parse_cli_int("--limit", 0)
+    explicit_start_id = any(a == "--start-id" or a.startswith("--start-id=") for a in sys.argv[1:])
+    reset_checkpoint = "--reset-checkpoint" in sys.argv
     start_id = _parse_cli_int("--start-id", 0)
     title_filter = _parse_cli_str("--filter", "").lower()
 
+    use_auto_checkpoint = (not explicit_start_id) and (not title_filter) and (limit_rows <= 0)
+    if reset_checkpoint:
+        save_audit_checkpoint(0, 0, completed=False)
+        start_id = 0
+    elif use_auto_checkpoint:
+        saved_next_id = load_audit_checkpoint()
+        if saved_next_id > 0:
+            start_id = saved_next_id
+
     mode_lbl = "AKTIVNO ČIŠĆENJE + RE-UPARIVANJE U HODU (STREAMING DB PATCH)" if apply_changes else "DRY-RUN (samo izvještaj bez izmjena u bazi)"
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.6] Način: {mode_lbl} ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.7] Način: {mode_lbl} ===", flush=True)
+    if use_auto_checkpoint:
+        if start_id > 0:
+            print(f"  ↻ Nastavljam od spremljenog checkpointa: --start-id {start_id}", flush=True)
+        else:
+            print("  ↻ Checkpoint: krećem od početka (id=0), napredak se automatski sprema svakih 500 filmova.", flush=True)
     print(
         f"  HEAD + TAIL pregled + Anti-Throttle + Zaštita posebnih verzija (Redux/Extended/DC do 460m): "
         f"{'ISKLJUČENO (--fast)' if no_container else 'UKLJUČENO'}",
@@ -1473,6 +1549,8 @@ def run_audit_mismatched_streams():
             if rid > last_checked_id[0]:
                 last_checked_id[0] = rid
             if checked[0] % 500 == 0:
+                if use_auto_checkpoint:
+                    save_audit_checkpoint(last_checked_id[0] + 1, checked[0], completed=False)
                 print(
                     f"  ... Provjereno {checked[0]}/{len(candidates)} filmova (zadnji id={last_checked_id[0]}) | "
                     f"Pronađeno uljeza: {len(findings)} | Spremljeno u bazu: {sum(applied_stats.values())} | "
@@ -1529,8 +1607,12 @@ def run_audit_mismatched_streams():
             flush=True,
         )
 
+    if use_auto_checkpoint:
+        save_audit_checkpoint(0, checked[0], completed=True)
+        print("  ✓ Checkpoint resetiran na 0 (pregledana cijela baza do kraja).", flush=True)
+
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [AUDIT MISMATCHED STREAMS v2.6] Završeno za {elapsed:.1f} min! ===", flush=True)
+    print(f"=== [AUDIT MISMATCHED STREAMS v2.7] Završeno za {elapsed:.1f} min! ===", flush=True)
 
 
 if __name__ == "__main__":
