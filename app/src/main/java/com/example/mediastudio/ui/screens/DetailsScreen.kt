@@ -47,6 +47,7 @@ import coil.size.Scale
 import com.example.mediastudio.data.api.ArchiveMetadataModule
 import com.example.mediastudio.data.api.MovieFullInfo
 import com.example.mediastudio.data.api.PosterFetcher
+import com.example.mediastudio.data.api.StreamPrewarmManager
 import com.example.mediastudio.data.api.SupabaseCatalogItem
 import com.example.mediastudio.data.api.SupabaseRepository
 import com.example.mediastudio.data.api.VideoQualityOption
@@ -399,6 +400,10 @@ fun DetailsScreen(
                 movieInfo = info.copy(description = built.synopsis)
                 detailSheet = built
             }
+        }
+
+        if (resolvedStreamUrl.startsWith("http")) {
+            StreamPrewarmManager.prewarmStreamHeader(context, resolvedStreamUrl)
         }
 
         isLoading = false

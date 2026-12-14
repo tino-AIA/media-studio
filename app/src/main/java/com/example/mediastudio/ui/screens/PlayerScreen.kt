@@ -57,6 +57,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.mediastudio.data.api.ArchiveMetadataModule
+import com.example.mediastudio.data.api.StreamPrewarmManager
 import com.example.mediastudio.data.api.SupabaseCatalogItem
 import com.example.mediastudio.data.api.SupabaseRepository
 import kotlinx.coroutines.Dispatchers
@@ -100,57 +101,8 @@ private val AV1_CODEC_FILE_REGEX = Regex("(?i)(?:^|[\\s._(\\[-])[aA][vV]1(?:$|[\
 
 private fun isAv1StreamOrName(text: String): Boolean = AV1_CODEC_FILE_REGEX.containsMatchIn(text)
 
-@UnstableApi
-private object StreamDiskCacheHolder {
-    @Volatile
-    private var instance: SimpleCache? = null
-
-    fun get(context: Context): SimpleCache {
-        return instance ?: synchronized(this) {
-            instance ?: run {
-                val appCtx = context.applicationContext
-                val cacheDir = File(appCtx.cacheDir, "exo_hd_stream_cache")
-                val evictor = LeastRecentlyUsedCacheEvictor(350L * 1024L * 1024L) // 350 MB disk buffer
-                val dbProvider = StandaloneDatabaseProvider(appCtx)
-                SimpleCache(cacheDir, evictor, dbProvider).also { instance = it }
-            }
-        }
-    }
-}
-
-private suspend fun resolveDirectArchiveCdnUrlAndSize(rawUrl: String): Pair<String, Long> = withContext(Dispatchers.IO) {
-    val httpsUrl = if (rawUrl.startsWith("http://archive.org/")) {
-        "https://" + rawUrl.removePrefix("http://")
-    } else {
-        rawUrl
-    }
-    if (!httpsUrl.contains("archive.org/download/")) return@withContext (httpsUrl to 0L)
-
-    var current = httpsUrl
-    var contentLen = 0L
-    try {
-        repeat(4) {
-            val conn = URL(current).openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = false
-            conn.requestMethod = "HEAD"
-            conn.setRequestProperty("User-Agent", STREAM_USER_AGENT)
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4000
-            val code = conn.responseCode
-            val loc = conn.getHeaderField("Location")
-            val cl = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: 0L
-            if (cl > 0L) contentLen = cl
-            conn.disconnect()
-            if (code in 300..399 && !loc.isNullOrBlank()) {
-                current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
-            } else {
-                return@withContext (current to contentLen)
-            }
-        }
-    } catch (_: Exception) {
-    }
-    current to contentLen
-}
+private suspend fun resolveDirectArchiveCdnUrlAndSize(rawUrl: String): Pair<String, Long> =
+    StreamPrewarmManager.resolveDirectCdnUrlAndSize(rawUrl)
 
 data class SrtCue(
     val startMs: Long,
@@ -327,37 +279,25 @@ fun PlayerScreen(
     val rootFocusRequester = remember { FocusRequester() }
     val centerPauseFocusRequester = remember { FocusRequester() }
 
+    var pendingPreSeekMs by remember { mutableLongStateOf(0L) }
+    var streamOpenedAtMs by remember { mutableLongStateOf(0L) }
+
     val exoPlayer = remember {
+        // Drip-Feeding politika za Firestick RAM (96 MB strop, brzi start 1.4s, bez gusenja 4K dekodera)
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, 256 * 1024))
             .setBufferDurationsMs(
-                60_000,  // minBufferMs: drži punu minutu unaprijed
-                180_000, // maxBufferMs: puni do 3 minute unaprijed u pozadini
-                2_800,   // bufferForPlaybackMs: skupi stabilnih 2.8s prije starta da ne stane odmah na 00:02
-                6_500    // bufferForPlaybackAfterRebufferMs: nakon zastoja napuni 6.5s prije nastavka
+                25_000, // minBufferMs: 25s unaprijed
+                90_000, // maxBufferMs: 90s drip-feed strop
+                1_400,  // bufferForPlaybackMs: trenutni start (<1.5s)
+                4_000   // bufferForPlaybackAfterRebufferMs: stabilan nastavak nakon zastoja
             )
-            .setTargetBufferBytes(140 * 1024 * 1024) // 140 MB RAM buffer za visoki 1080p bitrate
+            .setTargetBufferBytes(96 * 1024 * 1024)
             .setBackBuffer(10_000, true)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(STREAM_USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(25_000)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Accept-Encoding" to "identity",
-                    "Connection" to "keep-alive"
-                )
-            )
-
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(StreamDiskCacheHolder.get(context))
-            .setUpstreamDataSourceFactory(httpDataSourceFactory)
-            .setCacheWriteDataSinkFactory(null)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val cacheDataSourceFactory = StreamPrewarmManager.buildHeaderOnlyCacheDataSourceFactory(context)
 
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -389,13 +329,24 @@ fun PlayerScreen(
     fun startStreamDirect(remoteUrl: String, startPositionMs: Long) {
         coroutineScope.launch {
             try {
+                streamOpenedAtMs = System.currentTimeMillis()
                 val (resolvedCdnUrl, headSizeBytes) = resolveDirectArchiveCdnUrlAndSize(remoteUrl)
                 if (headSizeBytes > 0L && detectedSizeBytes <= 0L) {
                     detectedSizeBytes = headSizeBytes
                 }
-                exoPlayer.setMediaItem(MediaItem.fromUri(resolvedCdnUrl), startPositionMs)
-                exoPlayer.prepare()
-                exoPlayer.playWhenReady = true
+                if (startPositionMs > 1_500L) {
+                    // Cisti pre-seek prije starta: ne skida 0:00 nego odmah salje HTTP Range na spremljenu poziciju
+                    pendingPreSeekMs = startPositionMs
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.setMediaItem(MediaItem.fromUri(resolvedCdnUrl))
+                    exoPlayer.prepare()
+                    exoPlayer.seekTo(startPositionMs)
+                } else {
+                    pendingPreSeekMs = 0L
+                    exoPlayer.setMediaItem(MediaItem.fromUri(resolvedCdnUrl), 0L)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                }
             } catch (_: Exception) {
             }
         }
@@ -530,7 +481,8 @@ fun PlayerScreen(
     LaunchedEffect(isBuffering, isPlaying, activeStreamUrl, streamAttemptToken) {
         if (isBuffering && isPlaying && duration > 0L && activeStreamUrl.isNotBlank() && !exhaustedAllFallbacks) {
             val isLargeFile = detectedSizeBytes > 1_800_000_000L || detectedHeight >= 1000
-            delay(if (isLargeFile) 5_500L else 8_000L)
+            val inFirst45Sec = (System.currentTimeMillis() - streamOpenedAtMs) in 1L..45_000L
+            delay(if (inFirst45Sec || isLargeFile) 4_200L else 7_000L)
             if (isBuffering && isPlaying && !exhaustedAllFallbacks) {
                 stallCountForCurrentStream++
                 val hasLighterOption = availableVersions.any { opt ->
@@ -539,8 +491,8 @@ fun PlayerScreen(
                         !isAv1StreamOrName("${opt.label} ${opt.url}") &&
                         (opt.sizeBytes in 1L..1_650_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
                 }
-                if (hasLighterOption && (stallCountForCurrentStream >= 2 || isLargeFile)) {
-                    switchToFallbackStream("Zastoj 1080p toka")
+                if (hasLighterOption && (stallCountForCurrentStream >= 2 || (inFirst45Sec && isLargeFile))) {
+                    switchToFallbackStream("Zastoj 4K/1080p toka")
                 } else if (stallCountForCurrentStream == 1) {
                     val szNote = if (detectedSizeBytes > 0L) " (${formatFileSizeHuman(detectedSizeBytes)})" else ""
                     quickHudMessage = "⏳ Punjenje spremnika$szNote..."
@@ -1004,6 +956,10 @@ fun PlayerScreen(
                     return
                 }
                 if (playbackState == Player.STATE_READY) {
+                    if (pendingPreSeekMs > 0L) {
+                        pendingPreSeekMs = 0L
+                        exoPlayer.playWhenReady = true
+                    }
                     playbackErrorMessage = ""
                     duration = exoPlayer.duration.coerceAtLeast(0L)
                     val vFmt = exoPlayer.videoFormat
@@ -1877,10 +1833,42 @@ fun PlayerScreen(
 
                             if (rawActiveCues.isNotEmpty() && activeSubtitleName != null) {
                                 item {
+                                    val speedLabel = when (manualFpsLabel) {
+                                        "23.98→25" -> "23.976 → 25 fps"
+                                        "25→23.98" -> "25 → 23.976 fps"
+                                        "" -> "Normalno"
+                                        else -> manualFpsLabel
+                                    }
+                                    DialogFocusableRow(
+                                        label = "⏱ Brzina titla: $speedLabel (klikni za promjenu)",
+                                        isSelected = manualFpsLabel.isNotEmpty(),
+                                        onClick = {
+                                            when (manualFpsLabel) {
+                                                "" -> {
+                                                    manualFpsRatio = 23.976f / 25.0f
+                                                    manualFpsLabel = "23.98→25"
+                                                    quickHudMessage = "🎞️ Brzina titla: 23.976 → 25 fps"
+                                                }
+                                                "23.98→25" -> {
+                                                    manualFpsRatio = 25.0f / 23.976f
+                                                    manualFpsLabel = "25→23.98"
+                                                    quickHudMessage = "🎞️ Brzina titla: 25 → 23.976 fps"
+                                                }
+                                                else -> {
+                                                    manualFpsRatio = 1.0f
+                                                    manualFpsLabel = ""
+                                                    quickHudMessage = "🎞️ Brzina titla: Normalno (1:1)"
+                                                }
+                                            }
+                                            quickHudTick++
+                                        }
+                                    )
+                                }
+                                item {
                                     val fpsBtnSuffix = if (manualFpsLabel.isNotEmpty()) " ($manualFpsLabel)" else ""
                                     DialogFocusableRow(
-                                        label = "⏱ Prilagodi FPS titla$fpsBtnSuffix",
-                                        isSelected = manualFpsLabel.isNotEmpty(),
+                                        label = "⚙ Svi FPS profili titla$fpsBtnSuffix",
+                                        isSelected = false,
                                         onClick = {
                                             showSubtitleDialog = false
                                             showFpsDialog = true

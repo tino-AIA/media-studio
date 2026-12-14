@@ -52,6 +52,7 @@ import coil.request.ImageRequest
 import coil.size.Scale
 import com.example.mediastudio.data.api.ArchiveMetadataModule
 import com.example.mediastudio.data.api.PosterFetcher
+import com.example.mediastudio.data.api.StreamPrewarmManager
 import com.example.mediastudio.data.api.SeriesEpisode
 import com.example.mediastudio.data.api.SeriesSeason
 import com.example.mediastudio.data.api.SupabaseRepository
@@ -443,6 +444,13 @@ fun SeriesScreen(
 
     val activeSeason = seasons.getOrNull(selectedSeasonIndex)
     val visibleEpisodes = activeSeason?.episodes ?: emptyList()
+
+    LaunchedEffect(visibleEpisodes) {
+        val firstUrl = visibleEpisodes.firstOrNull()?.fileUrl.orEmpty()
+        if (firstUrl.startsWith("http")) {
+            StreamPrewarmManager.prewarmStreamHeader(context, firstUrl)
+        }
+    }
 
     Scaffold(
         topBar = {
