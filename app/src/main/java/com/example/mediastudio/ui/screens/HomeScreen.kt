@@ -566,7 +566,7 @@ fun HomeScreen(
                                     ) {
                                         row2Genres.forEachIndexed { idx, genre ->
                                             val chipShortTitle = shortGenreChipTitle(genre.title)
-                                            val chipWeight = if (genre.isAdultCategory) 0.75f else 1f
+                                            val chipWeight = if (genre.isAdultCategory) 0.72f else 1f
                                             val chipFR = if (idx == 0) secondRowFirstGenreChipFR else row2FocusRequesters[idx]
                                             val upTarget = if (idx == 0 && row1FocusRequesters.isNotEmpty()) {
                                                 firstGenreChipFR
