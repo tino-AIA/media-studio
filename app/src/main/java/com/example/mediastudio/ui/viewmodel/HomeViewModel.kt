@@ -585,11 +585,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         GenreOption("Komedija", "$movieBaseQuery AND subject:comedy"),
         GenreOption("Božićni", "$movieBaseQuery AND subject:(christmas OR holiday OR family)"),
         GenreOption("Drama", "$movieBaseQuery AND subject:drama"),
-        // 2. red (6 kategorija + 18+ kad je otključan)
+        // 2. red (7 kategorija + 18+ kad je otključan)
         GenreOption("Krimi", "$movieBaseQuery AND subject:(crime OR gangster)"),
         GenreOption("Romantični", "$movieBaseQuery AND subject:romance"),
         GenreOption("Vestern", "$movieBaseQuery AND subject:western"),
         GenreOption("Ratni", "$movieBaseQuery AND subject:war"),
+        GenreOption("Povijesni", "$movieBaseQuery AND subject:(history OR historical OR biblical)"),
         GenreOption(
             title = "Vremeplov",
             query = "$movieBaseQuery AND year:[1900 TO 1969]",
@@ -2246,6 +2247,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 emptyArray(),
                 "popularity_score DESC, rating DESC"
             )
+            "Povijesni" -> Triple(
+                "media_type = 'movie' AND is_adult = 0 AND is_animated = 0 AND genres_pipe LIKE '%|Povijesni|%'",
+                emptyArray(),
+                "rating DESC, popularity_score DESC"
+            )
             else -> Triple(
                 "media_type = 'movie' AND is_adult = 0 AND is_animated = 0 AND is_allowed_region = 1 AND genres_pipe LIKE ? AND (release_year = 0 OR release_year >= 1970 OR (tmdb_id > 0 AND rating >= 7.8 AND popularity_score >= 2500.0))",
                 arrayOf("%|${genre.title}|%"),
@@ -2356,6 +2362,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             genre.isSeriesCategory -> rankCatalogItemsForDisplay(
                 typedItems.filter { item -> item.genres.any { it.equals(genre.title, ignoreCase = true) } }
             )
+            genre.title == "Povijesni" -> typedItems
+                .filter { item -> item.genres.any { it.equals("Povijesni", ignoreCase = true) } }
+                .sortedWith(
+                    compareByDescending<SupabaseCatalogItem> { it.rating }
+                        .thenByDescending { it.popularityScore }
+                )
             else -> rankCatalogItemsForDisplay(
                 typedItems.filter { item ->
                     val matchesGenre = item.genres.any { it.equals(genre.title, ignoreCase = true) }
