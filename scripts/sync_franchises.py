@@ -256,11 +256,76 @@ CURATED_HOLLYWOOD_FRANCHISES = [
     (9332, "Drhtaji (Tremors)", 181, "Tremors Collection"),
 ]
 
-# Dodatni ručno uključeni TMDB ID-jevi za specifične franšize (npr. Dina 1984 + 2021 + 2024, Men in Black + International)
+# Dodatni ručno uključeni TMDB ID-jevi za spin-offove, samostalne filmove i povezane nastavke po franšizama
 EXTRA_FRANCHISE_TMDB_IDS = {
+    10: [12180, 330459, 348350, 1228246],  # Star Wars: The Clone Wars, Rogue One, Solo, The Mandalorian and Grogu
+    8091: [70981, 126889, 395, 440],  # Alien: Prometheus, Alien: Covenant, Alien vs. Predator, AVPR
+    748: [2080, 76170, 263115, 340102],  # X-Men: X-Men Origins Wolverine, The Wolverine, Logan, The New Mutants
+    9485: [384018],  # Fast & Furious: Hobbs & Shaw
+    313086: [250546, 396422, 521029, 439079, 968051, 480414],  # Conjuring Universe: Annabelle 1-3, The Nun 1-2, La Llorona
+    404609: [541671],  # John Wick: Ballerina
+    304: [402900],  # Ocean's: Ocean's 8
+    656: [602734],  # Saw: Spiral
+    8945: [786892],  # Mad Max: Furiosa
+    1575: [312221, 480530, 677179],  # Rocky: Creed I, II, III
+    1709: [869, 61791, 119450, 281338, 653346],  # Planet of the Apes: 2001 + Rise/Dawn/War/Kingdom
+    151: [193, 199, 200, 201, 13475, 54138, 188927],  # Star Trek: TNG + Kelvin Timeline
+    556: [1930, 102382, 315635, 429617, 634649],  # Spider-Man: Amazing + MCU
+    263: [268, 364, 414, 415, 414906],  # Batman: 1989-1997 + The Batman
+    2980: [43074],  # Ghostbusters (2016)
+    8580: [38575, 1011477],  # Karate Kid (2010) + Karate Kid: Legends
     726871: [841, 438631, 693134],
     87096: [19995, 76600, 83533],
     86055: [607, 608, 41154, 479455],
+}
+
+# Dugometražni animirani kanonski filmovi koji pripadaju glavnim franšizama (npr. Star Wars: Ratovi klonova 2008)
+ALLOWED_ANIMATED_FRANCHISE_TMDB_IDS = {12180}
+
+# Kronološki poredak radnje (od najranijeg do najkasnijeg događanja u priči)
+FRANCHISE_STORY_ORDER_TMDB_IDS = {
+    10: [  # Star Wars (kronološki poredak radnje)
+        1893,     # Epizoda I – Fantomska prijetnja (32 BBY)
+        1894,     # Epizoda II – Klonovi napadaju (22 BBY)
+        12180,    # Ratovi klonova / The Clone Wars (22 BBY)
+        1895,     # Epizoda III – Osveta Sitha (19 BBY)
+        348350,   # Solo: Priča iz Ratova zvijezda (10 BBY)
+        330459,   # Rogue One: Priča iz Ratova zvijezda (0 BBY)
+        11,       # Epizoda IV – Nova nada (0 BBY/ABY)
+        1891,     # Epizoda V – Imperij uzvraća udarac (3 ABY)
+        1892,     # Epizoda VI – Povratak Jedija (4 ABY)
+        1228246,  # The Mandalorian i Grogu (9 ABY)
+        140607,   # Epizoda VII – Sila se budi (34 ABY)
+        181808,   # Epizoda VIII – Posljednji Jedi (34 ABY)
+        181812,   # Epizoda IX – Uspon Skywalkera (35 ABY)
+    ],
+    8091: [  # Alien (kronološki)
+        395, 440, 70981, 126889, 348, 945961, 679, 8077, 8078
+    ],
+    399: [  # Predator (kronološki: Prey 1719 -> Predator -> Predator 2 -> Predators -> The Predator -> Badlands)
+        766507, 106, 169, 34851, 346910, 1242898
+    ],
+    9485: [  # Fast & Furious (Tokyo Drift nakon 6. dijela, Hobbs & Shaw nakon 8. dijela)
+        9799, 584, 13804, 51497, 82992, 9615, 168259, 337339, 384018, 385128, 385687
+    ],
+    313086: [  # Conjuring Universe (kronološki: The Nun -> Annabelle Creation -> Nun II -> Annabelle -> Conjuring 1-4)
+        439079, 396422, 968051, 250546, 138843, 521029, 480414, 259693, 423108, 1038392
+    ],
+    84: [  # Indiana Jones (Temple of Doom 1935 -> Raiders 1936 -> Last Crusade 1938 -> Crystal Skull 1957 -> Dial of Destiny 1969)
+        87, 85, 89, 217, 335977
+    ],
+    535313: [  # MonsterVerse (Kong: Skull Island 1973 -> Godzilla 2014 -> King of the Monsters -> Godzilla vs. Kong -> New Empire)
+        293167, 124905, 373571, 399566, 823464
+    ],
+    748: [  # X-Men (kronološki)
+        49538, 2080, 246655, 320288, 36657, 36658, 36668, 76170, 127585, 340102, 263115
+    ],
+    8945: [  # Mad Max (Furiosa prije Fury Road)
+        9659, 8810, 9355, 786892, 76341
+    ],
+    404609: [  # John Wick (Ballerina između 3 i 4)
+        245891, 324552, 458156, 541671, 603692
+    ],
 }
 
 # Posebna izdanja (npr. Dune 1984 Alternative Edition Redux / The Complete Saga) povezana po archive_id-u
@@ -295,12 +360,15 @@ MAX_SYNC_DURATION_SECONDS = 45 * 60
 NON_FEATURE_TITLE_RE = re.compile(r"(?i)\b(?:stand[\s-]*up|specijali?\s+uživo|live\s+at|concert|tour)\b")
 
 
-def is_live_action_feature(details):
-    """Vraća True isključivo za dugometražne igrane filmove (bez animacije, dokumentaraca, stand-upa i kratkih filmova)."""
+def is_live_action_feature(details, tmdb_id=0):
+    """Vraća True za dugometražne igrane filmove te izričito odobrene kanonske animirane filmove franšize (npr. Ratovi klonova)."""
     if not details:
         return False
+    mid = int(tmdb_id or details.get("id") or 0)
     g_ids = set(details.get("genre_ids") or [])
-    if 16 in g_ids or 99 in g_ids or 10402 in g_ids:
+    if 99 in g_ids or 10402 in g_ids:
+        return False
+    if 16 in g_ids and mid not in ALLOWED_ANIMATED_FRANCHISE_TMDB_IDS:
         return False
     title_blob = f"{details.get('hr_title') or ''} {details.get('orig_title') or ''}"
     if NON_FEATURE_TITLE_RE.search(title_blob):
@@ -462,6 +530,10 @@ def run_franchises_sync():
     supabase_delete_franchise_by_collection_id(304378)
 
     _, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
+    _, _, _, all_cartoon_rows = fetch_existing_catalog_state("cartoon")
+    all_movie_rows = list(all_movie_rows) + [
+        c for c in all_cartoon_rows if int(c.get("tmdb_id") or 0) in ALLOWED_ANIMATED_FRANCHISE_TMDB_IDS
+    ]
 
     catalog_by_tmdb = {}
     catalog_by_archive_id = {}
@@ -560,7 +632,7 @@ def run_franchises_sync():
         for mid in available_mids:
             cat_row = catalog_by_tmdb[mid]
             det = get_tmdb_movie_details(mid)
-            if det and not is_live_action_feature(det):
+            if det and not is_live_action_feature(det, mid):
                 continue
 
             rel_year = (
@@ -634,7 +706,15 @@ def run_franchises_sync():
         if len(live_action_entries) < MIN_LIVE_ACTION_MOVIES_PER_FRANCHISE:
             return ""
 
-        live_action_entries.sort(key=lambda x: (x["release_year"] or 9999, x["tmdb_id"]))
+        story_order_list = FRANCHISE_STORY_ORDER_TMDB_IDS.get(resolved_cid) or []
+        story_order_map = {m_id: idx for idx, m_id in enumerate(story_order_list)}
+        live_action_entries.sort(
+            key=lambda x: (
+                story_order_map.get(int(x["tmdb_id"]), 10000),
+                x["release_year"] or 9999,
+                x["tmdb_id"],
+            )
+        )
 
         col_poster = col_info["poster_url"] or live_action_entries[0]["poster_url"]
         col_backdrop = col_info["backdrop_url"] or live_action_entries[0]["backdrop_url"]
@@ -672,6 +752,7 @@ def run_franchises_sync():
                 "chronological_order": order_i,
             })
 
+        supabase_delete_franchise_movies(franchise_db_id)
         supabase_upsert("franchise_movies", fm_rows, "franchise_id,tmdb_id")
         with state_lock:
             synced_franchises[0] += 1

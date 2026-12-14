@@ -286,6 +286,9 @@ def mine_franchises():
         return
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years, all_movie_rows = fetch_existing_catalog_state("movie")
+    _, seen_cartoon_tmdb_ids, _, all_cartoon_rows = fetch_existing_catalog_state("cartoon")
+    seen_tmdb_ids = set(seen_tmdb_ids) | (set(seen_cartoon_tmdb_ids) & {12180})
+    all_movie_rows = list(all_movie_rows) + [c for c in all_cartoon_rows if int(c.get("tmdb_id") or 0) == 12180]
     disabled_by_tmdb = {}
     for r in all_movie_rows:
         if not r.get("is_valid", True):
@@ -334,7 +337,7 @@ def mine_franchises():
         details = get_tmdb_movie_details(mid)
         if not details or not details.get("poster_path"):
             return
-        if not is_live_action_feature(details):
+        if not is_live_action_feature(details, mid):
             return
         if is_future_release(details.get("release_date") or ""):
             return
