@@ -52,12 +52,25 @@ object StreamPrewarmManager {
         }
     }
 
+    fun invalidateCachedUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        val httpsUrl = if (trimmed.startsWith("http://archive.org/")) {
+            "https://" + trimmed.removePrefix("http://")
+        } else {
+            trimmed
+        }
+        resolvedCdnCache.remove(trimmed)
+        resolvedCdnCache.remove(httpsUrl)
+        prewarmedUrls.remove(trimmed)
+        prewarmedUrls.remove(httpsUrl)
+    }
+
     fun buildHttpDataSourceFactory(): DefaultHttpDataSource.Factory {
         return DefaultHttpDataSource.Factory()
             .setUserAgent(STREAM_UA)
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(22_000)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(35_000)
             .setDefaultRequestProperties(
                 mapOf(
                     "Accept-Encoding" to "identity",

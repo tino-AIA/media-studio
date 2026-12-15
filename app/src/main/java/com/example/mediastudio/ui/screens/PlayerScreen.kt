@@ -2206,6 +2206,42 @@ private fun extractTmdbNumericId(rawIdentifier: String, isSeries: Boolean, tmdbI
     return 0 to isSeries
 }
 
+private fun resolveImdbAndTitleFromTmdbApi(tmdbId: Int, isSeries: Boolean): Triple<String, String, Int> {
+    if (tmdbId <= 0) return Triple("", "", 0)
+    return try {
+        val apiKey = "8265bd1679663a7ea12ac168da84d2e8"
+        val endpoint = if (isSeries) {
+            "https://api.themoviedb.org/3/tv/$tmdbId?api_key=$apiKey&language=en-US&append_to_response=external_ids"
+        } else {
+            "https://api.themoviedb.org/3/movie/$tmdbId?api_key=$apiKey&language=en-US&append_to_response=external_ids"
+        }
+        val conn = URL(endpoint).openConnection() as HttpURLConnection
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+        conn.connectTimeout = 4000
+        conn.readTimeout = 4500
+        if (conn.responseCode != 200) return Triple("", "", 0)
+
+        val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        val rawImdb = root.optString("imdb_id").ifBlank {
+            root.optJSONObject("external_ids")?.optString("imdb_id").orEmpty()
+        }.trim()
+        val validImdb = if (rawImdb.startsWith("tt")) rawImdb else ""
+
+        val enTitle = if (isSeries) {
+            root.optString("original_name").ifBlank { root.optString("name") }
+        } else {
+            root.optString("original_title").ifBlank { root.optString("title") }
+        }.trim()
+
+        val dateStr = if (isSeries) root.optString("first_air_date") else root.optString("release_date")
+        val yr = Regex("(19\\d{2}|20\\d{2})").find(dateStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+        Triple(validImdb, cleanMovieTitleForSubtitleSearch(enTitle), yr)
+    } catch (_: Exception) {
+        Triple("", "", 0)
+    }
+}
+
 private fun resolveImdbAndTitleFromWikidata(tmdbId: Int, isSeries: Boolean): Pair<String, String> {
     if (tmdbId <= 0) return "" to ""
     return try {
@@ -2797,6 +2833,7 @@ private fun buildSubtitleDbKey(identifier: String, directVideoUrl: String): Stri
     if (sbItem != null && sbItem.tmdbId > 0) {
         if (sbItem.mediaType == "series") {
             val seMatch = Regex("(?i)\\bS(\\d{1,2})\\s*[-_.]?\\s*E(\\d{1,3})\\b").find(directVideoUrl)
+                ?: Regex("(?i)\\b(\\d{1,2})x(\\d{1,3})\\b").find(directVideoUrl)
             if (seMatch != null) {
                 val s = seMatch.groupValues[1].toIntOrNull() ?: 1
                 val e = seMatch.groupValues[2].toIntOrNull() ?: 1
@@ -3670,25 +3707,42 @@ private suspend fun searchAllSubtitles(
     }
 
     val (tmdbNumericId, isSeriesForTmdb) = extractTmdbNumericId(rawIdentifier, episodeCtx.isSeries, tmdbIdHint)
-    val (wikidataImdbId, wikidataEnTitle) = resolveImdbAndTitleFromWikidata(tmdbNumericId, isSeriesForTmdb)
+    val (tmdbDirectImdbId, tmdbDirectEnTitle, tmdbDirectYear) = resolveImdbAndTitleFromTmdbApi(tmdbNumericId, isSeriesForTmdb)
+    if (parsedYear == 0 && tmdbDirectYear > 0) {
+        parsedYear = tmdbDirectYear
+    }
+    val (wikidataImdbId, wikidataEnTitle) = if (tmdbDirectImdbId.startsWith("tt") && tmdbDirectEnTitle.isNotBlank()) {
+        tmdbDirectImdbId to tmdbDirectEnTitle
+    } else {
+        resolveImdbAndTitleFromWikidata(tmdbNumericId, isSeriesForTmdb)
+    }
 
     val cleanLocalizedTitle = cleanMovieTitleForSubtitleSearch(
         if (episodeCtx.isSeries) episodeCtx.seriesTitle else movieTitle
     )
-    val translatedEnTitle = translateTitleToEnglish(cleanLocalizedTitle)
-    val englishQueries = listOf(wikidataEnTitle, urlExtractedEnglishTitle, archiveEnglishTitle, translatedEnTitle)
+    val translatedEnTitle = if (tmdbDirectEnTitle.isNotBlank()) "" else translateTitleToEnglish(cleanLocalizedTitle)
+    val englishQueries = listOf(
+        tmdbDirectEnTitle,
+        wikidataEnTitle,
+        urlExtractedEnglishTitle,
+        archiveEnglishTitle,
+        translatedEnTitle
+    )
         .filter { it.length >= 2 }
         .distinctBy { it.lowercase(Locale.ROOT) }
 
-    val (imdbId, resolvedEnTitle) = if (wikidataImdbId.startsWith("tt")) {
-        wikidataImdbId to (wikidataEnTitle.ifBlank { englishQueries.firstOrNull().orEmpty() })
-    } else {
-        resolveImdbIdAndEnglishTitle(
-            englishQueries = englishQueries,
-            localizedQuery = cleanLocalizedTitle,
-            targetYear = parsedYear,
-            isSeries = episodeCtx.isSeries
-        )
+    val (imdbId, resolvedEnTitle) = when {
+        tmdbDirectImdbId.startsWith("tt") ->
+            tmdbDirectImdbId to (tmdbDirectEnTitle.ifBlank { wikidataEnTitle }.ifBlank { englishQueries.firstOrNull().orEmpty() })
+        wikidataImdbId.startsWith("tt") ->
+            wikidataImdbId to (wikidataEnTitle.ifBlank { englishQueries.firstOrNull().orEmpty() })
+        else ->
+            resolveImdbIdAndEnglishTitle(
+                englishQueries = englishQueries,
+                localizedQuery = cleanLocalizedTitle,
+                targetYear = parsedYear,
+                isSeries = episodeCtx.isSeries
+            )
     }
 
     val englishTitleForTextSearch = listOf(
@@ -3744,6 +3798,12 @@ private suspend fun searchAllSubtitles(
                         } else {
                             "$displayTitle ($normLang #$idxCounter).srt"
                         }
+                        if (episodeCtx.isSeries && episodeCtx.season > 0 && episodeCtx.episode > 0) {
+                            val hasAnyEpMarker = Regex("(?i)(?:\\bS\\d{1,2}\\s*[-_.]?\\s*E\\d{1,3}\\b|\\b\\d{1,2}x\\d{1,3}\\b)").containsMatchIn(fileName)
+                            if (hasAnyEpMarker && !fileMatchesEpisode(fileName, episodeCtx.season, episodeCtx.episode)) {
+                                continue
+                            }
+                        }
                         val detectedFps = extractFpsFromText("$fileName $dlUrl")
                         results.add(
                             PlayerSubtitleOption(
@@ -3790,6 +3850,15 @@ private suspend fun searchAllSubtitles(
                                 val resolvedFps = if (apiFps > 0f) apiFps else extractFpsFromText(subFile)
                                 val dlCount = obj.optString("SubDownloadsCnt").toIntOrNull() ?: 0
                                 if (subFile.isNotBlank() && dlLink.isNotBlank()) {
+                                    if (episodeCtx.isSeries && episodeCtx.season > 0 && episodeCtx.episode > 0) {
+                                        val subObjSeason = obj.optString("SeriesSeason").toIntOrNull() ?: 0
+                                        val subObjEp = obj.optString("SeriesEpisode").toIntOrNull() ?: 0
+                                        val metaMatches = (subObjSeason == episodeCtx.season && subObjEp == episodeCtx.episode)
+                                        val hasMarker = Regex("(?i)(?:\\bS\\d{1,2}\\s*[-_.]?\\s*E\\d{1,3}\\b|\\b\\d{1,2}x\\d{1,3}\\b)").containsMatchIn(subFile)
+                                        if ((subObjSeason > 0 && subObjEp > 0 && !metaMatches) || (hasMarker && !fileMatchesEpisode(subFile, episodeCtx.season, episodeCtx.episode))) {
+                                            continue
+                                        }
+                                    }
                                     langHits.add(
                                         PlayerSubtitleOption(
                                             fileName = subFile,

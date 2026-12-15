@@ -957,6 +957,14 @@ fun HomeScreen(
     }
 
     if (showExitDialog) {
+        val exitConfirmFocusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            delay(60L)
+            try {
+                exitConfirmFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
             containerColor = Color(0xFF1A1A1A),
@@ -979,6 +987,7 @@ fun HomeScreen(
                 DialogFocusableButton(
                     text = "Da, izađi",
                     isPrimary = true,
+                    modifier = Modifier.focusRequester(exitConfirmFocusRequester),
                     onClick = { (context as? Activity)?.finish() }
                 )
             },
@@ -1087,13 +1096,14 @@ private fun HeroButton(
 private fun DialogFocusableButton(
     text: String,
     isPrimary: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .background(
                 color = when {
                     isFocused -> Color.Red
