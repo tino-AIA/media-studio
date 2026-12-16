@@ -4153,7 +4153,7 @@ private suspend fun downloadSubtitleText(sub: PlayerSubtitleOption): String = wi
 private fun parseSrtContent(rawSrt: String, fallbackFps: Float = 23.976f): List<SrtCue> {
     if (rawSrt.isBlank()) return emptyList()
     val normalized = rawSrt.replace("\uFEFF", "").replace("\r\n", "\n").replace("\r", "\n")
-    val blocks = normalized.split(Regex("\n\s*\n"))
+    val blocks = normalized.split(Regex("\n\\s*\n"))
     val cues = mutableListOf<SrtCue>()
     val fullTimeRegex = Regex("(\\d{1,2}):(\\d{2}):(\\d{2})[,.](\\d{3})\\s*-->\\s*(\\d{1,2}):(\\d{2}):(\\d{2})[,.](\\d{3})")
     val shortVttRegex = Regex("(\\d{1,2}):(\\d{2})[,.](\\d{3})\\s*-->\\s*(\\d{1,2}):(\\d{2})[,.](\\d{3})")
