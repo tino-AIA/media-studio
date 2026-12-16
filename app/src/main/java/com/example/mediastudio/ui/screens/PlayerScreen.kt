@@ -837,9 +837,33 @@ fun PlayerScreen(
                 return@launch
             }
 
-            val bestSub = pickBestSubtitleOption(foundSubs, detectedVideoFps)
-            val rawSrt = downloadSubtitleText(bestSub)
-            val initialCues = parseSrtContent(rawSrt)
+            val orderedCandidates = foundSubs.sortedWith(
+                compareBy<PlayerSubtitleOption> {
+                    val l = it.language.uppercase()
+                    val fn = it.fileName.lowercase()
+                    when {
+                        l == "HRV" || l == "HR" || Regex("(?i)\\b(hr|hrv|cro|croatian)\\b").containsMatchIn(fn) -> 0
+                        l == "SRP" || l == "BOS" || l == "SR" || l == "BS" || Regex("(?i)\\b(sr|srp|serbian|bos|bosnian)\\b").containsMatchIn(fn) -> 1
+                        l == "ARCHIVE" -> 2
+                        l == "ENG" || l == "EN" -> 3
+                        else -> 4
+                    }
+                }.thenBy {
+                    val fn = it.fileName.lowercase()
+                    if (fn.endsWith(".srt") || fn.endsWith(".vtt")) 0 else 1
+                }.thenByDescending { it.downloads }
+            )
+            var bestSub = pickBestSubtitleOption(foundSubs, detectedVideoFps)
+            var initialCues = emptyList<SrtCue>()
+            for (cand in orderedCandidates.take(5)) {
+                val rawTxt = downloadSubtitleText(cand)
+                val parsed = parseSrtContent(rawTxt, detectedVideoFps.takeIf { it > 15f } ?: cand.fps.takeIf { it > 15f } ?: 23.976f)
+                if (parsed.isNotEmpty()) {
+                    bestSub = cand
+                    initialCues = parsed
+                    break
+                }
+            }
 
             if (initialCues.isEmpty()) {
                 subtitleList = foundSubs
@@ -964,9 +988,16 @@ fun PlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_ENDED && nextEpisode != null && !nextEpisodeDismissed && !nextEpisodeAutoLaunched && onSelectEpisodeIndex != null) {
-                    nextEpisodeAutoLaunched = true
-                    onSelectEpisodeIndex(currentEpisodeIndex + 1)
+                if (playbackState == Player.STATE_ENDED) {
+                    val endKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
+                    PlaybackProgressStore.clearProgress(context, endKey)
+                    if (nextEpisode != null && !nextEpisodeDismissed && !nextEpisodeAutoLaunched && onSelectEpisodeIndex != null) {
+                        nextEpisodeAutoLaunched = true
+                        onSelectEpisodeIndex(currentEpisodeIndex + 1)
+                    } else {
+                        exoPlayer.stop()
+                        onNavigateBack()
+                    }
                     return
                 }
                 if (playbackState == Player.STATE_READY) {
@@ -1303,8 +1334,9 @@ fun PlayerScreen(
             val cancelNextInteraction = remember { MutableInteractionSource() }
             val isCancelNextFocused by cancelNextInteraction.collectIsFocusedAsState()
 
-            LaunchedEffect(nextEpisode.fileUrl) {
+            LaunchedEffect(nextEpisode.fileUrl, showControls) {
                 if (!showControls) {
+                    delay(80L)
                     try { nextNowFocus.requestFocus() } catch (_: Exception) {}
                 }
             }
@@ -1374,6 +1406,12 @@ fun PlayerScreen(
                                 )
                                 .clickable(interactionSource = cancelNextInteraction, indication = null) {
                                     nextEpisodeDismissed = true
+                                    if (exoPlayer.playbackState == Player.STATE_ENDED || (duration > 0L && duration - currentPosition <= 4_000L)) {
+                                        exoPlayer.stop()
+                                        onNavigateBack()
+                                    } else {
+                                        try { rootFocusRequester.requestFocus() } catch (_: Exception) {}
+                                    }
                                 }
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center
@@ -2039,7 +2077,7 @@ fun PlayerScreen(
                                             } else {
                                                 coroutineScope.launch {
                                                     val srtContent = downloadSubtitleText(sub)
-                                                    val parsed = parseSrtContent(srtContent)
+                                                    val parsed = parseSrtContent(srtContent, detectedVideoFps.takeIf { it > 15f } ?: sub.fps.takeIf { it > 15f } ?: 23.976f)
                                                     subtitleOffsetMs = 0L
                                                     manualFpsRatio = 1.0f
                                                     manualFpsLabel = ""
@@ -3105,6 +3143,16 @@ private fun pickBestSubtitleOption(
         }
     }
 
+    fun formatTier(sub: PlayerSubtitleOption): Int {
+        val lowerName = sub.fileName.lowercase(Locale.ROOT)
+        val lowerUrl = sub.downloadUrl.substringBefore("?").lowercase(Locale.ROOT)
+        return when {
+            lowerName.endsWith(".srt") || lowerName.endsWith(".vtt") || lowerUrl.endsWith(".srt") || lowerUrl.endsWith(".vtt") -> 0
+            lowerName.endsWith(".sub") || lowerName.endsWith(".txt") -> 1
+            else -> 2
+        }
+    }
+
     fun fpsMatchScore(sub: PlayerSubtitleOption): Int {
         val normSubFps = normalizeRuntimeFps(sub.fps)
         if (normVideoFps <= 0f) {
@@ -3120,6 +3168,7 @@ private fun pickBestSubtitleOption(
 
     return subs.minWithOrNull(
         compareBy<PlayerSubtitleOption> { languageTier(it) }
+            .thenBy { formatTier(it) }
             .thenByDescending { fpsMatchScore(it) }
             .thenByDescending { it.downloads }
     ) ?: subs.first()
@@ -4029,13 +4078,13 @@ private suspend fun downloadSubtitleText(sub: PlayerSubtitleOption): String = wi
     }
 }
 
-private fun parseSrtContent(rawSrt: String): List<SrtCue> {
+private fun parseSrtContent(rawSrt: String, fallbackFps: Float = 23.976f): List<SrtCue> {
     if (rawSrt.isBlank()) return emptyList()
-    val normalized = rawSrt.replace("\r\n", "\n").replace("\r", "\n")
-    val blocks = normalized.split(Regex("\n\\s*\n"))
+    val normalized = rawSrt.replace("\uFEFF", "").replace("\r\n", "\n").replace("\r", "\n")
+    val blocks = normalized.split(Regex("\n\s*\n"))
     val cues = mutableListOf<SrtCue>()
-    val fullTimeRegex = Regex("(\\d{2}):(\\d{2}):(\\d{2})[,.](\\d{3})\\s*-->\\s*(\\d{2}):(\\d{2}):(\\d{2})[,.](\\d{3})")
-    val shortVttRegex = Regex("(\\d{2}):(\\d{2})[,.](\\d{3})\\s*-->\\s*(\\d{2}):(\\d{2})[,.](\\d{3})")
+    val fullTimeRegex = Regex("(\\d{1,2}):(\\d{2}):(\\d{2})[,.](\\d{3})\\s*-->\\s*(\\d{1,2}):(\\d{2}):(\\d{2})[,.](\\d{3})")
+    val shortVttRegex = Regex("(\\d{1,2}):(\\d{2})[,.](\\d{3})\\s*-->\\s*(\\d{1,2}):(\\d{2})[,.](\\d{3})")
 
     for (block in blocks) {
         val lines = block.trim().lines()
@@ -4084,6 +4133,32 @@ private fun parseSrtContent(rawSrt: String): List<SrtCue> {
 
         if (text.isNotEmpty()) {
             cues.add(SrtCue(startMs, endMs, text))
+        }
+    }
+    if (cues.isEmpty()) {
+        val microDvdRegex = Regex("^\\{(\\d+)\\}\\{(\\d+)\\}(.+)$")
+        var effectiveFps = if (fallbackFps in 15f..60f) fallbackFps else 23.976f
+        for (rawLine in normalized.lines()) {
+            val line = rawLine.trim()
+            val m = microDvdRegex.matchEntire(line) ?: continue
+            val startFrame = m.groupValues[1].toLongOrNull() ?: continue
+            val endFrame = m.groupValues[2].toLongOrNull() ?: continue
+            val bodyRaw = m.groupValues[3].trim()
+            if (startFrame <= 1L && endFrame <= 1L && bodyRaw.toFloatOrNull() != null) {
+                val hdrFps = bodyRaw.toFloat()
+                if (hdrFps in 15f..60f) effectiveFps = hdrFps
+                continue
+            }
+            val startMs = ((startFrame * 1000.0) / effectiveFps).toLong()
+            val endMs = ((endFrame * 1000.0) / effectiveFps).toLong().coerceAtLeast(startMs + 500L)
+            val cleanText = bodyRaw
+                .replace("|", "\n")
+                .replace(Regex("\\{[^}]*\\}"), "")
+                .replace(Regex("<[^>]*>"), "")
+                .trim()
+            if (cleanText.isNotEmpty()) {
+                cues.add(SrtCue(startMs, endMs, cleanText))
+            }
         }
     }
     return cues
