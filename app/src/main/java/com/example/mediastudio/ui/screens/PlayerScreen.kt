@@ -196,16 +196,18 @@ object PlaybackProgressStore {
         episodeNumber: Int,
         fileUrl: String,
         positionMs: Long,
-        durationMs: Long
+        durationMs: Long,
+        allowZeroStart: Boolean = false
     ) {
         val baseKey = normalizeKey("series_last_$seriesIdentifier")
         if (baseKey.isBlank()) return
         try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (durationMs > 120_000L && positionMs >= (durationMs * 0.95).toLong()) {
+            if (!allowZeroStart && durationMs > 120_000L && positionMs >= (durationMs * 0.95).toLong()) {
                 prefs.edit().remove(baseKey).apply()
-            } else if (positionMs >= MIN_SAVE_MS) {
-                val payload = "$seasonNumber|$episodeNumber|$positionMs|$fileUrl"
+            } else if (allowZeroStart || positionMs >= MIN_SAVE_MS) {
+                val safePos = positionMs.coerceAtLeast(0L)
+                val payload = "$seasonNumber|$episodeNumber|$safePos|$fileUrl"
                 prefs.edit().putString(baseKey, payload).apply()
             }
         } catch (_: Exception) {
@@ -224,7 +226,7 @@ object PlaybackProgressStore {
             val e = parts[1].toIntOrNull() ?: return null
             val pos = parts[2].toLongOrNull() ?: return null
             val url = parts[3]
-            if (pos < MIN_SAVE_MS) null else SeriesResumeState(s, e, pos, url)
+            if (pos < 0L) null else SeriesResumeState(s, e, pos, url)
         } catch (_: Exception) {
             null
         }
@@ -322,6 +324,13 @@ fun PlayerScreen(
     } else {
         null
     }
+    val latestMovieTitle by rememberUpdatedState(movieTitle)
+    val latestDirectVideoUrl by rememberUpdatedState(directVideoUrl)
+    val latestActiveStreamUrl by rememberUpdatedState(activeStreamUrl)
+    val latestResolvedMediaType by rememberUpdatedState(resolvedMediaType)
+    val latestCurrentEpisodeIndex by rememberUpdatedState(currentEpisodeIndex)
+    val latestSeriesEpisodes by rememberUpdatedState(seriesEpisodes)
+    val latestNextEpisode by rememberUpdatedState(nextEpisode)
     var nextEpisodeDismissed by remember(identifier, directVideoUrl, currentEpisodeIndex) { mutableStateOf(false) }
     var nextEpisodeAutoLaunched by remember(identifier, directVideoUrl, currentEpisodeIndex) { mutableStateOf(false) }
     var nextEpisodeCountdownSec by remember(identifier, directVideoUrl, currentEpisodeIndex) { mutableIntStateOf(12) }
@@ -1037,11 +1046,25 @@ fun PlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_ENDED) {
-                    val endKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
+                    val curEndUrl = latestActiveStreamUrl.ifBlank { latestDirectVideoUrl }
+                    val endKey = buildSubtitleDbKey(identifier, curEndUrl).ifBlank { identifier }
                     PlaybackProgressStore.clearProgress(context, endKey)
-                    if (nextEpisode != null && !nextEpisodeDismissed && !nextEpisodeAutoLaunched && onSelectEpisodeIndex != null) {
+                    val nxtEnd = latestNextEpisode
+                    if (nxtEnd != null) {
+                        PlaybackProgressStore.saveSeriesEpisodeProgress(
+                            context = context,
+                            seriesIdentifier = identifier,
+                            seasonNumber = nxtEnd.seasonNumber,
+                            episodeNumber = nxtEnd.episodeNumber,
+                            fileUrl = nxtEnd.fileUrl,
+                            positionMs = 0L,
+                            durationMs = 0L,
+                            allowZeroStart = true
+                        )
+                    }
+                    if (nxtEnd != null && !nextEpisodeDismissed && !nextEpisodeAutoLaunched && onSelectEpisodeIndex != null) {
                         nextEpisodeAutoLaunched = true
-                        onSelectEpisodeIndex(currentEpisodeIndex + 1)
+                        onSelectEpisodeIndex(latestCurrentEpisodeIndex + 1)
                     } else {
                         exoPlayer.stop()
                         onNavigateBack()
@@ -1167,19 +1190,38 @@ fun PlayerScreen(
             try {
                 val finalPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val finalDur = exoPlayer.duration.coerceAtLeast(0L)
-                val disposeKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
+                val curUrl = latestActiveStreamUrl.ifBlank { latestDirectVideoUrl }
+                val disposeKey = buildSubtitleDbKey(identifier, curUrl).ifBlank { identifier }
                 PlaybackProgressStore.saveProgress(context, disposeKey, finalPos, finalDur)
-                val epCtxDispose = parseEpisodeContext(identifier, movieTitle, activeStreamUrl.ifBlank { directVideoUrl }, resolvedMediaType)
-                if (epCtxDispose.isSeries && epCtxDispose.season > 0 && epCtxDispose.episode > 0) {
-                    PlaybackProgressStore.saveSeriesEpisodeProgress(
-                        context = context,
-                        seriesIdentifier = identifier,
-                        seasonNumber = epCtxDispose.season,
-                        episodeNumber = epCtxDispose.episode,
-                        fileUrl = activeStreamUrl.ifBlank { directVideoUrl },
-                        positionMs = finalPos,
-                        durationMs = finalDur
-                    )
+                val curEpObj = latestSeriesEpisodes.getOrNull(latestCurrentEpisodeIndex)
+                val epCtxDispose = parseEpisodeContext(identifier, latestMovieTitle, curUrl, latestResolvedMediaType)
+                val finalSeason = curEpObj?.seasonNumber ?: epCtxDispose.season
+                val finalEpisode = curEpObj?.episodeNumber ?: epCtxDispose.episode
+                if ((curEpObj != null || epCtxDispose.isSeries) && finalSeason > 0 && finalEpisode > 0) {
+                    val isNearEnd = finalDur > 120_000L && finalPos >= (finalDur * 0.95).toLong()
+                    val nxtEp = latestNextEpisode
+                    if (isNearEnd && nxtEp != null) {
+                        PlaybackProgressStore.saveSeriesEpisodeProgress(
+                            context = context,
+                            seriesIdentifier = identifier,
+                            seasonNumber = nxtEp.seasonNumber,
+                            episodeNumber = nxtEp.episodeNumber,
+                            fileUrl = nxtEp.fileUrl,
+                            positionMs = 0L,
+                            durationMs = 0L,
+                            allowZeroStart = true
+                        )
+                    } else if (!isNearEnd && finalPos >= 45_000L) {
+                        PlaybackProgressStore.saveSeriesEpisodeProgress(
+                            context = context,
+                            seriesIdentifier = identifier,
+                            seasonNumber = finalSeason,
+                            episodeNumber = finalEpisode,
+                            fileUrl = curUrl,
+                            positionMs = finalPos,
+                            durationMs = finalDur
+                        )
+                    }
                 }
                 exoPlayer.removeListener(listener)
                 exoPlayer.clearVideoSurface()
@@ -1205,14 +1247,18 @@ fun PlayerScreen(
                 saveTick = 0
                 if (exoPlayer.isPlaying && pos >= 45_000L) {
                     PlaybackProgressStore.saveProgress(context, activeProgressKey, pos, exoPlayer.duration)
-                    val epCtxTick = parseEpisodeContext(identifier, movieTitle, activeStreamUrl.ifBlank { directVideoUrl }, resolvedMediaType)
-                    if (epCtxTick.isSeries && epCtxTick.season > 0 && epCtxTick.episode > 0) {
+                    val curUrlTick = activeStreamUrl.ifBlank { directVideoUrl }
+                    val curEpTick = seriesEpisodes.getOrNull(currentEpisodeIndex)
+                    val epCtxTick = parseEpisodeContext(identifier, movieTitle, curUrlTick, resolvedMediaType)
+                    val tickSeason = curEpTick?.seasonNumber ?: epCtxTick.season
+                    val tickEpisode = curEpTick?.episodeNumber ?: epCtxTick.episode
+                    if ((curEpTick != null || epCtxTick.isSeries) && tickSeason > 0 && tickEpisode > 0) {
                         PlaybackProgressStore.saveSeriesEpisodeProgress(
                             context = context,
                             seriesIdentifier = identifier,
-                            seasonNumber = epCtxTick.season,
-                            episodeNumber = epCtxTick.episode,
-                            fileUrl = activeStreamUrl.ifBlank { directVideoUrl },
+                            seasonNumber = tickSeason,
+                            episodeNumber = tickEpisode,
+                            fileUrl = curUrlTick,
                             positionMs = pos,
                             durationMs = exoPlayer.duration
                         )
@@ -1478,6 +1524,19 @@ fun PlayerScreen(
                                 )
                                 .clickable(interactionSource = cancelNextInteraction, indication = null) {
                                     nextEpisodeDismissed = true
+                                    val curCancelUrl = activeStreamUrl.ifBlank { directVideoUrl }
+                                    val cancelKey = buildSubtitleDbKey(identifier, curCancelUrl).ifBlank { identifier }
+                                    PlaybackProgressStore.clearProgress(context, cancelKey)
+                                    PlaybackProgressStore.saveSeriesEpisodeProgress(
+                                        context = context,
+                                        seriesIdentifier = identifier,
+                                        seasonNumber = nextEpisode.seasonNumber,
+                                        episodeNumber = nextEpisode.episodeNumber,
+                                        fileUrl = nextEpisode.fileUrl,
+                                        positionMs = 0L,
+                                        durationMs = 0L,
+                                        allowZeroStart = true
+                                    )
                                     if (exoPlayer.playbackState == Player.STATE_ENDED || (duration > 0L && duration - currentPosition <= 4_000L)) {
                                         exoPlayer.stop()
                                         onNavigateBack()

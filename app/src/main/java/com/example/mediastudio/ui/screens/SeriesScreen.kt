@@ -750,7 +750,11 @@ fun SeriesScreen(
                                 val targetEpisode = targetSeasonEpisodes.getOrNull(targetEpIdx) ?: firstPlayableEp
                                 val heroPlayLabel = if (resumeState != null && targetEpisode != null) {
                                     val seCode = String.format(java.util.Locale.US, "S%02dE%02d", resumeState.seasonNumber, resumeState.episodeNumber)
-                                    "Nastavi $seCode (${PlaybackProgressStore.formatShort(resumeState.positionMs)})"
+                                    if (resumeState.positionMs >= 45_000L) {
+                                        "Nastavi $seCode (${PlaybackProgressStore.formatShort(resumeState.positionMs)})"
+                                    } else {
+                                        "Gledaj $seCode"
+                                    }
                                 } else {
                                     "Gledaj"
                                 }
