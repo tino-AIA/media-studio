@@ -982,8 +982,11 @@ fun DetailsScreen(
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = run {
-                                                    val sbCat = SupabaseRepository.getCatalogItem(movie.identifier)
-                                                    val progressKey = if ((sbCat?.tmdbId ?: 0) > 0) "tmdb-${sbCat!!.tmdbId}" else movie.identifier
+                                                    val targetStream = resolvedStreamUrl.ifBlank {
+                                                        if (isDirectLinkMode) movie.identifier else ""
+                                                    }
+                                                    val progressKey = buildSubtitleDbKey(movie.identifier, targetStream)
+                                                        .ifBlank { movie.identifier }
                                                     val savedMs = PlaybackProgressStore.getSavedPositionMs(context, progressKey)
                                                     if (savedMs >= 45_000L) "Nastavi (${PlaybackProgressStore.formatShort(savedMs)})" else "Gledaj"
                                                 },
@@ -994,56 +997,80 @@ fun DetailsScreen(
                                         }
                                     }
 
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .focusRequester(favButtonFocusRequester)
-                                            .background(
-                                                color = if (isFavFocused) Color(0xFF3A3F4B) else Color(0x88222630),
-                                                shape = RoundedCornerShape(10.dp)
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .focusRequester(favButtonFocusRequester)
+                                                .background(
+                                                    color = if (isFavFocused) Color(0xFF3A3F4B) else Color(0x88222630),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .border(
+                                                    width = if (isFavFocused) 2.dp else 1.dp,
+                                                    color = if (isFavFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable(interactionSource = favInteractionSource, indication = null) {
+                                                    viewModel.toggleFavorite(movie)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                                contentDescription = "Favoriti",
+                                                tint = if (isFavorite) Color.Red else Color.White,
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            .border(
-                                                width = if (isFavFocused) 2.dp else 1.dp,
-                                                color = if (isFavFocused) Color.White else Color.White.copy(alpha = 0.35f),
-                                                shape = RoundedCornerShape(10.dp)
+                                        }
+                                        if (isFavFocused) {
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Text(
+                                                text = "Omiljeni",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
                                             )
-                                            .clickable(interactionSource = favInteractionSource, indication = null) {
-                                                viewModel.toggleFavorite(movie)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                            contentDescription = "Favoriti",
-                                            tint = if (isFavorite) Color.Red else Color.White,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                        }
                                     }
 
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .focusRequester(infoCardFocusRequester)
-                                            .background(
-                                                color = if (isInfoBtnFocused) Color(0xFF3A3F4B) else Color(0x88222630),
-                                                shape = RoundedCornerShape(10.dp)
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .focusRequester(infoCardFocusRequester)
+                                                .background(
+                                                    color = if (isInfoBtnFocused) Color(0xFF3A3F4B) else Color(0x88222630),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .border(
+                                                    width = if (isInfoBtnFocused) 2.dp else 1.dp,
+                                                    color = if (isInfoBtnFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable(interactionSource = infoBtnInteraction, indication = null) {
+                                                    showFullInfoOverlay = true
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "ⓘ",
+                                                color = Color.White,
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.Bold
                                             )
-                                            .border(
-                                                width = if (isInfoBtnFocused) 2.dp else 1.dp,
-                                                color = if (isInfoBtnFocused) Color.White else Color.White.copy(alpha = 0.35f),
-                                                shape = RoundedCornerShape(10.dp)
+                                        }
+                                        if (isInfoBtnFocused) {
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Text(
+                                                text = "Info",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
                                             )
-                                            .clickable(interactionSource = infoBtnInteraction, indication = null) {
-                                                showFullInfoOverlay = true
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "ⓘ",
-                                            color = Color.White,
-                                            fontSize = 20.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        }
                                     }
                                 }
                             }

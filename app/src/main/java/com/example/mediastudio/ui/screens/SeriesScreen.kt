@@ -737,11 +737,29 @@ fun SeriesScreen(
 
                                 Spacer(modifier = Modifier.height(6.dp))
 
+                                val resumeState = remember(series.identifier, seasons) {
+                                    PlaybackProgressStore.getSeriesEpisodeProgress(context, series.identifier)
+                                }
+                                val targetSeasonIdx = resumeState?.let { st ->
+                                    seasons.indexOfFirst { it.seasonNumber == st.seasonNumber }.takeIf { it >= 0 }
+                                } ?: selectedSeasonIndex
+                                val targetSeasonEpisodes = seasons.getOrNull(targetSeasonIdx)?.episodes ?: visibleEpisodes
+                                val targetEpIdx = resumeState?.let { st ->
+                                    targetSeasonEpisodes.indexOfFirst { it.episodeNumber == st.episodeNumber }.takeIf { it >= 0 }
+                                } ?: 0
+                                val targetEpisode = targetSeasonEpisodes.getOrNull(targetEpIdx) ?: firstPlayableEp
+                                val heroPlayLabel = if (resumeState != null && targetEpisode != null) {
+                                    val seCode = String.format(java.util.Locale.US, "S%02dE%02d", resumeState.seasonNumber, resumeState.episodeNumber)
+                                    "Nastavi $seCode (${PlaybackProgressStore.formatShort(resumeState.positionMs)})"
+                                } else {
+                                    "Gledaj"
+                                }
+
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (firstPlayableEp != null) {
+                                    if (targetEpisode != null) {
                                         Box(
                                             modifier = Modifier
                                                 .height(38.dp)
@@ -755,7 +773,8 @@ fun SeriesScreen(
                                                     shape = RoundedCornerShape(10.dp)
                                                 )
                                                 .clickable(interactionSource = playHeroInteraction, indication = null) {
-                                                    onEpisodeClick(firstPlayableEp, visibleEpisodes, 0)
+                                                    selectedSeasonIndex = targetSeasonIdx
+                                                    onEpisodeClick(targetEpisode, targetSeasonEpisodes, targetEpIdx)
                                                 }
                                                 .padding(horizontal = 20.dp),
                                             contentAlignment = Alignment.Center
@@ -769,7 +788,7 @@ fun SeriesScreen(
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text(
-                                                    text = "Gledaj",
+                                                    text = heroPlayLabel,
                                                     color = Color(0xFF0E1015),
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Bold
@@ -778,56 +797,80 @@ fun SeriesScreen(
                                         }
                                     }
 
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .focusRequester(favButtonFocusRequester)
-                                            .background(
-                                                color = if (isFavFocused) Color(0xFF3A3F4B) else Color(0x88222630),
-                                                shape = RoundedCornerShape(10.dp)
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .focusRequester(favButtonFocusRequester)
+                                                .background(
+                                                    color = if (isFavFocused) Color(0xFF3A3F4B) else Color(0x88222630),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .border(
+                                                    width = if (isFavFocused) 2.dp else 1.dp,
+                                                    color = if (isFavFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable(interactionSource = favInteractionSource, indication = null) {
+                                                    viewModel.toggleFavorite(series)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                                contentDescription = "Favoriti",
+                                                tint = if (isFavorite) Color.Red else Color.White,
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            .border(
-                                                width = if (isFavFocused) 2.dp else 1.dp,
-                                                color = if (isFavFocused) Color.White else Color.White.copy(alpha = 0.35f),
-                                                shape = RoundedCornerShape(10.dp)
+                                        }
+                                        if (isFavFocused) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = "Omiljeni",
+                                                color = Color.White,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
                                             )
-                                            .clickable(interactionSource = favInteractionSource, indication = null) {
-                                                viewModel.toggleFavorite(series)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                            contentDescription = "Favoriti",
-                                            tint = if (isFavorite) Color.Red else Color.White,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                        }
                                     }
 
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .focusRequester(infoCardFocusRequester)
-                                            .background(
-                                                color = if (isInfoBtnFocused) Color(0xFF3A3F4B) else Color(0x88222630),
-                                                shape = RoundedCornerShape(10.dp)
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .focusRequester(infoCardFocusRequester)
+                                                .background(
+                                                    color = if (isInfoBtnFocused) Color(0xFF3A3F4B) else Color(0x88222630),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .border(
+                                                    width = if (isInfoBtnFocused) 2.dp else 1.dp,
+                                                    color = if (isInfoBtnFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable(interactionSource = infoBtnInteraction, indication = null) {
+                                                    showFullInfoOverlay = true
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "ⓘ",
+                                                color = Color.White,
+                                                fontSize = 19.sp,
+                                                fontWeight = FontWeight.Bold
                                             )
-                                            .border(
-                                                width = if (isInfoBtnFocused) 2.dp else 1.dp,
-                                                color = if (isInfoBtnFocused) Color.White else Color.White.copy(alpha = 0.35f),
-                                                shape = RoundedCornerShape(10.dp)
+                                        }
+                                        if (isInfoBtnFocused) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = "Info",
+                                                color = Color.White,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
                                             )
-                                            .clickable(interactionSource = infoBtnInteraction, indication = null) {
-                                                showFullInfoOverlay = true
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "ⓘ",
-                                            color = Color.White,
-                                            fontSize = 19.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        }
                                     }
                                 }
                             }
@@ -935,50 +978,45 @@ private fun EpisodeRowItem(
                 shape = RoundedCornerShape(10.dp)
             )
             .border(
-                width = if (isFocused) 3.dp else 1.dp,
+                width = if (isFocused) 2.5.dp else 1.dp,
                 color = if (isFocused) Color.White else Color.DarkGray,
                 shape = RoundedCornerShape(10.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null) { onClick() }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        Text(
+            text = "${episode.episodeNumber}.",
+            color = Color.Red,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+            modifier = Modifier.width(30.dp)
+        )
+        Text(
+            text = episode.title,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
-        ) {
+        )
+        if (episode.durationText.isNotEmpty()) {
             Text(
-                text = "${episode.episodeNumber}.",
-                color = Color.Red,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                modifier = Modifier.width(34.dp)
+                text = "Trajanje: ${episode.durationText}",
+                color = Color.Gray,
+                fontSize = 12.sp,
+                maxLines = 1
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = episode.title,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (episode.durationText.isNotEmpty()) {
-                    Text(
-                        text = "Trajanje: ${episode.durationText}",
-                        color = Color.Gray,
-                        fontSize = 12.sp
-                    )
-                }
-            }
         }
 
         Icon(
             imageVector = Icons.Default.PlayArrow,
             contentDescription = "Pokreni epizodu",
             tint = Color.White,
-            modifier = Modifier.size(26.dp)
+            modifier = Modifier.size(21.dp)
         )
     }
 }

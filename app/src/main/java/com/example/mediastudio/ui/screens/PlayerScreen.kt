@@ -182,6 +182,54 @@ object PlaybackProgressStore {
         }
     }
 
+    data class SeriesResumeState(
+        val seasonNumber: Int,
+        val episodeNumber: Int,
+        val positionMs: Long,
+        val fileUrl: String
+    )
+
+    fun saveSeriesEpisodeProgress(
+        context: Context,
+        seriesIdentifier: String,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        fileUrl: String,
+        positionMs: Long,
+        durationMs: Long
+    ) {
+        val baseKey = normalizeKey("series_last_$seriesIdentifier")
+        if (baseKey.isBlank()) return
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (durationMs > 120_000L && positionMs >= (durationMs * 0.95).toLong()) {
+                prefs.edit().remove(baseKey).apply()
+            } else if (positionMs >= MIN_SAVE_MS) {
+                val payload = "$seasonNumber|$episodeNumber|$positionMs|$fileUrl"
+                prefs.edit().putString(baseKey, payload).apply()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun getSeriesEpisodeProgress(context: Context, seriesIdentifier: String): SeriesResumeState? {
+        val baseKey = normalizeKey("series_last_$seriesIdentifier")
+        if (baseKey.isBlank()) return null
+        return try {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(baseKey, null) ?: return null
+            val parts = raw.split("|", limit = 4)
+            if (parts.size < 4) return null
+            val s = parts[0].toIntOrNull() ?: return null
+            val e = parts[1].toIntOrNull() ?: return null
+            val pos = parts[2].toLongOrNull() ?: return null
+            val url = parts[3]
+            if (pos < MIN_SAVE_MS) null else SeriesResumeState(s, e, pos, url)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun formatShort(ms: Long): String {
         if (ms <= 0L) return ""
         val totalSec = ms / 1000L
@@ -1121,6 +1169,18 @@ fun PlayerScreen(
                 val finalDur = exoPlayer.duration.coerceAtLeast(0L)
                 val disposeKey = buildSubtitleDbKey(identifier, directVideoUrl).ifBlank { identifier }
                 PlaybackProgressStore.saveProgress(context, disposeKey, finalPos, finalDur)
+                val epCtxDispose = parseEpisodeContext(identifier, movieTitle, activeStreamUrl.ifBlank { directVideoUrl }, resolvedMediaType)
+                if (epCtxDispose.isSeries && epCtxDispose.season > 0 && epCtxDispose.episode > 0) {
+                    PlaybackProgressStore.saveSeriesEpisodeProgress(
+                        context = context,
+                        seriesIdentifier = identifier,
+                        seasonNumber = epCtxDispose.season,
+                        episodeNumber = epCtxDispose.episode,
+                        fileUrl = activeStreamUrl.ifBlank { directVideoUrl },
+                        positionMs = finalPos,
+                        durationMs = finalDur
+                    )
+                }
                 exoPlayer.removeListener(listener)
                 exoPlayer.clearVideoSurface()
                 exoPlayer.stop()
@@ -1145,6 +1205,18 @@ fun PlayerScreen(
                 saveTick = 0
                 if (exoPlayer.isPlaying && pos >= 45_000L) {
                     PlaybackProgressStore.saveProgress(context, activeProgressKey, pos, exoPlayer.duration)
+                    val epCtxTick = parseEpisodeContext(identifier, movieTitle, activeStreamUrl.ifBlank { directVideoUrl }, resolvedMediaType)
+                    if (epCtxTick.isSeries && epCtxTick.season > 0 && epCtxTick.episode > 0) {
+                        PlaybackProgressStore.saveSeriesEpisodeProgress(
+                            context = context,
+                            seriesIdentifier = identifier,
+                            seasonNumber = epCtxTick.season,
+                            episodeNumber = epCtxTick.episode,
+                            fileUrl = activeStreamUrl.ifBlank { directVideoUrl },
+                            positionMs = pos,
+                            durationMs = exoPlayer.duration
+                        )
+                    }
                 }
             }
 
@@ -2865,7 +2937,7 @@ private suspend fun loadAllMovieVersions(
     )
 }
 
-private fun buildSubtitleDbKey(identifier: String, directVideoUrl: String): String {
+internal fun buildSubtitleDbKey(identifier: String, directVideoUrl: String): String {
     val sbItem = SupabaseRepository.getCatalogItem(identifier)
         ?: directVideoUrl.takeIf { it.isNotBlank() }?.let { SupabaseRepository.findCatalogItemByStreamUrl(it) }
     if (sbItem != null && sbItem.tmdbId > 0) {
