@@ -347,21 +347,21 @@ fun PlayerScreen(
     var streamOpenedAtMs by remember { mutableLongStateOf(0L) }
 
     val exoPlayer = remember {
-        // Drip-Feeding politika za Firestick RAM (96 MB strop, brzi start 1.4s, bez gusenja 4K dekodera)
+        // Optimizirana Drip-Feeding politika za Fire TV Stick (48 MB RAM strop, stabilan rebuffer bez zastoja)
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, 256 * 1024))
             .setBufferDurationsMs(
-                25_000, // minBufferMs: 25s unaprijed
-                90_000, // maxBufferMs: 90s drip-feed strop
-                1_400,  // bufferForPlaybackMs: trenutni start (<1.5s)
-                4_000   // bufferForPlaybackAfterRebufferMs: stabilan nastavak nakon zastoja
+                20_000, // minBufferMs: 20s unaprijed
+                60_000, // maxBufferMs: 60s drip-feed strop
+                2_500,  // bufferForPlaybackMs: stabilniji početni spremnik (2.5s)
+                8_000   // bufferForPlaybackAfterRebufferMs: 8s nakon zastoja (sprječava kreni-stani svakih 10s)
             )
-            .setTargetBufferBytes(96 * 1024 * 1024)
+            .setTargetBufferBytes(48 * 1024 * 1024)
             .setBackBuffer(10_000, true)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        val cacheDataSourceFactory = StreamPrewarmManager.buildHeaderOnlyCacheDataSourceFactory(context)
+        val cacheDataSourceFactory = StreamPrewarmManager.buildPlaybackCacheDataSourceFactory(context)
 
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -1240,8 +1240,12 @@ fun PlayerScreen(
         var saveTick = 0
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            currentPosition = pos
-            if (exoPlayer.duration > 0) duration = exoPlayer.duration
+            val dur = exoPlayer.duration
+            if (dur > 0 && duration != dur) duration = dur
+            val nearOutro = nextEpisode != null && dur > 180_000L && (dur - pos) in 1L..45_000L
+            if (showControls || nearOutro || pos == 0L) {
+                currentPosition = pos
+            }
             saveTick++
             if (saveTick >= 50) { // svakih ~10s
                 saveTick = 0

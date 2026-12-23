@@ -96,6 +96,20 @@ object StreamPrewarmManager {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    /**
+     * Read-only CacheDataSource za samu reprodukciju: čita predgrijana zaglavlja (moov/Cues)
+     * iz cachea, ali NE piše cijeli film na sporu eMMC memoriju Fire TV Sticka.
+     */
+    fun buildPlaybackCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
+        val cache = getHeaderCache(context)
+        val upstream = buildHttpDataSourceFactory()
+        return CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheWriteDataSinkFactory(null)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
     suspend fun resolveDirectCdnUrlAndSize(rawUrl: String): Pair<String, Long> = withContext(Dispatchers.IO) {
         val httpsUrl = if (rawUrl.startsWith("http://archive.org/")) {
             "https://" + rawUrl.removePrefix("http://")
