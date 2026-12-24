@@ -283,6 +283,8 @@ fun PlayerScreen(
     var playbackErrorMessage by remember { mutableStateOf("") }
     var stallCountForCurrentStream by remember { mutableIntStateOf(0) }
     var userLockedVersion by remember { mutableStateOf(false) }
+    var showSwitchVersionPrompt by remember { mutableStateOf(false) }
+    var switchPromptDismissedForUrl by remember { mutableStateOf("") }
 
     var quickHudMessage by remember { mutableStateOf("") }
     var quickHudTick by remember { mutableIntStateOf(0) }
@@ -544,25 +546,16 @@ fun PlayerScreen(
 
     LaunchedEffect(isBuffering, isPlaying, activeStreamUrl, streamAttemptToken) {
         if (isBuffering && isPlaying && duration > 0L && activeStreamUrl.isNotBlank() && !exhaustedAllFallbacks) {
-            val isLargeFile = detectedSizeBytes > 1_800_000_000L || detectedHeight >= 1000
-            val inFirst45Sec = (System.currentTimeMillis() - streamOpenedAtMs) in 1L..45_000L
-            delay(if (inFirst45Sec || isLargeFile) 4_200L else 7_000L)
+            delay(7_500L)
             if (isBuffering && isPlaying && !exhaustedAllFallbacks) {
                 stallCountForCurrentStream++
-                if (userLockedVersion) {
-                    val szNote = if (detectedSizeBytes > 0L) " (${formatFileSizeHuman(detectedSizeBytes)})" else ""
-                    quickHudMessage = "⏳ Punjenje 4K/HD spremnika$szNote..."
-                    quickHudTick++
-                    return@LaunchedEffect
-                }
-                val hasLighterOption = availableVersions.any { opt ->
+                val hasOtherVersion = availableVersions.any { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) &&
                         opt.url !in triedAlternativeUrls &&
-                        !isAv1StreamOrName("${opt.label} ${opt.url}") &&
-                        (opt.sizeBytes in 1L..1_650_000_000L || opt.height in 480..720 || opt.url.contains(".ia.mp4", true))
+                        !isAv1StreamOrName("${opt.label} ${opt.url}")
                 }
-                if (hasLighterOption && (stallCountForCurrentStream >= 2 || (inFirst45Sec && isLargeFile))) {
-                    switchToFallbackStream("Zastoj 4K/1080p toka")
+                if (hasOtherVersion && !userLockedVersion && switchPromptDismissedForUrl != activeStreamUrl) {
+                    showSwitchVersionPrompt = true
                 } else if (stallCountForCurrentStream == 1) {
                     val szNote = if (detectedSizeBytes > 0L) " (${formatFileSizeHuman(detectedSizeBytes)})" else ""
                     quickHudMessage = "⏳ Punjenje spremnika$szNote..."
@@ -612,6 +605,10 @@ fun PlayerScreen(
 
     BackHandler {
         when {
+            showSwitchVersionPrompt -> {
+                showSwitchVersionPrompt = false
+                switchPromptDismissedForUrl = activeStreamUrl
+            }
             showQualityDialog -> showQualityDialog = false
             showFpsDialog -> showFpsDialog = false
             showSubtitleDialog -> showSubtitleDialog = false
@@ -649,6 +646,8 @@ fun PlayerScreen(
         midStreamRetryCount = 0
         stallCountForCurrentStream = 0
         userLockedVersion = false
+        showSwitchVersionPrompt = false
+        switchPromptDismissedForUrl = ""
         playbackErrorMessage = ""
         isBuffering = true
 
@@ -1040,8 +1039,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, controlsInteractionTick, isPlaying, showQualityDialog, showSubtitleDialog, showAudioDialog, showFpsDialog) {
-        if (showControls && isPlaying && !showQualityDialog && !showSubtitleDialog && !showAudioDialog && !showFpsDialog) {
+    LaunchedEffect(showControls, controlsInteractionTick, isPlaying, showSwitchVersionPrompt, showQualityDialog, showSubtitleDialog, showAudioDialog, showFpsDialog) {
+        if (showControls && isPlaying && !showSwitchVersionPrompt && !showQualityDialog && !showSubtitleDialog && !showAudioDialog && !showFpsDialog) {
             delay(5000L)
             showControls = false
             try {
@@ -1314,7 +1313,7 @@ fun PlayerScreen(
                 val native = keyEvent.nativeKeyEvent
                 val keyCode = native.keyCode
 
-                if (showQualityDialog || showSubtitleDialog || showAudioDialog || showFpsDialog) {
+                if (showSwitchVersionPrompt || showQualityDialog || showSubtitleDialog || showAudioDialog || showFpsDialog) {
                     return@onPreviewKeyEvent false
                 }
 
@@ -1934,6 +1933,44 @@ fun PlayerScreen(
                 confirmButton = {
                     TextButton(onClick = { showAudioDialog = false }) {
                         Text("Zatvori", color = Color.Red)
+                    }
+                }
+            )
+        }
+
+        if (showSwitchVersionPrompt) {
+            AlertDialog(
+                onDismissRequest = {
+                    showSwitchVersionPrompt = false
+                    switchPromptDismissedForUrl = activeStreamUrl
+                },
+                containerColor = Color(0xFF1A1A1A),
+                title = { Text("Prebaciti na drugu verziju?", color = Color.White, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "Trenutna verzija se sporo učitava ili zapinje. Želiš li prebaciti na drugu dostupnu verziju?",
+                        color = Color.LightGray,
+                        fontSize = 14.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showSwitchVersionPrompt = false
+                            switchToFallbackStream("Zastoj")
+                        }
+                    ) {
+                        Text("Da, prebaci", color = Color.Red, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showSwitchVersionPrompt = false
+                            switchPromptDismissedForUrl = activeStreamUrl
+                        }
+                    ) {
+                        Text("Ne, ostani", color = Color.LightGray)
                     }
                 }
             )
