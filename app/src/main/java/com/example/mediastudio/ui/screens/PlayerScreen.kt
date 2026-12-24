@@ -2947,10 +2947,14 @@ private suspend fun loadAllMovieVersions(
                     0
                 }
                 val minFeatureSecs = if (!episodeCtx.isSeries && !isShortCartoonItem && refRuntimeSecs >= 3600) {
-                    (refRuntimeSecs * 0.60).toInt().coerceAtLeast(2700)
+                    (refRuntimeSecs * 0.90).toInt().coerceAtLeast(2700)
                 } else {
                     0
                 }
+                val specialCutRegex = Regex(
+                    "(?i)\\b(director'?s?\\s*cut|extended|redux|uncut|unrated|special\\s*edition|" +
+                        "final\\s*cut|spicediver|workprint|assembly\\s*cut|open\\s*matte|tv\\s*cut|ultimate\\s*cut)\\b"
+                )
 
                 for (i in 0 until files.length()) {
                     val f = files.optJSONObject(i) ?: continue
@@ -2969,8 +2973,13 @@ private suspend fun loadAllMovieVersions(
                     val isCurrentFile = urlsMatchArchiveFile(streamUrl, currentUrl)
 
                     val lenSecs = f.optString("length").toDoubleOrNull()?.toInt() ?: 0
-                    if (!isCurrentFile && minFeatureSecs > 0 && lenSecs in 1 until minFeatureSecs) {
-                        continue
+                    if (!isCurrentFile && !episodeCtx.isSeries && !isShortCartoonItem && refRuntimeSecs >= 3600 && lenSecs > 0) {
+                        val isSpecialCut = specialCutRegex.containsMatchIn("$name $movieTitle")
+                        val minAllowed = if (isSpecialCut) (refRuntimeSecs * 0.80).toInt() else minFeatureSecs
+                        val maxAllowed = if (isSpecialCut) (refRuntimeSecs * 1.60).toInt() else (refRuntimeSecs * 1.10).toInt()
+                        if (lenSecs < minAllowed || lenSecs > maxAllowed) {
+                            continue
+                        }
                     }
 
                     if (episodeCtx.isSeries) {
