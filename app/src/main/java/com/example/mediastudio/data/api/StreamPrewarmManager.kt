@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 object StreamPrewarmManager {
     private const val STREAM_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    private const val HEADER_PREFETCH_BYTES = 3L * 1024L * 1024L // Prvih 3 MB (moov / Cues keyframe indeks + pocetak)
+    private const val HEADER_PREFETCH_BYTES = 1536L * 1024L // Prvih 1.5 MB (moov / Cues keyframe indeks bez zagušenja Archive.org-a)
     private const val HEADER_CACHE_MAX_BYTES = 45L * 1024L * 1024L // Namjenski 45 MB cache samo za zaglavlja/indekse
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

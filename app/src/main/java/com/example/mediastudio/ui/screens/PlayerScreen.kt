@@ -347,18 +347,18 @@ fun PlayerScreen(
     var streamOpenedAtMs by remember { mutableLongStateOf(0L) }
 
     val exoPlayer = remember {
-        // Optimizirana Drip-Feeding politika za Fire TV Stick (48 MB RAM strop, stabilan rebuffer bez zastoja)
+        // V60 Netflix/Max profil prilagođen za Archive.org + Fire TV Stick (brz start 1.5s, 64 MB RAM strop)
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, 256 * 1024))
             .setBufferDurationsMs(
-                20_000, // minBufferMs: 20s unaprijed
-                60_000, // maxBufferMs: 60s drip-feed strop
-                2_500,  // bufferForPlaybackMs: stabilniji početni spremnik (2.5s)
-                8_000   // bufferForPlaybackAfterRebufferMs: 8s nakon zastoja (sprječava kreni-stani svakih 10s)
+                15_000, // minBufferMs: 15s unaprijed
+                75_000, // maxBufferMs: 75s drip-feed strop
+                1_500,  // bufferForPlaybackMs: brzi start (1.5s)
+                4_500   // bufferForPlaybackAfterRebufferMs: brz ali stabilan nastavak nakon zastoja
             )
-            .setTargetBufferBytes(48 * 1024 * 1024)
+            .setTargetBufferBytes(64 * 1024 * 1024)
             .setBackBuffer(10_000, true)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         val cacheDataSourceFactory = StreamPrewarmManager.buildPlaybackCacheDataSourceFactory(context)
@@ -587,6 +587,29 @@ fun PlayerScreen(
         appliedFpsConversionLabel = convLabel
     }
 
+    LaunchedEffect(rawActiveCues, duration, activeSubtitleName, manualFpsLabel) {
+        if (rawActiveCues.size < 40 || duration < 1_800_000L || activeSubtitleName == null || manualFpsLabel.isNotEmpty()) {
+            return@LaunchedEffect
+        }
+        val lastCueEndMs = rawActiveCues.maxOfOrNull { it.endMs } ?: return@LaunchedEffect
+        if (lastCueEndMs <= 0L) return@LaunchedEffect
+        val ratio = lastCueEndMs.toDouble() / duration.toDouble()
+        val key = "${activeSubtitleName}_${duration / 60_000L}"
+        if (key == lastNotifiedFpsKey) return@LaunchedEffect
+        when {
+            ratio in 1.035..1.052 -> {
+                lastNotifiedFpsKey = key
+                quickHudMessage = "🎞️ Moguć nesklad 25→23.976 fps (CC → Brzina titla)"
+                quickHudTick++
+            }
+            ratio in 0.948..0.965 -> {
+                lastNotifiedFpsKey = key
+                quickHudMessage = "🎞️ Moguć nesklad 23.976→25 fps (CC → Brzina titla)"
+                quickHudTick++
+            }
+        }
+    }
+
     BackHandler {
         when {
             showQualityDialog -> showQualityDialog = false
@@ -713,7 +736,7 @@ fun PlayerScreen(
         }
 
         launch {
-            delay(1200L)
+            delay(4500L)
             val concertMode = isConcertTitleOrId(identifier, movieTitle)
             val resolvedSbItem = resolveSupabaseItemForPlayback(identifier, activeStreamUrl.ifBlank { directVideoUrl })
             val episodeCtx = parseEpisodeContext(identifier, movieTitle, directVideoUrl, resolvedSbItem?.mediaType)
