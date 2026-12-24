@@ -1149,6 +1149,95 @@ def _attempt_direct_tmdb_rematch(row, fn_decoded, stem_no_ia, c_info, old_mid):
     }
 
 
+
+def _find_next_playable_version_on_archive(row, dead_url):
+    """
+    Ako je primarni stream mrtav ili nečitljiv ni nakon 3. kruga, traži sljedeću
+    najkvalitetniju čitljivu verziju istog filma na istom Archive.org itemu
+    (npr. lakši .ia.mp4 derivat ili drugu kopiju među 5-6 dostupnih verzija).
+    """
+    aid = str(row.get("archive_id") or "").strip()
+    base_id = aid.split(",tmdb-")[0].split(",mp4")[0].strip()
+    if not base_id or base_id.startswith("http"):
+        return None
+    title = str(row.get("title") or "").strip()
+    dead_norm = unquote(str(dead_url or "")).lower().split("?")[0]
+    try:
+        r = _HTTP_SESSION.get(f"https://archive.org/metadata/{base_id}", timeout=(6.0, 14.0))
+        if r.status_code != 200:
+            return None
+        meta = r.json() or {}
+        if not meta or meta.get("is_dark") or meta.get("is_restricted"):
+            return None
+        files = meta.get("files") or []
+    except Exception:
+        return None
+
+    candidates = []
+    from urllib.parse import quote
+    for f in files:
+        fname = str(f.get("name") or "")
+        low = fname.lower()
+        if not low.endswith((".mp4", ".m4v", ".mkv", ".avi", ".mov")):
+            continue
+        if any(skip in low for skip in ("trailer", "sample", "teaser", "preview", "promo", "featurette")):
+            continue
+        try:
+            size_mb = int(f.get("size", 0)) / (1024 * 1024)
+        except Exception:
+            size_mb = 0
+        if size_mb < 120:
+            continue
+        encoded_name = "/".join(quote(p) for p in fname.split("/"))
+        cand_url = f"https://archive.org/download/{base_id}/{encoded_name}"
+        if unquote(cand_url).lower().split("?")[0] == dead_norm:
+            continue
+        is_mp4 = low.endswith((".mp4", ".m4v"))
+        is_ia = ".ia.mp4" in low or str(f.get("source") or "").lower() == "derivative"
+        try:
+            h = int(float(f.get("height") or 0))
+            w = int(float(f.get("width") or 0))
+        except Exception:
+            h, w = 0, 0
+        dur_mins = 0
+        try:
+            raw_len = f.get("length")
+            if raw_len:
+                dur_mins = int(round(float(raw_len) / 60.0))
+        except Exception:
+            pass
+        q_score = compute_true_quality_score(fname, size_mb=size_mb, duration_mins=dur_mins, width=w, height=h, is_derivative=is_ia)
+        # Preferiramo čitljiv MP4 / lakšu .ia.mp4 verziju ako je original zapeo ili je mrtav
+        compat_bonus = 25 if is_mp4 else 0
+        ia_bonus = 10 if (is_ia and is_mp4) else 0
+        candidates.append((q_score + compat_bonus + ia_bonus, q_score, cand_url, dur_mins, fname, size_mb))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (x[0], x[1], -x[5]), reverse=True)
+
+    for _, q_score, cand_url, dur_mins, fname, size_mb in candidates[:5]:
+        c_test = _read_head_and_tail_full(cand_url, archive_id=aid)
+        if c_test.get("confirmed_dead") or c_test.get("io_inconclusive"):
+            continue
+        f_sz = int(c_test.get("file_size") or 0)
+        if c_test.get("audio_count", 0) > 0 and c_test.get("video_count", 0) == 0 and (0 < f_sz < 220_000_000):
+            continue
+        eff_rt = int(c_test.get("container_runtime_min") or 0) or dur_mins
+        patch = {"stream_url": cand_url, "is_valid": True}
+        if eff_rt > 0:
+            patch["archive_runtime"] = eff_rt
+        return {
+            "stream_url": cand_url,
+            "filename": fname,
+            "size_mb": round(size_mb, 1),
+            "q_score": q_score,
+            "archive_runtime": eff_rt,
+            "patch": patch,
+        }
+    return None
+
+
 def inspect_row_for_mismatch(row, check_containers=True, rematch_store=None):
     """
     Obavezno provodi HEAD + TAIL inspekciju kontejnera uz zaštitu od Archive.org zagušenja/timeouta
@@ -1199,6 +1288,8 @@ def inspect_row_for_mismatch(row, check_containers=True, rematch_store=None):
 
     if c_info.get("confirmed_dead"):
         return True, "DEAD_OR_UNREACHABLE_STREAM", f"Potvrđeno obrisan/nedostupan na Archive.org: {fn_decoded}"
+    if io_inconclusive:
+        return True, "IO_INCONCLUSIVE", f"Privremeno nečitljiv stream/kontejner (timeout/5xx/429): {fn_decoded}"
 
     # Audio-only datoteka bez video trake
     if c_info["audio_count"] > 0 and c_info["video_count"] == 0 and (0 < f_size < 220_000_000):
@@ -1496,9 +1587,18 @@ def run_audit_mismatched_streams():
     last_checked_id = [start_id]
     reasons_count = {}
 
-    applied_stats = {"rematched": 0, "concerts": 0, "series": 0, "disabled": 0}
+    applied_stats = {"rematched": 0, "replaced_copy": 0, "concerts": 0, "series": 0, "disabled": 0}
+    inconclusive_next_round = []
+    replacement_payloads = {}
 
     def _apply_finding_immediately(row, code):
+        if code == "REPLACE_WITH_NEXT_COPY":
+            patch_rep = replacement_payloads.get(int(row["id"]))
+            if patch_rep:
+                supabase_patch_row("catalog_items", row["id"], patch_rep)
+                with mem_lock:
+                    applied_stats["replaced_copy"] += 1
+                return
         if code == "REMATCH_TO_TMDB":
             patch_m = rematch_payloads.get(int(row["id"]))
             if patch_m:
@@ -1557,6 +1657,9 @@ def run_audit_mismatched_streams():
                     f"Throttle pauza: {_RATE_CTRL.throttle_events}...",
                     flush=True,
                 )
+            if is_bad and code == "IO_INCONCLUSIVE":
+                inconclusive_next_round.append(row)
+                return
             if is_bad:
                 reasons_count[code] = reasons_count.get(code, 0) + 1
                 findings.append((row, code, msg))
@@ -1581,6 +1684,87 @@ def run_audit_mismatched_streams():
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
+    # Krugovi 2 i 3 za privremeno nečitljive streamove (tek nakon 3. kruga: zamjena sljedećom kopijom ili is_valid=false)
+    for retry_round in (2, 3):
+        if not inconclusive_next_round:
+            break
+        retry_batch = list(inconclusive_next_round)
+        inconclusive_next_round.clear()
+        pause_s = 6.0 if retry_round == 2 else 12.0
+        print(
+            f"\n  ↻ [KRUG {retry_round}/3] Ponovna provjera {len(retry_batch)} nečitljivih streamova nakon pauze od {pause_s:.0f}s...",
+            flush=True,
+        )
+        time.sleep(pause_s)
+
+        def retry_worker(row):
+            is_bad, code, msg = inspect_row_for_mismatch(row, check_containers=(not no_container), rematch_store=rematch_payloads)
+            if is_bad and code == "IO_INCONCLUSIVE":
+                if retry_round < 3:
+                    with mem_lock:
+                        inconclusive_next_round.append(row)
+                    return
+                # 3. krug neuspješan -> pokušaj zamjenu sljedećom čitljivom verzijom na Archive.org
+                rep = _find_next_playable_version_on_archive(row, str(row.get("stream_url") or ""))
+                if rep is not None:
+                    with mem_lock:
+                        replacement_payloads[int(row["id"])] = rep["patch"]
+                        reasons_count["REPLACE_WITH_NEXT_COPY"] = reasons_count.get("REPLACE_WITH_NEXT_COPY", 0) + 1
+                        findings.append((row, "REPLACE_WITH_NEXT_COPY", f"Zamijenjeno kopijom {rep['filename']} ({rep['size_mb']} MB, Q={rep['q_score']})"))
+                    print(
+                        f"  ♻ [REPLACE_WITH_NEXT_COPY] id={row['id']} | {row.get('title')} -> {rep['filename']} ({rep['size_mb']} MB)",
+                        flush=True,
+                    )
+                    if apply_changes:
+                        _apply_finding_immediately(row, "REPLACE_WITH_NEXT_COPY")
+                    return
+                with mem_lock:
+                    reasons_count["DEAD_AFTER_3_ROUNDS"] = reasons_count.get("DEAD_AFTER_3_ROUNDS", 0) + 1
+                    findings.append((row, "DEAD_AFTER_3_ROUNDS", "Nečitljiv i nakon 3 kruga provjere (nema zamjenske kopije)"))
+                print(
+                    f"  ✕ [DEAD_AFTER_3_ROUNDS] id={row['id']} | {row.get('title')} [{row.get('archive_id')}] -> postavljeno false",
+                    flush=True,
+                )
+                if apply_changes:
+                    _apply_finding_immediately(row, "DEAD_AFTER_3_ROUNDS")
+                return
+            if is_bad:
+                # Kod DEAD_OR_UNREACHABLE_STREAM također prvo provjeri postoji li druga čitljiva kopija
+                if code == "DEAD_OR_UNREACHABLE_STREAM":
+                    rep = _find_next_playable_version_on_archive(row, str(row.get("stream_url") or ""))
+                    if rep is not None:
+                        with mem_lock:
+                            replacement_payloads[int(row["id"])] = rep["patch"]
+                            reasons_count["REPLACE_WITH_NEXT_COPY"] = reasons_count.get("REPLACE_WITH_NEXT_COPY", 0) + 1
+                            findings.append((row, "REPLACE_WITH_NEXT_COPY", f"Zamijenjeno kopijom {rep['filename']} ({rep['size_mb']} MB, Q={rep['q_score']})"))
+                        print(
+                            f"  ♻ [REPLACE_WITH_NEXT_COPY] id={row['id']} | {row.get('title')} -> {rep['filename']} ({rep['size_mb']} MB)",
+                            flush=True,
+                        )
+                        if apply_changes:
+                            _apply_finding_immediately(row, "REPLACE_WITH_NEXT_COPY")
+                        return
+                with mem_lock:
+                    reasons_count[code] = reasons_count.get(code, 0) + 1
+                    findings.append((row, code, msg))
+                print(
+                    f"  ⚠ [{code}] id={row['id']} | {row.get('title')} [{row.get('archive_id')}] -> {msg}",
+                    flush=True,
+                )
+                if apply_changes:
+                    _apply_finding_immediately(row, code)
+
+        retry_pool = ThreadPoolExecutor(max_workers=8)
+        try:
+            futs = [retry_pool.submit(retry_worker, r) for r in retry_batch]
+            for fut in as_completed(futs):
+                try:
+                    fut.result()
+                except Exception:
+                    pass
+        finally:
+            retry_pool.shutdown(wait=False, cancel_futures=True)
+
     print("\n--- SAŽETAK DETEKTIRANIH NEPODUDARANJA ---", flush=True)
     print(f"  · Zadnji provjereni id: {last_checked_id[0]} (za nastavak koristi: --start-id {last_checked_id[0] + 1})", flush=True)
     print(f"  · Ukupno aktiviranih Archive.org anti-throttle pauza: {_RATE_CTRL.throttle_events}", flush=True)
@@ -1594,6 +1778,7 @@ def run_audit_mismatched_streams():
         flush_audit_log(force=True)
         print(
             f"\n  ✓ Prebačeno {applied_stats['rematched']} dobrih filmova na točan TMDB ID, "
+            f"zamijenjeno {applied_stats['replaced_copy']} nečitljivih streamova sljedećom kopijom po kvaliteti, "
             f"prebačeno {applied_stats['concerts']} koncerata u Koncerte, "
             f"proslijeđeno {applied_stats['series']} serija u tv_queue i "
             f"deaktivirano {applied_stats['disabled']} neispravnih zapisa "
