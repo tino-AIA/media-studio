@@ -2124,7 +2124,7 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, al
             chunk = ordered_candidates[start_i:start_i + 12]
             futures = [pool.submit(process_series, item) for item in chunk]
             try:
-                for fut in as_completed(futures, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(futures, timeout=min(60, max(5.0, deadline_ts - time.monotonic()))):
                     try:
                         msg = fut.result(timeout=1)
                         if msg:
