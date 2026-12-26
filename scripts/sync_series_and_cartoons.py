@@ -1502,7 +1502,7 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             chunk = candidates[start_i:start_i + 12]
             fut_to_tid = {pool.submit(check_and_replenish, r): int(r.get("tmdb_id") or 0) for r in chunk}
             try:
-                for fut in as_completed(fut_to_tid, timeout=min(25, max(2.0, deadline_ts - time.monotonic()))):
+                for fut in as_completed(fut_to_tid, timeout=min(60, max(5.0, deadline_ts - time.monotonic()))):
                     tid_done = fut_to_tid[fut]
                     try:
                         msg = fut.result(timeout=1)
@@ -2029,7 +2029,7 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, al
         ):
             inc_stat("blocked")
             mark_queue_done_for_tv(tv_id)
-            return None
+            return f"  [REJECT-BLOCKED] {orig_name} (tmdb-tv-{tv_id}) -> blokirana produkcija/jezik/talk-show"
 
         first_air = s.get("first_air_date") or ""
         year = int(first_air[:4]) if len(first_air) >= 4 and first_air[:4].isdigit() else 0
@@ -2046,14 +2046,14 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, al
         if not all_found_episodes:
             inc_stat(reason_holder[0])
             mark_queue_done_for_tv(tv_id)
-            return None
+            return f"  [REJECT-{reason_holder[0].upper()}] {hr_name} ({year}) [tmdb-tv-{tv_id}]"
 
         seasons_found_set = {int(ep["season"]) for ep in all_found_episodes}
         _, aired_eps_by_season, _, overview_hr, _ = fetch_tmdb_series_guide(tv_id, seasons_found_set)
         if not aired_eps_by_season or 1 not in aired_eps_by_season:
             inc_stat("no_archive_match")
             mark_queue_done_for_tv(tv_id)
-            return None
+            return f"  [REJECT-NO_TMDB_S01_GUIDE] {hr_name} ({year}) [tmdb-tv-{tv_id}]"
 
         valid_consecutive_eps = filter_consecutive_complete_seasons(all_found_episodes, aired_eps_by_season)
         is_ready_to_publish = len(valid_consecutive_eps) > 0
