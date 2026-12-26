@@ -97,14 +97,14 @@ def _create_fresh_http_session():
 
 _HTTP_SESSION = _create_fresh_http_session()
 
-MAX_SYNC_DURATION_SECONDS = 18 * 60
-PHASE1_CARTOONS_MAX_SECONDS = 4 * 60
+MAX_SYNC_DURATION_SECONDS = 45 * 60
+PHASE1_CARTOONS_MAX_SECONDS = 5 * 60
 PHASE2_REFRESH_MAX_SECONDS = 8 * 60
-PHASE3_DISCOVER_MAX_SECONDS = 3 * 60
+PHASE3_DISCOVER_MAX_SECONDS = 5 * 60
 
-MAX_REFRESH_SERIES_PER_RUN = 180
+MAX_REFRESH_SERIES_PER_RUN = 45
 SERIES_REFRESH_CHECKPOINT_ID = "checkpoint:series_refresh_v1"
-MAX_NEW_SERIES_CANDIDATES_PER_RUN = 60
+MAX_NEW_SERIES_CANDIDATES_PER_RUN = 100
 
 SERIES_IN_CARTOON_CLOTHING_RE = re.compile(
     r"(?i)\b(?:season|episode|s\d{1,2}e\d{1,2}|s0\d|commercials|earthworm\s+jim|"
@@ -2291,10 +2291,12 @@ def run_series_and_cartoons_sync():
     audit_and_restore_short_cartoons(all_movie_rows, p1_deadline)
     sync_short_cartoons(existing_archive_ids, p1_deadline)
 
-    p2_deadline = min(deadline_ts, time.monotonic() + PHASE2_REFRESH_MAX_SECONDS)
-    refresh_incomplete_series(existing_series_rows, p2_deadline)
-
+    # Prioritetno obradi nove serije iz series_seed: / tv_queue: (radar sniffer) prije osvježavanja starih serija
     sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=existing_series_rows, all_movie_rows=all_movie_rows)
+
+    p2_deadline = min(deadline_ts, time.monotonic() + PHASE2_REFRESH_MAX_SECONDS)
+    if time.monotonic() < deadline_ts - 60:
+        refresh_incomplete_series(existing_series_rows, p2_deadline)
     elapsed_mins = (time.monotonic() - start_ts) / 60.0
     print(f"=== [SERIJE I CRTIĆI] Završeno za {elapsed_mins:.1f} min! Ukupno serija u katalogu: {len(seen_tmdb_series)} ===", flush=True)
 
