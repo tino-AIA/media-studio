@@ -1340,17 +1340,6 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             e = int(ep.get("episode") or 0)
             ep_url = str(ep.get("url") or "")
             if s > 0 and e > 0 and ep_url:
-                ok_ep2, _ = validate_media_container_and_authenticity(
-                    ep_url,
-                    media_type="series",
-                    identifier=str(row.get("archive_id") or ""),
-                    filename=ep_url,
-                    orig_lang=tv_orig_lang,
-                    tmdb_details={"tmdb_id": tmdb_id, "genre_ids": [g.get("id") for g in ((tv_basic or {}).get("genres") or []) if g.get("id")]},
-                )
-                if not ok_ep2:
-                    has_dub = True
-                    continue
                 existing_map[(s, e)] = ep
                 season_counts[s] = season_counts.get(s, 0) + 1
                 if ep_url.lower().split("?")[0].endswith(".mkv") and not ep.get("fallback_url"):
@@ -1961,8 +1950,24 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, al
             if tid and tid not in seen_tmdb_series and tid not in known_db_tmdb_ids and tid not in candidate_shows:
                 candidate_shows[tid] = s
 
+    filtered_candidate_items = []
+    for tid, s_obj in candidate_shows.items():
+        oname = s_obj.get("original_name") or s_obj.get("name") or ""
+        hname = s_obj.get("name") or oname
+        oview = (s_obj.get("overview") or "").strip()
+        if (
+            contains_hentai_or_adult(oname, hname, oview)
+            or contains_blocked_regional_or_arabic(oname, hname, oview, orig_lang=s_obj.get("original_language", ""))
+            or PRO_WRESTLING_AND_PPV_RE.search(f"{oname} {hname} {oview}")
+            or not is_allowed_tv_series_production(s_obj)
+        ):
+            for q_id in queue_row_ids_by_tmdb.get(tid, []):
+                supabase_patch_row("catalog_items", q_id, {"archive_id": f"tv_queue_done:{q_id}"})
+            continue
+        filtered_candidate_items.append((tid, s_obj))
+
     ordered_candidates = sorted(
-        candidate_shows.items(),
+        filtered_candidate_items,
         key=lambda item: (
             0 if item[0] in queue_row_ids_by_tmdb else (1 if item[0] in seed_archive_ids_by_tmdb else (2 if item[0] in priority_ids else 3)),
             -float(item[1].get("popularity") or 0.0)
