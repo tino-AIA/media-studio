@@ -1136,9 +1136,20 @@ def supabase_upsert(table, rows, conflict_col):
 
             # Obvezno HEAD+TAIL čitanje kontejnera za svaki novi aktivni zapis sa stream_url-om
             if not is_system_row and r_copy.get("is_valid", True) and s_url_val.startswith("http"):
+                # 1. Obvezan poster za sve filmove/serije s TMDB ID-em (bez praznih kartica u aplikaciji)
+                if r_copy.get("media_type") in ("movie", "series") and int(r_copy.get("tmdb_id") or 0) > 0:
+                    if not str(r_copy.get("poster_url") or "").strip().startswith("http"):
+                        continue
+
                 c_ht = read_stream_head_and_tail(s_url_val)
                 if c_ht.get("confirmed_dead"):
                     continue
+
+                # 2. Za multi-file pakete (,tmdb- ili ,f) ne puštamo nečitljive / zaključane streamove (io_inconclusive)
+                is_multi_pkg_entry = (",tmdb-" in aid_val.lower()) or (",f" in aid_val.lower())
+                if is_multi_pkg_entry and c_ht.get("io_inconclusive"):
+                    continue
+
                 f_sz_ht = int(c_ht.get("file_size") or 0)
                 if c_ht.get("audio_count", 0) > 0 and c_ht.get("video_count", 0) == 0 and (0 < f_sz_ht < 220_000_000):
                     continue
