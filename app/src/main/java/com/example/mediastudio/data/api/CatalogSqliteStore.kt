@@ -182,9 +182,16 @@ class CatalogSqliteStore(context: Context) :
     fun getByArchiveId(archiveId: String): SupabaseCatalogItem? {
         val cleanId = archiveId.substringBefore(",tmdb-").trim()
         return try {
+            val exact = readableDatabase.rawQuery(
+                "SELECT * FROM catalog WHERE archive_id = ? LIMIT 1",
+                arrayOf(archiveId)
+            ).use { c ->
+                if (c.moveToFirst()) cursorToItem(c) else null
+            }
+            if (exact != null) return exact
             readableDatabase.rawQuery(
-                "SELECT * FROM catalog WHERE archive_id = ? OR base_id = ? LIMIT 1",
-                arrayOf(archiveId, cleanId)
+                "SELECT * FROM catalog WHERE base_id = ? LIMIT 1",
+                arrayOf(cleanId)
             ).use { c ->
                 if (c.moveToFirst()) cursorToItem(c) else null
             }

@@ -192,27 +192,30 @@ object ArchiveMetadataModule {
 
     suspend fun fetchMovieFullInfo(identifier: String): MovieFullInfo = withContext(Dispatchers.IO) {
         SupabaseRepository.getCatalogItem(identifier)?.let { sbItem ->
-            if (sbItem.streamUrl.isNotBlank()) {
-                val rawDesc = sbItem.descriptionHr.ifBlank { "Opis za ovaj naslov trenutno nije dostupan." }
-                val finalDesc = if (looksLikeEnglish(rawDesc)) {
-                    translateToCroatianSentenceBySentence(rawDesc)
-                } else {
-                    rawDesc
-                }
-                return@withContext MovieFullInfo(
-                    qualities = listOf(
-                        VideoQualityOption(
-                            label = "HD / Standard",
-                            url = sbItem.streamUrl,
-                            height = 720,
-                            sizeBytes = 0L
-                        )
-                    ),
-                    description = finalDesc,
-                    year = if (sbItem.releaseYear > 0) sbItem.releaseYear.toString() else "",
-                    director = ""
-                )
+            val rawDesc = sbItem.descriptionHr.ifBlank { "Opis za ovaj naslov trenutno nije dostupan." }
+            val finalDesc = if (looksLikeEnglish(rawDesc)) {
+                translateToCroatianSentenceBySentence(rawDesc)
+            } else {
+                rawDesc
             }
+            val dbQualities = if (sbItem.streamUrl.isNotBlank()) {
+                listOf(
+                    VideoQualityOption(
+                        label = "HD / Standard",
+                        url = sbItem.streamUrl,
+                        height = 720,
+                        sizeBytes = 0L
+                    )
+                )
+            } else {
+                emptyList()
+            }
+            return@withContext MovieFullInfo(
+                qualities = dbQualities,
+                description = finalDesc,
+                year = if (sbItem.releaseYear > 0) sbItem.releaseYear.toString() else "",
+                director = ""
+            )
         }
 
         try {

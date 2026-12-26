@@ -487,13 +487,18 @@ fun PlayerScreen(
                 return@launch
             }
 
+            val existingSbItem = resolveSupabaseItemForPlayback(identifier, activeStreamUrl.ifBlank { directVideoUrl })
             val candidate = compatibleMp4Candidates.firstOrNull()?.url
                 ?: compatibleCandidates.firstOrNull()?.url
                 ?: lighterCandidates.firstOrNull()?.url
                 ?: pool.firstOrNull { opt ->
                     !urlsMatchArchiveFile(opt.url, activeStreamUrl) && opt.url !in triedAlternativeUrls
                 }?.url
-                ?: findCompatibleMp4Fallback(activeStreamUrl, movieTitle, triedAlternativeUrls + activeStreamUrl)
+                ?: if (existingSbItem == null || existingSbItem.tmdbId <= 0) {
+                    findCompatibleMp4Fallback(activeStreamUrl, movieTitle, triedAlternativeUrls + activeStreamUrl)
+                } else {
+                    null
+                }
 
             if (!candidate.isNullOrBlank() && !urlsMatchArchiveFile(candidate, activeStreamUrl) && candidate !in triedAlternativeUrls) {
                 val chosenOpt = pool.find { urlsMatchArchiveFile(it.url, candidate) }
@@ -2850,6 +2855,12 @@ private suspend fun loadAllMovieVersions(
                         languageRank = rank,
                         smoothnessScore = scoreVersionSmoothness(row.streamUrl, 0, 0L, isMp4Row) + if (isMp4Row) 420L else 460L
                     )
+                )
+            }
+            if (collected.isNotEmpty()) {
+                return@withContext collected.sortedWith(
+                    compareBy<PlayerVersionOption> { it.languageRank }
+                        .thenByDescending { it.smoothnessScore }
                 )
             }
         }
