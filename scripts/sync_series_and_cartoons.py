@@ -70,6 +70,7 @@ from sync_common import (
     normalize_for_exact_title_compare,
     pick_best_mp4_alternative,
     pick_best_video_file,
+    probe_video_container_title,
     sanitize_tmdb_rating,
     supabase_patch_row,
     supabase_upsert,
@@ -527,6 +528,9 @@ def series_core_matches(candidate_core, valid_cores):
     for vc in valid_cores:
         if len(vc) >= 6 and candidate_core.startswith(vc + " "):
             return True
+        # Whole-word match inside extended title (e.g. "Frank Herbert's Dune" contains "dune")
+        if len(vc) >= 4 and re.search(rf"\b{re.escape(vc)}\b", candidate_core):
+            return True
     return False
 
 
@@ -659,7 +663,7 @@ def fetch_tmdb_series_guide(tmdb_id, season_numbers, tv_details=None):
 ONGOING_SEASON_ALLOW_TMDB_IDS = {125988}
 
 
-def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season, tmdb_id=0):
+def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season, tmdb_id=0, first_year=0, in_production=False):
     s1_required = aired_eps_by_season.get(1) or set()
     if not s1_required:
         return []
@@ -672,7 +676,17 @@ def filter_consecutive_complete_seasons(episodes_list, aired_eps_by_season, tmdb
             by_season.setdefault(s, {})[e] = ep
 
     result = []
-    allow_ongoing = int(tmdb_id or 0) in ONGOING_SEASON_ALLOW_TMDB_IDS
+    is_2026_new_series = (int(first_year or 0) >= 2026)
+    allow_ongoing = (int(tmdb_id or 0) in ONGOING_SEASON_ALLOW_TMDB_IDS) or bool(in_production) or is_2026_new_series
+
+    # Za nove serije iz 2026. koje su tek krenule s emitiranjem dopuštamo prikaz i ako S01 ima barem 1 emitiranu epizodu
+    if is_2026_new_series and 1 in by_season and by_season[1]:
+        s1_avail = by_season[1]
+        for e_no in sorted(s1_avail.keys()):
+            if e_no in s1_required:
+                result.append(s1_avail[e_no])
+        if result:
+            return result
     max_s = max(max(by_season.keys(), default=0), max(aired_eps_by_season.keys(), default=0))
     for s_num in range(1, max_s + 1):
         req_eps = aired_eps_by_season.get(s_num) or set()
@@ -926,7 +940,15 @@ def aggregate_series_from_archive(
 
         meta_core = extract_series_core_title(item_title_meta)
         if meta_core and not series_core_matches(meta_core, valid_core_titles):
-            continue
+            container_matched = False
+            if videos:
+                c_title, _ = probe_video_container_title(videos[0].get("stream_url") or "", http_session=_HTTP_SESSION)
+                if c_title:
+                    c_core = extract_series_core_title(c_title)
+                    if series_core_matches(c_core, valid_core_titles):
+                        container_matched = True
+            if not container_matched:
+                continue
 
         meta_explicit_year = extract_year_from_text(item_title_meta) or extract_year_from_text(arch_md.get("year") or "")
         if year_conflicts_with_series_era(meta_explicit_year, first_air_year, last_air_year):
@@ -1268,7 +1290,7 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
     for r in all_candidates:
         tid = int(r.get("tmdb_id") or 0)
         eps = r.get("episodes") or []
-        is_ongoing_priority = tid in ONGOING_SEASON_ALLOW_TMDB_IDS
+        is_ongoing_priority = (tid in ONGOING_SEASON_ALLOW_TMDB_IDS) or (int(r.get("release_year") or 0) >= 2026)
         is_staging = (not r.get("is_valid", True)) and len(eps) > 0
         has_mkv_no_fb = any(
             isinstance(e, dict)
@@ -1408,7 +1430,7 @@ def refresh_incomplete_series(existing_series_rows, deadline_ts):
             merged_map[k]
             for k in sorted(merged_map.keys(), key=lambda item: (item[0], item[1]))
         ]
-        valid_consecutive_eps = filter_consecutive_complete_seasons(all_collected_eps, aired_eps_by_season, tmdb_id=tmdb_id)
+        valid_consecutive_eps = filter_consecutive_complete_seasons(all_collected_eps, aired_eps_by_season, tmdb_id=tmdb_id, first_year=first_year, in_production=bool(tv_basic.get("in_production")))
 
         if not valid_consecutive_eps:
             old_count = len(raw_eps)
@@ -2060,7 +2082,7 @@ def sync_all_series(seen_tmdb_series, deadline_ts, existing_series_rows=None, al
             mark_queue_done_for_tv(tv_id)
             return f"  [REJECT-NO_TMDB_S01_GUIDE] {hr_name} ({year}) [tmdb-tv-{tv_id}]"
 
-        valid_consecutive_eps = filter_consecutive_complete_seasons(all_found_episodes, aired_eps_by_season)
+        valid_consecutive_eps = filter_consecutive_complete_seasons(all_found_episodes, aired_eps_by_season, tmdb_id=tv_id, first_year=year, in_production=(year >= 2026))
         is_ready_to_publish = len(valid_consecutive_eps) > 0
 
         with mem_lock:
@@ -2262,7 +2284,7 @@ def run_series_and_cartoons_sync():
             _, aired_by_s, _, _, _ = fetch_tmdb_series_guide(tid, [1])
             if not aired_by_s or 1 not in aired_by_s:
                 return
-            valid_consec = filter_consecutive_complete_seasons(eps_list, aired_by_s, tmdb_id=tid)
+            valid_consec = filter_consecutive_complete_seasons(eps_list, aired_by_s, tmdb_id=tid, first_year=int(sr.get("release_year") or 0))
             if not valid_consec:
                 # Ne brišemo postojeće epizode! Samo prebacujemo u pripremu (is_valid=False) dok se ne skupi cijela S01
                 supabase_patch_row("catalog_items", sr["id"], {"is_valid": False})
