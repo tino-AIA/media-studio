@@ -740,7 +740,10 @@ fun PlayerScreen(
         }
 
         launch {
-            delay(4500L)
+            while (duration <= 0L) {
+                delay(500L)
+            }
+            delay(1500L)
             val concertMode = isConcertTitleOrId(identifier, movieTitle)
             val resolvedSbItem = resolveSupabaseItemForPlayback(identifier, activeStreamUrl.ifBlank { directVideoUrl })
             val episodeCtx = parseEpisodeContext(identifier, movieTitle, directVideoUrl, resolvedSbItem?.mediaType)
@@ -802,7 +805,10 @@ fun PlayerScreen(
         }
 
         launch {
-            delay(350L)
+            // Čekaj da film stvarno krene s reprodukcijom (duration > 0) kako titlovi ne bi gušili inicijalno učitavanje videa
+            while (duration <= 0L) {
+                delay(400L)
+            }
             val concertMode = isConcertTitleOrId(identifier, movieTitle)
             if (concertMode) {
                 val archiveOnlySubs = searchAllSubtitles(
