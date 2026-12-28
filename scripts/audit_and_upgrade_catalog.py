@@ -198,7 +198,7 @@ def _parse_cli_int(flag, default_val):
 MAX_AUDIT_DURATION_SECONDS = _parse_cli_int("--minutes", 150) * 60
 BATCH_MOVIES_PER_RUN = _parse_cli_int("--limit", 15000)
 MAX_COPIES_PER_MOVIE = 3
-CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_4"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:catalog_audit_v5_5"
 
 
 def load_audit_checkpoint():
@@ -490,7 +490,7 @@ def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
     print(
-        "=== [CATALOG AUDIT & UPGRADE v5.7] HEAD+TAIL kontejner pregled, Top 3 kopije, pametni skip i anti-throttle zaštita ===",
+        "=== [CATALOG AUDIT & UPGRADE v5.8] HEAD+TAIL kontejner pregled, Top 3 kopije, pametni skip i anti-throttle zaštita ===",
         flush=True,
     )
     restore_falsely_blocked_us_eu_movies()
@@ -821,7 +821,7 @@ def audit_and_upgrade_catalog():
                     stats["excess_trimmed"] += 1
             valid_scored = valid_scored[:MAX_COPIES_PER_MOVIE]
 
-        if not valid_scored or (len(valid_scored) == 1 and needs_upgrade):
+        if not valid_scored or len(valid_scored) == 1:
             with mem_lock:
                 snap_ids = set(existing_archive_ids)
             new_ident, best_vid, arch_rt = search_clean_replacement_on_archive(details, rel_year, snap_ids)
@@ -944,7 +944,7 @@ def audit_and_upgrade_catalog():
     flush_audit_log(force=True)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v5.7] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v5.8] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
