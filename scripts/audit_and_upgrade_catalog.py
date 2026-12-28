@@ -411,10 +411,10 @@ def search_clean_replacement_on_archive(details, rel_year, existing_archive_ids)
             ident = (doc.get("identifier") or "").strip()
             if not ident or ident in existing_archive_ids or ident.lower().startswith(("youtube-", "yt-")):
                 continue
-            videos, arch_md = get_archive_item_details(ident, min_size_mb=420, allow_mkv=True)
+            videos, arch_md = get_archive_item_details(ident, min_size_mb=250, allow_mkv=True)
             if len(videos) > 4:
                 continue
-            valid_vids = [v for v in videos if 420 <= float(v.get("size_mb") or 0) <= 8500]
+            valid_vids = [v for v in videos if 250 <= float(v.get("size_mb") or 0) <= 8500]
             if not valid_vids:
                 continue
             best = pick_best_video_file(valid_vids)

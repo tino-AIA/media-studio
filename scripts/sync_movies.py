@@ -861,6 +861,9 @@ def can_accept_movie_candidate(
         return candidate_tier > 0 or is_special
     if count >= MAX_VERSIONS_PER_MOVIE:
         return False
+    if count < 2:
+        # Ako film ima samo 1 verziju u bazi, prihvati i lakšu/nižu rezoluciju (npr. 360p/480p MP4) kao brzu rezervnu kopiju
+        return True
     if candidate_tier is None:
         return True
     return (candidate_tier >= current_best) or is_special
