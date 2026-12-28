@@ -526,7 +526,7 @@ fun PlayerScreen(
                     playbackErrorMessage = "Video kodek (AV1/HEVC) nije podržan na ovom uređaju, a kompatibilna MP4 verzija još nije dostupna."
                 } else if (duration <= 0L && exoPlayer.playbackState == Player.STATE_IDLE) {
                     isBuffering = false
-                    playbackErrorMessage = "Video zapis nije javno dostupan na Archive.org-u ili format nije podržan."
+                    playbackErrorMessage = "Učitavanje traje dulje nego uobičajeno (privremeno zagušenje Archive.org servera). Pokušajte ponovno za trenutak."
                 } else if (duration <= 0L) {
                     // Jedini izvor se još uvijek spaja na Archive.org CDN — ne prekidaj ga lažnom greškom
                     quickHudMessage = "⏳ Sporiji odziv Archive.org servera, pričekajte učitavanje..."
@@ -542,10 +542,10 @@ fun PlayerScreen(
         if (duration <= 0L && exoPlayer.playWhenReady && !exhaustedAllFallbacks) {
             switchToFallbackStream("Sporo pokretanje")
         }
-        delay(24_000L)
-        if (duration <= 0L && playbackErrorMessage.isEmpty()) {
+        delay(45_000L)
+        if (duration <= 0L && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_IDLE && playbackErrorMessage.isEmpty()) {
             isBuffering = false
-            playbackErrorMessage = "Video zapis nije javno dostupan na Archive.org-u ili format nije podržan."
+            playbackErrorMessage = "Učitavanje traje dulje nego uobičajeno (privremeno zagušenje Archive.org servera). Pokušajte ponovno za trenutak."
         }
     }
 
