@@ -419,10 +419,10 @@ fun PlayerScreen(
     }
 
     fun switchToFallbackStream(reasonLabel: String) {
-        if (exhaustedAllFallbacks || fallbackAttemptsUsed >= 4) {
+        if (exhaustedAllFallbacks || fallbackAttemptsUsed >= 6) {
             isBuffering = false
             if (duration <= 0L) {
-                playbackErrorMessage = "Video zapis nije javno dostupan na Archive.org-u ili format nije podržan."
+                playbackErrorMessage = "Učitavanje traje dulje nego uobičajeno (privremeno zagušenje Archive.org servera). Pokušajte ponovno za trenutak."
             }
             return
         }
@@ -1068,10 +1068,18 @@ fun PlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) {
+                    playbackErrorMessage = ""
+                    isBuffering = false
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    playbackErrorMessage = ""
+                    isBuffering = false
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     val curEndUrl = latestActiveStreamUrl.ifBlank { latestDirectVideoUrl }
                     val endKey = buildSubtitleDbKey(identifier, curEndUrl).ifBlank { identifier }
