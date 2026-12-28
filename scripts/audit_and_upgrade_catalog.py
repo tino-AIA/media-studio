@@ -458,6 +458,9 @@ def is_catalog_allowed_movie(details, rows):
         return True
     if orig_lang == "de" and "XG" in countries and vote_cnt >= 20:
         return True
+    # Japanski filmski klasici i blockbusteri (npr. U carstvu osjetila, Kurosawa, Oshima, Miyazaki...)
+    if (orig_lang == "ja" or "JP" in countries) and ((vote_cnt >= 250 and vote_avg >= 6.4) or vote_cnt >= 1000):
+        return True
     if any("dirkie" in str(r.get("archive_id") or "").lower() for r in rows):
         return True
     return False
@@ -469,7 +472,7 @@ def restore_falsely_blocked_us_eu_movies():
         "apikey": SUPABASE_SERVICE_KEY,
         **({} if SUPABASE_SERVICE_KEY.startswith("sb_") else {"Authorization": f"Bearer {SUPABASE_SERVICE_KEY}"}),
     }
-    target_slugs = ["zorba-the-greek", "the-singing-ringing-tree", "dirkie"]
+    target_slugs = ["zorba-the-greek", "the-singing-ringing-tree", "dirkie", "1976-imperio-dos-sentidos-1080p"]
     for slug in target_slugs:
         try:
             r = _HTTP_SESSION.get(
@@ -490,7 +493,7 @@ def audit_and_upgrade_catalog():
     start_ts = time.monotonic()
     deadline_ts = start_ts + MAX_AUDIT_DURATION_SECONDS
     print(
-        "=== [CATALOG AUDIT & UPGRADE v5.8] HEAD+TAIL kontejner pregled, Top 3 kopije, pametni skip i anti-throttle zaštita ===",
+        "=== [CATALOG AUDIT & UPGRADE v5.9] HEAD+TAIL kontejner pregled, Top 3 kopije, pametni skip i anti-throttle zaštita ===",
         flush=True,
     )
     restore_falsely_blocked_us_eu_movies()
@@ -944,7 +947,7 @@ def audit_and_upgrade_catalog():
     flush_audit_log(force=True)
     elapsed = (time.monotonic() - start_ts) / 60.0
     print(
-        f"=== [CATALOG AUDIT & UPGRADE v5.8] Završeno za {elapsed:.1f} min! "
+        f"=== [CATALOG AUDIT & UPGRADE v5.9] Završeno za {elapsed:.1f} min! "
         f"Revidirano ukupno: {len(audited_ids)}/{len(by_tmdb)} | "
         f"Blokirano ne-mainstream: {stats['non_mainstream_blocked']} | "
         f"Višak verzija (>3) uklonjeno: {stats['excess_trimmed']} | "
