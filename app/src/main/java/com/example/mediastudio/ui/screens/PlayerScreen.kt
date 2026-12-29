@@ -3099,8 +3099,9 @@ internal fun buildSubtitleDbKey(identifier: String, directVideoUrl: String): Str
         ?: directVideoUrl.takeIf { it.isNotBlank() }?.let { SupabaseRepository.findCatalogItemByStreamUrl(it) }
     if (sbItem != null && sbItem.tmdbId > 0) {
         if (sbItem.mediaType == "series") {
-            val seMatch = Regex("(?i)\\bS(\\d{1,2})\\s*[-_.]?\\s*E(\\d{1,3})\\b").find(directVideoUrl)
-                ?: Regex("(?i)\\b(\\d{1,2})x(\\d{1,3})\\b").find(directVideoUrl)
+            val decodedUrl = try { java.net.URLDecoder.decode(directVideoUrl, "UTF-8") } catch (_: Exception) { directVideoUrl }
+            val seMatch = Regex("(?i)(?:^|[^a-zA-Z0-9])S(\\d{1,2})\\s*[-_.]?\\s*E(\\d{1,3})(?:[^a-zA-Z0-9]|$)").find(decodedUrl)
+                ?: Regex("(?i)(?:^|[^a-zA-Z0-9])(\\d{1,2})x(\\d{1,3})(?:[^a-zA-Z0-9]|$)").find(decodedUrl)
             if (seMatch != null) {
                 val s = seMatch.groupValues[1].toIntOrNull() ?: 1
                 val e = seMatch.groupValues[2].toIntOrNull() ?: 1

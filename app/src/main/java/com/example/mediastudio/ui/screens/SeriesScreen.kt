@@ -799,6 +799,45 @@ fun SeriesScreen(
                                                 )
                                             }
                                         }
+                                        if (resumeState != null && resumeState.positionMs >= 45_000L) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(38.dp)
+                                                    .background(
+                                                        color = Color(0x88222630),
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    )
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = Color(0x66FFFFFF),
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    )
+                                                    .clickable {
+                                                        val epKey = buildSubtitleDbKey(series.identifier, targetEpisode.fileUrl)
+                                                            .ifBlank { series.identifier }
+                                                        PlaybackProgressStore.clearProgress(context, epKey)
+                                                        PlaybackProgressStore.saveSeriesEpisodeProgress(
+                                                            context = context,
+                                                            seriesIdentifier = series.identifier,
+                                                            seasonNumber = targetEpisode.seasonNumber,
+                                                            episodeNumber = targetEpisode.episodeNumber,
+                                                            positionMs = 0L,
+                                                            fileUrl = targetEpisode.fileUrl
+                                                        )
+                                                        selectedSeasonIndex = targetSeasonIdx
+                                                        onEpisodeClick(targetEpisode, targetSeasonEpisodes, targetEpIdx)
+                                                    }
+                                                    .padding(horizontal = 16.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "↺ Ispočetka",
+                                                    color = Color.White,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
                                     }
 
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {

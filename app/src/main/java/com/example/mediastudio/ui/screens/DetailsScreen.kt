@@ -997,6 +997,47 @@ fun DetailsScreen(
                                         }
                                     }
 
+                                    val heroRestartTargetStream = resolvedStreamUrl.ifBlank {
+                                        if (isDirectLinkMode) movie.identifier else ""
+                                    }
+                                    val heroRestartKey = buildSubtitleDbKey(movie.identifier, heroRestartTargetStream)
+                                        .ifBlank { movie.identifier }
+                                    val heroRestartSavedMs = PlaybackProgressStore.getSavedPositionMs(context, heroRestartKey)
+                                    if (heroRestartSavedMs >= 45_000L) {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(44.dp)
+                                                .background(
+                                                    color = Color(0x88222630),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = Color(0x66FFFFFF),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable {
+                                                    PlaybackProgressStore.clearProgress(context, heroRestartKey)
+                                                    if (resolvedStreamUrl.isNotEmpty()) {
+                                                        onPlayClick(resolvedStreamUrl)
+                                                    } else if (isDirectLinkMode) {
+                                                        onPlayClick(movie.identifier)
+                                                    } else {
+                                                        onPlayClick(currentInfo?.year ?: "")
+                                                    }
+                                                }
+                                                .padding(horizontal = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "↺ Ispočetka",
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Box(
                                             modifier = Modifier
