@@ -821,8 +821,10 @@ fun SeriesScreen(
                                                             seriesIdentifier = series.identifier,
                                                             seasonNumber = targetEpisode.seasonNumber,
                                                             episodeNumber = targetEpisode.episodeNumber,
+                                                            fileUrl = targetEpisode.fileUrl,
                                                             positionMs = 0L,
-                                                            fileUrl = targetEpisode.fileUrl
+                                                            durationMs = 0L,
+                                                            allowZeroStart = true
                                                         )
                                                         selectedSeasonIndex = targetSeasonIdx
                                                         onEpisodeClick(targetEpisode, targetSeasonEpisodes, targetEpIdx)
