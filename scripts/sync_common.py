@@ -6,6 +6,23 @@ import atexit
 import threading
 import sys
 import time
+
+import signal
+
+
+def _immediate_cancel_exit(signum, _frame):
+    try:
+        sys.stdout.write(f"\n[PREKID] Primljen signal {signum} — trenutno zaustavljam skriptu.\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
+    os._exit(128 + signum)
+
+
+for _sig_name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
+    if hasattr(signal, _sig_name):
+        signal.signal(getattr(signal, _sig_name), _immediate_cancel_exit)
+
 import urllib.parse
 from datetime import datetime, timezone
 import requests

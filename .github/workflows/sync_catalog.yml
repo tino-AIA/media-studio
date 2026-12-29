@@ -36,6 +36,7 @@ on:
           - series_cartoons
           - concerts
           - disguised_videos
+          - unexplored_niches
           - rescue_disabled_dry_run
           - rescue_disabled
           - rollback_list
@@ -673,9 +674,30 @@ jobs:
             python -u scripts/sync_franchises.py
           fi
 
+  mine-unexplored-niches:
+    if: github.event.inputs.target == 'unexplored_niches' || github.event.inputs.target == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests
+      - name: Run Unexplored Niches Miner (v85)
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          python -u scripts/mine_unexplored_niches.py --minutes 45
+
   keep-repo-alive:
     if: always()
-    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, unpack-multi-film-bundles, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, audit-and-upgrade-catalog, audit-concerts, sync-community-media, sync-series-cartoons, sync-concerts, smart-rollback-inspector, rescue-disabled-items, export-catalog-mirror]
+    needs: [sync-authors, sync-franchises, mine-franchises, mine-tmdb-first, unpack-existing-packages, unpack-multi-film-bundles, sync-movies, mine-hidden-hd-movies, archive-radar-sniffer, mine-trusted-uploaders, mine-adult-movies, categorize-adult-subcategories, audit-and-upgrade-catalog, audit-concerts, sync-community-media, sync-series-cartoons, sync-concerts, smart-rollback-inspector, rescue-disabled-items, export-catalog-mirror, mine-unexplored-niches]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
