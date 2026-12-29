@@ -88,14 +88,14 @@ def _create_fresh_http_session():
 _HTTP_SESSION = _create_fresh_http_session()
 
 MAX_MINE_DURATION_SECONDS = 48 * 60
-TARGET_CANDIDATES_PER_RUN = 3200
+TARGET_CANDIDATES_PER_RUN = 4500
 MIN_MOVIE_YEAR = 1965
 MAX_MOVIE_YEAR = 2026
 MIN_HD_FILE_SIZE_MB = 380
 MAX_HD_FILE_SIZE_MB = 8500
 MIN_ITEM_SIZE_BYTES = 450_000_000
 MAX_NESTED_FILES_PER_ITEM = 35
-CHECKPOINT_ARCHIVE_ID = "checkpoint:adult_miner_monthly_v5"
+CHECKPOINT_ARCHIVE_ID = "checkpoint:adult_miner_monthly_v6"
 
 SPECIFIC_ADULT_STUDIO_OR_SERIES_RE = re.compile(
     r"(?i)(?:\b(?:alpha[\s._-]*france|alphafrance|marc[\s._-]*dorcel|dorcel|"
@@ -169,7 +169,15 @@ BLOCKED_MALE_GAY_RE = re.compile(
     r"todd[\s._-]*verow|bare_whore24|kodoku(?:[\s._-]*\d+)?|frank[\s._-]*moore|sfartinstitute|kusf[\s._-]*rampage|adobe[\s._-]*books|bobmadigan|porn[\s._-]*of[\s._-]*the[\s._-]*dead|blue[\s._-]*angel[\s._-]*cafe|japanese[\s._-]*joe[\s._-]*d[\'’]?amato)\b)"
 )
 
-TRUSTED_ADULT_COLLECTIONS = {"adultvhs", "mensmagazines_post70s"}
+TRUSTED_ADULT_COLLECTIONS = {
+    "adultvhs",
+    "mensmagazines_post70s",
+    "vintage-erotica",
+    "classic_adult_films",
+    "stag_films",
+    "exploitation_cinema",
+    "grindhouse_trailers_and_movies",
+}
 
 
 def fetch_movie_ids_without_disabling():
