@@ -141,14 +141,16 @@ object PlaybackProgressStore {
     private const val PREFS_NAME = "mediastudio_playback_progress"
     private const val MIN_SAVE_MS = 45_000L
 
-    private fun normalizeKey(rawKey: String): String {
+    private fun normalizeKey(rawKey: String, profileId: String = "p1"): String {
         val clean = rawKey.trim()
         if (clean.isBlank()) return ""
-        return "prog_" + clean.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(140)
+        val p = profileId.trim().ifBlank { "p1" }.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        return "prog_${p}_" + clean.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(130)
     }
 
     fun getSavedPositionMs(context: Context, key: String): Long {
-        val k = normalizeKey(key)
+        val activeId = com.example.mediastudio.data.profile.ProfileStore.getActiveProfileId(context)
+        val k = normalizeKey(key, activeId)
         if (k.isBlank()) return 0L
         return try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -159,7 +161,8 @@ object PlaybackProgressStore {
     }
 
     fun saveProgress(context: Context, key: String, positionMs: Long, durationMs: Long) {
-        val k = normalizeKey(key)
+        val activeId = com.example.mediastudio.data.profile.ProfileStore.getActiveProfileId(context)
+        val k = normalizeKey(key, activeId)
         if (k.isBlank()) return
         try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -173,7 +176,8 @@ object PlaybackProgressStore {
     }
 
     fun clearProgress(context: Context, key: String) {
-        val k = normalizeKey(key)
+        val activeId = com.example.mediastudio.data.profile.ProfileStore.getActiveProfileId(context)
+        val k = normalizeKey(key, activeId)
         if (k.isBlank()) return
         try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -199,7 +203,7 @@ object PlaybackProgressStore {
         durationMs: Long,
         allowZeroStart: Boolean = false
     ) {
-        val baseKey = normalizeKey("series_last_$seriesIdentifier")
+        val baseKey = normalizeKey("series_last_$seriesIdentifier", com.example.mediastudio.data.profile.ProfileStore.getActiveProfileId(context))
         if (baseKey.isBlank()) return
         try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -215,7 +219,7 @@ object PlaybackProgressStore {
     }
 
     fun getSeriesEpisodeProgress(context: Context, seriesIdentifier: String): SeriesResumeState? {
-        val baseKey = normalizeKey("series_last_$seriesIdentifier")
+        val baseKey = normalizeKey("series_last_$seriesIdentifier", com.example.mediastudio.data.profile.ProfileStore.getActiveProfileId(context))
         if (baseKey.isBlank()) return null
         return try {
             val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

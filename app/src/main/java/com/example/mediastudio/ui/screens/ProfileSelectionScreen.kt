@@ -1,0 +1,244 @@
+package com.example.mediastudio.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.mediastudio.data.profile.ProfileStore
+import com.example.mediastudio.data.profile.UserProfile
+
+@Composable
+fun ProfileSelectionScreen(
+    onProfileSelected: (UserProfile) -> Unit
+) {
+    val context = LocalContext.current
+    var profiles by remember { mutableStateOf(ProfileStore.loadProfiles(context)) }
+    var isEditMode by remember { mutableStateOf(false) }
+    var editingProfile by remember { mutableStateOf<UserProfile?>(null) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0B0F)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(28.dp),
+            modifier = Modifier.padding(horizontal = 32.dp)
+        ) {
+            Text(
+                text = if (isEditMode) "Uredi profile" else "Tko gleda?",
+                color = Color.White,
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                profiles.forEach { profile ->
+                    val interaction = remember { MutableInteractionSource() }
+                    val isFocused by interaction.collectIsFocusedAsState()
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .width(126.dp)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                if (isEditMode) {
+                                    editingProfile = profile
+                                } else {
+                                    ProfileStore.setActiveProfileId(context, profile.id)
+                                    onProfileSelected(profile)
+                                }
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(112.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(ProfileStore.colorFromHex(profile.avatarColorHex))
+                                .border(
+                                    width = if (isFocused) 4.dp else 1.5.dp,
+                                    color = if (isFocused) Color.White else Color.White.copy(alpha = 0.25f),
+                                    shape = RoundedCornerShape(16.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = profile.avatarEmoji,
+                                fontSize = 48.sp
+                            )
+                            if (isEditMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.50f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "✎",
+                                        color = Color.White,
+                                        fontSize = 34.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = profile.name,
+                            color = if (isFocused) Color.White else Color(0xFFB8BDC7),
+                            fontSize = 15.sp,
+                            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            val editBtnInteraction = remember { MutableInteractionSource() }
+            val isEditBtnFocused by editBtnInteraction.collectIsFocusedAsState()
+            Box(
+                modifier = Modifier
+                    .background(
+                        color = if (isEditBtnFocused) Color.White else Color(0xFF1F232E),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .border(
+                        width = if (isEditBtnFocused) 2.5.dp else 1.dp,
+                        color = if (isEditBtnFocused) Color.White else Color.White.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .clickable(interactionSource = editBtnInteraction, indication = null) {
+                        isEditMode = !isEditMode
+                    }
+                    .padding(horizontal = 24.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = if (isEditMode) "Gotovo" else "Uredi profile",
+                    color = if (isEditBtnFocused) Color.Black else Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+
+    editingProfile?.let { target ->
+        var draftName by remember(target.id) { mutableStateOf(target.name) }
+        var draftColor by remember(target.id) { mutableLongStateOf(target.avatarColorHex) }
+        var draftEmoji by remember(target.id) { mutableStateOf(target.avatarEmoji) }
+
+        AlertDialog(
+            onDismissRequest = { editingProfile = null },
+            containerColor = Color(0xFF161922),
+            title = {
+                Text(
+                    text = "Uredi profil",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = { if (it.length <= 18) draftName = it },
+                        label = { Text("Naziv profila", color = Color.LightGray) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = Color.Gray
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text(
+                        text = "Odaberi avatar",
+                        color = Color(0xFFD0D4DC),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.height(170.dp)
+                    ) {
+                        items(ProfileStore.AVAILABLE_AVATARS) { (colorHex, emoji) ->
+                            val selected = draftColor == colorHex && draftEmoji == emoji
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(ProfileStore.colorFromHex(colorHex))
+                                    .border(
+                                        width = if (selected) 3.dp else 1.dp,
+                                        color = if (selected) Color.White else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        draftColor = colorHex
+                                        draftEmoji = emoji
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = emoji, fontSize = 22.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        profiles = ProfileStore.updateProfile(
+                            context = context,
+                            profileId = target.id,
+                            newName = draftName,
+                            newColorHex = draftColor,
+                            newEmoji = draftEmoji
+                        )
+                        editingProfile = null
+                    }
+                ) {
+                    Text("Spremi", color = Color(0xFFE50914), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingProfile = null }) {
+                    Text("Odustani", color = Color.LightGray)
+                }
+            }
+        )
+    }
+}
