@@ -64,8 +64,8 @@ mem_lock = threading.RLock()
 CHECKPOINT_ARCHIVE_ID = "checkpoint:adult_unexplored_niches_v1"
 MIN_FILE_MB = 250
 MAX_FILE_MB = 8500
-MIN_RUNTIME_MIN = 45
-MAX_RUNTIME_MIN = 190
+MIN_RUNTIME_MIN = 35
+MAX_RUNTIME_MIN = 210
 
 IMDB_ID_RE = re.compile(r"\b(tt\d{7,8})\b", re.IGNORECASE)
 _HTTP_SESSION = requests.Session()
@@ -231,18 +231,23 @@ def run_adult_unexplored_niches():
     duration_min = _parse_cli_int("--minutes", 45)
     start_ts = time.monotonic()
     deadline_ts = start_ts + duration_min * 60
-    print(f"=== [ADULT 18+ UNEXPLORED NICHES v1.0] Start (limit: {duration_min} min) ===", flush=True)
+    print(f"=== [ADULT 18+ UNEXPLORED NICHES v1.1] Start (limit: {duration_min} min) ===", flush=True)
 
     existing_archive_ids, seen_tmdb_ids, seen_title_years = fetch_movie_ids_without_disabling()
     checkpoint = load_checkpoint()
     slice_pages = dict(checkpoint.get("slice_pages") or {})
     added_count = [0]
+    stats = {}  # reason -> count
+    def bump(reason):
+        with mem_lock:
+            stats[reason] = stats.get(reason, 0) + 1
 
     def process_candidate(doc, slice_name):
         if time.monotonic() > deadline_ts:
             return
         ident = (doc.get("identifier") or "").strip()
         if not ident or ident in existing_archive_ids or ident.lower().startswith(("youtube-", "yt-", "openpublica-")):
+            bump("duplikat_ili_prefix")
             return
 
         raw_t = doc.get("title") or ident
@@ -250,6 +255,7 @@ def run_adult_unexplored_niches():
             raw_t = raw_t[0]
         item_blob = f"{ident} {raw_t} {doc.get('subject') or ''} {str(doc.get('description') or '')[:500]}"
         if NOISE_RE.search(item_blob) or BLOCKED_MALE_GAY_RE.search(item_blob):
+            bump("noise_ili_gay")
             return
 
         videos, arch_md = get_archive_item_details(ident, min_size_mb=MIN_FILE_MB, allow_mkv=True)
@@ -261,6 +267,7 @@ def run_adult_unexplored_niches():
             and not BLOCKED_MALE_GAY_RE.search(str(v.get("filename") or ""))
         ]
         if not valid_vids or len(valid_vids) > 8:
+            bump("nema_videa_ili_previse_fajlova")
             return
 
         best = pick_best_video_file(valid_vids)
@@ -270,15 +277,19 @@ def run_adult_unexplored_niches():
         # Obvezna HEAD+TAIL provjera kontejnera (mrtvi streamovi, audio-only, stvarno trajanje)
         c_info = _read_head_and_tail_full(best["stream_url"], archive_id=ident)
         if c_info.get("confirmed_dead"):
+            bump("mrtav_stream")
             return
         f_sz = int(c_info.get("file_size") or 0)
         if c_info.get("audio_count", 0) > 0 and c_info.get("video_count", 0) == 0 and (0 < f_sz < 220_000_000):
+            bump("audio_only")
             return
 
         arch_rt = int(c_info.get("container_runtime_min") or best.get("duration_mins") or 0)
         if 0 < arch_rt < MIN_RUNTIME_MIN or arch_rt > MAX_RUNTIME_MIN:
+            bump("trajanje_izvan_raspona")
             return
-        if arch_rt <= 0 and float(best.get("size_mb") or 0) < 350.0:
+        if arch_rt <= 0 and float(best.get("size_mb") or 0) < 280.0:
+            bump("nema_trajanja_i_malo_mb")
             return
 
         meta_blob = f"{item_blob} {arch_md.get('external-identifier') or ''}"
@@ -334,6 +345,7 @@ def run_adult_unexplored_niches():
             signal_blob = f"{ident} {raw_t} {final_title} {arch_md.get('subject') or ''} {best.get('filename') or ''}"
             has_sig = bool(SPECIFIC_ADULT_STUDIO_OR_SERIES_RE.search(signal_blob)) or bool(SOFT_EROTIC_MAINSTREAM_RE.search(signal_blob))
             if not in_adult_col and not has_sig:
+                bump("bez_adult_signala")
                 return
             raw_desc = re.sub(r"<[^>]+>", " ", str(arch_md.get("description") or doc.get("description") or "")).strip()[:450]
             desc = translate_to_croatian(raw_desc) if raw_desc else ""
@@ -344,6 +356,7 @@ def run_adult_unexplored_niches():
             )
 
         if not verify_stream_url_playable(best["stream_url"]):
+            bump("neplayabilan_stream")
             return
 
         norm_t = normalize_for_exact_title_compare(final_title)
@@ -429,7 +442,10 @@ def run_adult_unexplored_niches():
         save_checkpoint({"slice_pages": slice_pages})
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [ADULT 18+ UNEXPLORED NICHES v1.0] Završeno za {elapsed:.1f} min | Dodano: {added_count[0]} naslova. ===", flush=True)
+    if stats:
+        top_s = ", ".join(f"{k}={v}" for k, v in sorted(stats.items(), key=lambda x: -x[1]))
+        print(f"  [SAŽETAK ODBACIVANJA] {top_s}", flush=True)
+    print(f"=== [ADULT 18+ UNEXPLORED NICHES v1.1] Završeno za {elapsed:.1f} min | Dodano: {added_count[0]} naslova. ===", flush=True)
 
 
 if __name__ == "__main__":
