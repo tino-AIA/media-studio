@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -154,6 +153,7 @@ fun ProfileSelectionScreen(
         var draftName by remember(target.id) { mutableStateOf(target.name) }
         var draftColor by remember(target.id) { mutableLongStateOf(target.avatarColorHex) }
         var draftEmoji by remember(target.id) { mutableStateOf(target.avatarEmoji) }
+        var draftAvatarId by remember(target.id) { mutableStateOf(target.avatarId) }
 
         AlertDialog(
             onDismissRequest = { editingProfile = null },
@@ -166,7 +166,7 @@ fun ProfileSelectionScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
                         value = draftName,
                         onValueChange = { if (it.length <= 18) draftName = it },
@@ -182,37 +182,47 @@ fun ProfileSelectionScreen(
                     )
 
                     Text(
-                        text = "Odaberi avatar",
+                        text = "Odaberi avatar (24 filmska lika)",
                         color = Color(0xFFD0D4DC),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
 
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.height(170.dp)
+                        columns = GridCells.Fixed(6),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.height(220.dp)
                     ) {
-                        items(ProfileStore.AVAILABLE_AVATARS) { (colorHex, emoji) ->
-                            val selected = draftColor == colorHex && draftEmoji == emoji
-                            Box(
+                        items(ProfileStore.AVAILABLE_AVATAR_OPTIONS) { opt ->
+                            val selected = draftAvatarId == opt.id || (draftColor == opt.colorHex && draftEmoji == opt.emoji)
+                            val cellInteraction = remember { MutableInteractionSource() }
+                            val isCellFocused by cellInteraction.collectIsFocusedAsState()
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(ProfileStore.colorFromHex(colorHex))
-                                    .border(
-                                        width = if (selected) 3.dp else 1.dp,
-                                        color = if (selected) Color.White else Color.Transparent,
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        draftColor = colorHex
-                                        draftEmoji = emoji
-                                    },
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .clickable(interactionSource = cellInteraction, indication = null) {
+                                        draftColor = opt.colorHex
+                                        draftEmoji = opt.emoji
+                                        draftAvatarId = opt.id
+                                    }
                             ) {
-                                Text(text = emoji, fontSize = 22.sp)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(ProfileStore.colorFromHex(opt.colorHex))
+                                        .border(
+                                            width = if (selected || isCellFocused) 3.dp else 1.dp,
+                                            color = if (selected || isCellFocused) Color.White else Color.White.copy(alpha = 0.25f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = opt.emoji, fontSize = 20.sp)
+                                }
                             }
                         }
                     }
@@ -226,7 +236,8 @@ fun ProfileSelectionScreen(
                             profileId = target.id,
                             newName = draftName,
                             newColorHex = draftColor,
-                            newEmoji = draftEmoji
+                            newEmoji = draftEmoji,
+                            newAvatarId = draftAvatarId
                         )
                         editingProfile = null
                     }
