@@ -18,7 +18,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -192,6 +205,9 @@ fun ProfileSelectionScreen(
         var draftColor by remember(target.id) { mutableLongStateOf(target.avatarColorHex) }
         var draftEmoji by remember(target.id) { mutableStateOf(target.avatarEmoji) }
         var draftAvatarId by remember(target.id) { mutableStateOf(target.avatarId) }
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val firstAvatarFocus = remember { FocusRequester() }
 
         AlertDialog(
             onDismissRequest = { editingProfile = null },
@@ -210,13 +226,46 @@ fun ProfileSelectionScreen(
                         onValueChange = { if (it.length <= 18) draftName = it },
                         label = { Text("Naziv profila", color = Color.LightGray) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                keyboardController?.hide()
+                                try {
+                                    firstAvatarFocus.requestFocus()
+                                } catch (_: Exception) {
+                                    focusManager.moveFocus(FocusDirection.Down)
+                                }
+                            },
+                            onNext = {
+                                keyboardController?.hide()
+                                try {
+                                    firstAvatarFocus.requestFocus()
+                                } catch (_: Exception) {
+                                    focusManager.moveFocus(FocusDirection.Down)
+                                }
+                            }
+                        ),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
                             focusedBorderColor = Color.White,
                             unfocusedBorderColor = Color.Gray
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                    keyboardController?.hide()
+                                    try {
+                                        firstAvatarFocus.requestFocus()
+                                    } catch (_: Exception) {
+                                        focusManager.moveFocus(FocusDirection.Down)
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                     )
 
                     Text(
@@ -233,6 +282,7 @@ fun ProfileSelectionScreen(
                         modifier = Modifier.height(220.dp)
                     ) {
                         items(ProfileStore.AVAILABLE_AVATAR_OPTIONS) { opt ->
+                            val isFirst = opt.id == ProfileStore.AVAILABLE_AVATAR_OPTIONS.firstOrNull()?.id
                             val selected = draftAvatarId == opt.id
                             val cellInteraction = remember { MutableInteractionSource() }
                             val isCellFocused by cellInteraction.collectIsFocusedAsState()
@@ -240,6 +290,7 @@ fun ProfileSelectionScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (isFirst) Modifier.focusRequester(firstAvatarFocus) else Modifier)
                                     .clickable(interactionSource = cellInteraction, indication = null) {
                                         draftColor = opt.colorHex
                                         draftEmoji = opt.emoji
