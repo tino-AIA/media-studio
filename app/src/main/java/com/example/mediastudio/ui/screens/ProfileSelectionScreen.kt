@@ -1,5 +1,6 @@
 package com.example.mediastudio.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -24,6 +27,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mediastudio.data.profile.ProfileStore
 import com.example.mediastudio.data.profile.UserProfile
+
+@Composable
+private fun AvatarArtwork(
+    avatarId: String,
+    fallbackColorHex: Long,
+    fallbackEmoji: String,
+    emojiSizeSp: Int = 44,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val resId = remember(avatarId) {
+        if (avatarId.isBlank()) 0
+        else context.resources.getIdentifier(avatarId, "drawable", context.packageName)
+    }
+    Box(
+        modifier = modifier.background(ProfileStore.colorFromHex(fallbackColorHex)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (resId != 0) {
+            Image(
+                painter = painterResource(id = resId),
+                contentDescription = avatarId,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = fallbackEmoji,
+                fontSize = emojiSizeSp.sp
+            )
+        }
+    }
+}
 
 @Composable
 fun ProfileSelectionScreen(
@@ -77,7 +113,6 @@ fun ProfileSelectionScreen(
                             modifier = Modifier
                                 .size(112.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(ProfileStore.colorFromHex(profile.avatarColorHex))
                                 .border(
                                     width = if (isFocused) 4.dp else 1.5.dp,
                                     color = if (isFocused) Color.White else Color.White.copy(alpha = 0.25f),
@@ -85,9 +120,12 @@ fun ProfileSelectionScreen(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = profile.avatarEmoji,
-                                fontSize = 48.sp
+                            AvatarArtwork(
+                                avatarId = profile.avatarId,
+                                fallbackColorHex = profile.avatarColorHex,
+                                fallbackEmoji = profile.avatarEmoji,
+                                emojiSizeSp = 48,
+                                modifier = Modifier.fillMaxSize()
                             )
                             if (isEditMode) {
                                 Box(
@@ -195,7 +233,7 @@ fun ProfileSelectionScreen(
                         modifier = Modifier.height(220.dp)
                     ) {
                         items(ProfileStore.AVAILABLE_AVATAR_OPTIONS) { opt ->
-                            val selected = draftAvatarId == opt.id || (draftColor == opt.colorHex && draftEmoji == opt.emoji)
+                            val selected = draftAvatarId == opt.id
                             val cellInteraction = remember { MutableInteractionSource() }
                             val isCellFocused by cellInteraction.collectIsFocusedAsState()
                             Column(
@@ -213,7 +251,6 @@ fun ProfileSelectionScreen(
                                         .fillMaxWidth()
                                         .aspectRatio(1f)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(ProfileStore.colorFromHex(opt.colorHex))
                                         .border(
                                             width = if (selected || isCellFocused) 3.dp else 1.dp,
                                             color = if (selected || isCellFocused) Color.White else Color.White.copy(alpha = 0.25f),
@@ -221,7 +258,13 @@ fun ProfileSelectionScreen(
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(text = opt.emoji, fontSize = 20.sp)
+                                    AvatarArtwork(
+                                        avatarId = opt.id,
+                                        fallbackColorHex = opt.colorHex,
+                                        fallbackEmoji = opt.emoji,
+                                        emojiSizeSp = 20,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                 }
                             }
                         }
