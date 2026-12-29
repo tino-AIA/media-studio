@@ -210,7 +210,7 @@ def build_niche_queries():
         # 1. Itemi s ugrađenim IMDb ID-om u opisu ili external-identifier polju (čudni/šifrirani naslovi)
         (
             "imdb_id_tagged",
-            'mediatype:(movies OR data) AND (external-identifier:tt* OR description:"imdb.com/title/tt") '
+            'mediatype:(movies OR data) AND (external-identifier:*imdb* OR description:"imdb.com/title/" OR "imdb.com/title/tt") '
             'AND item_size:[250000000 TO 9000000000]',
             "downloads desc",
         ),
@@ -297,7 +297,7 @@ def run_unexplored_niches_miner():
     duration_min = _parse_cli_int("--minutes", 45)
     start_ts = time.monotonic()
     deadline_ts = start_ts + duration_min * 60
-    print(f"=== [UNEXPLORED NICHES MINER v1.0] Start (limit: {duration_min} min) ===", flush=True)
+    print(f"=== [UNEXPLORED NICHES MINER v1.1] Start (limit: {duration_min} min) ===", flush=True)
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     tmdb_copy_counts = {}
@@ -452,7 +452,7 @@ def run_unexplored_niches_miner():
         start_pg = int(slice_pages.get(slice_name) or 1)
         docs_batch = []
         next_pg = start_pg
-        for pg in range(start_pg, start_pg + 4):
+        for pg in range(start_pg, start_pg + 10):
             try:
                 r = _HTTP_SESSION.get(
                     "https://archive.org/advancedsearch.php",
@@ -486,7 +486,7 @@ def run_unexplored_niches_miner():
         save_checkpoint({"slice_pages": slice_pages})
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [UNEXPLORED NICHES MINER v1.0] Završeno za {elapsed:.1f} min | Dodano: {added_count[0]} filmova. ===", flush=True)
+    print(f"=== [UNEXPLORED NICHES MINER v1.1] Završeno za {elapsed:.1f} min | Dodano: {added_count[0]} filmova. ===", flush=True)
 
 
 if __name__ == "__main__":
