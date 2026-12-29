@@ -207,11 +207,12 @@ def build_niche_queries():
     4 ciljane neistražene niše s podjelom po veličini datoteke (bez udaranja u plafon od 10.000 rezultata).
     """
     return [
-        # 1. Itemi s ugrađenim IMDb ID-om u opisu ili external-identifier polju (čudni/šifrirani naslovi)
+        # 1. Stariji formati (AVI/MPEG/DivX/QuickTime/FLV) uploadani 2017.-2026., ali ISKLJUČIVO filmovi od 1970. nadalje
         (
-            "imdb_id_tagged",
-            'mediatype:(movies OR data) AND (external-identifier:*imdb* OR description:"imdb.com/title/" OR "imdb.com/title/tt") '
-            'AND item_size:[250000000 TO 9000000000]',
+            "legacy_formats_modern_2017_2026",
+            'mediatype:movies AND format:("AVI" OR "MPEG" OR "DivX" OR "QuickTime" OR "Flash Video") '
+            'AND item_size:[250000000 TO 9000000000] AND year:[1970 TO 2026] '
+            'AND publicdate:[2017-01-01T00:00:00Z TO 2026-12-31T23:59:59Z]',
             "downloads desc",
         ),
         # 2. Stariji formati (AVI/MPEG/DivX/QuickTime/FLV) koji na Archive.org često imaju .ia.mp4 derivat
@@ -297,7 +298,7 @@ def run_unexplored_niches_miner():
     duration_min = _parse_cli_int("--minutes", 45)
     start_ts = time.monotonic()
     deadline_ts = start_ts + duration_min * 60
-    print(f"=== [UNEXPLORED NICHES MINER v1.1] Start (limit: {duration_min} min) ===", flush=True)
+    print(f"=== [UNEXPLORED NICHES MINER v1.2] Start (limit: {duration_min} min) ===", flush=True)
 
     existing_archive_ids, _, _, all_movie_rows = fetch_existing_catalog_state("movie")
     tmdb_copy_counts = {}
@@ -367,6 +368,8 @@ def run_unexplored_niches_miner():
         orig_lang = str(details.get("original_language") or "").lower()
         tmdb_rt = int(details.get("runtime") or 0)
         eff_year = extract_year_from_text(details.get("release_date") or "") or rel_year
+        if slice_name == "legacy_formats_modern_2017_2026" and eff_year < 1970:
+            return
         hr_title = (details.get("hr_title") or details.get("orig_title") or "").strip()
         expected_titles = list({details.get("orig_title", ""), hr_title, details.get("en_title", "")})
 
@@ -486,7 +489,7 @@ def run_unexplored_niches_miner():
         save_checkpoint({"slice_pages": slice_pages})
 
     elapsed = (time.monotonic() - start_ts) / 60.0
-    print(f"=== [UNEXPLORED NICHES MINER v1.1] Završeno za {elapsed:.1f} min | Dodano: {added_count[0]} filmova. ===", flush=True)
+    print(f"=== [UNEXPLORED NICHES MINER v1.2] Završeno za {elapsed:.1f} min | Dodano: {added_count[0]} filmova. ===", flush=True)
 
 
 if __name__ == "__main__":
