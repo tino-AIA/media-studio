@@ -50,6 +50,7 @@ import com.example.mediastudio.ui.screens.DetailsScreen
 import com.example.mediastudio.ui.screens.GenreScreen
 import com.example.mediastudio.ui.screens.HomeScreen
 import com.example.mediastudio.ui.screens.PlayerScreen
+import com.example.mediastudio.ui.screens.ProfileSelectionScreen
 import com.example.mediastudio.ui.screens.SearchScreen
 import com.example.mediastudio.ui.screens.SeriesScreen
 import com.example.mediastudio.ui.screens.SettingsScreen
@@ -146,7 +147,7 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 val homeViewModel: HomeViewModel = viewModel()
 
-                var currentScreen by remember { mutableIntStateOf(0) }
+                var currentScreen by remember { mutableIntStateOf(7) }
                 var previousScreen by remember { mutableIntStateOf(0) }
                 var playerReturnScreen by remember { mutableIntStateOf(1) }
                 var selectedMovie by remember { mutableStateOf<ArchiveMovie?>(null) }
@@ -224,6 +225,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenSettings = {
                                 currentScreen = 6
+                            },
+                            onOpenProfiles = {
+                                currentScreen = 7
                             }
                         )
                         1 -> selectedMovie?.let { movie ->
@@ -331,8 +335,12 @@ class MainActivity : ComponentActivity() {
                                 currentScreen = 0
                             }
                         )
+                        7 -> ProfileSelectionScreen(
+                            onProfileSelected = { currentScreen = 0 }
+                        )
                         6 -> SettingsScreen(
                             onBackClick = { currentScreen = 0 },
+                            onOpenProfiles = { currentScreen = 7 },
                             onUpdateFound = { release ->
                                 updateErrorMessage = ""
                                 pendingUpdate = release

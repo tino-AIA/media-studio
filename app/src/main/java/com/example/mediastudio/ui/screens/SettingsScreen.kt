@@ -36,7 +36,8 @@ import com.example.mediastudio.data.update.AppUpdateManager
 fun SettingsScreen(
     onBackClick: () -> Unit,
     onUpdateFound: (AppReleaseInfo) -> Unit,
-    on18PlusChanged: (Boolean) -> Unit = {}
+    on18PlusChanged: (Boolean) -> Unit = {},
+    onOpenProfiles: () -> Unit = {}
 ) {
     val context = LocalContext.current
 
@@ -154,6 +155,49 @@ fun SettingsScreen(
                     contentDescription = null,
                     tint = if (show18Plus) Color(0xFFFF5252) else Color.LightGray,
                     modifier = Modifier.size(26.dp)
+                )
+            }
+
+            val activeProfile = remember { com.example.mediastudio.data.profile.ProfileStore.getActiveProfile(context) }
+            val profileCardInteraction = remember { MutableInteractionSource() }
+            val isProfileCardFocused by profileCardInteraction.collectIsFocusedAsState()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        color = if (isProfileCardFocused) Color(0xFF282C38) else Color(0xFF161616),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .border(
+                        width = if (isProfileCardFocused) 2.dp else 0.8.dp,
+                        color = if (isProfileCardFocused) Color.White else Color.White.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .clickable(interactionSource = profileCardInteraction, indication = null) {
+                        onOpenProfiles()
+                    }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Aktivni profil: ${activeProfile.avatarEmoji} ${activeProfile.name}",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Klikni za promjenu ili uređivanje profila",
+                        color = Color.LightGray,
+                        fontSize = 12.sp
+                    )
+                }
+                Text(
+                    text = "Promijeni ›",
+                    color = Color(0xFFFF5252),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
 

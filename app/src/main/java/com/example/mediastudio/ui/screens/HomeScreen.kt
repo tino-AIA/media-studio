@@ -85,7 +85,8 @@ fun HomeScreen(
     onSeriesClick: (ArchiveMovie) -> Unit,
     onGenreSelect: (GenreOption) -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenProfiles: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val selectedTab by viewModel.selectedTab.collectAsState()
@@ -386,6 +387,16 @@ fun HomeScreen(
                         Divider(color = Color.DarkGray)
                         Spacer(modifier = Modifier.height(6.dp))
 
+                        DrawerFocusableItem(
+                            title = "👤 " + com.example.mediastudio.data.profile.ProfileStore.getActiveProfile(context).name + " (Profili)",
+                            isAdult = false,
+                            onClick = {
+                                scope.launch {
+                                    drawerState.close()
+                                    onOpenProfiles()
+                                }
+                            }
+                        )
                         DrawerFocusableItem(
                             title = "⚙ Postavke",
                             isAdult = false,
